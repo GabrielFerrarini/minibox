@@ -15,4 +15,8 @@ if [[ "$DEVELOPER_DIR_ACTIVE" == "/Library/Developer/CommandLineTools"* ]]; then
   fi
 fi
 
-swift test "${EXTRA_FLAGS[@]}"
+if [[ ${#EXTRA_FLAGS[@]} -gt 0 ]]; then
+  swift test "${EXTRA_FLAGS[@]}"
+else
+  swift test
+fi
