@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a bug in MiniBox or one of its mini-apps
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: miniapp
+    attributes:
+      label: Affected Area / Mini-App
+      placeholder: "e.g., SnapShot, Top Menu Bar, Shortcut Recorder, Launcher Hub"
+    validations:
+      required: true
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS Version & Architecture
+      placeholder: "e.g., macOS 15.2 (Apple Silicon M3)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Press ⌘⇧2
+        2. Drag selection...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots / Screen Recording (optional)
+      description: Drag and drop screenshots here if relevant.

@@ -11,8 +11,8 @@ INSTALL_TO_APPLICATIONS="${1:-}"
 
 echo "==> Building ${APP_NAME} (release)..."
 cd "$ROOT_DIR"
-# Prefer MacOSX26 SDK when using CommandLineTools without Xcode (macOS 27 SDK requires Xcode's SwiftUIMacros plugin)
-if [[ -z "${SDKROOT:-}" && -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" && ! -d "/Applications/Xcode.app" ]]; then
+DEVELOPER_DIR_ACTIVE="$(xcode-select -p 2>/dev/null || true)"
+if [[ "$DEVELOPER_DIR_ACTIVE" == "/Library/Developer/CommandLineTools"* && -z "${SDKROOT:-}" && -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" ]]; then
   export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
 fi
 swift build -c release

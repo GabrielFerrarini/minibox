@@ -1,0 +1,44 @@
+name: New Mini-App Proposal
+description: Propose a new focused macOS mini-app for MiniBox
+title: "[Mini-App]: "
+labels: ["mini-app", "enhancement"]
+body:
+  - type: input
+    id: app-name
+    attributes:
+      label: Mini-App Name
+      placeholder: "e.g., ColorDrop, FocusTick, JsonLens"
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Capture & Media
+        - Developer
+        - Productivity
+        - Text & Clipboard
+        - System
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: Describe the daily macOS workflow this mini-app makes faster or better.
+    validations:
+      required: true
+  - type: textarea
+    id: ux
+    attributes:
+      label: Proposed UX & Permissions
+      description: Menu bar action, floating overlay, or standalone window? Does it require any macOS permission (Screen Recording, Accessibility, etc.)?
+    validations:
+      required: true
+  - type: checkboxes
+    id: willing
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to build and submit a PR for this mini-app

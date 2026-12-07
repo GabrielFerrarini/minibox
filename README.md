@@ -1,6 +1,11 @@
 # MiniBox
 
-A modular, native macOS menu-bar utility suite built with Swift, AppKit, and SwiftUI — designed to host a growing collection of fast, focused mini-apps under one lightweight shell.
+[![CI](https://github.com/tyagow/minibox/actions/workflows/ci.yml/badge.svg)](https://github.com/tyagow/minibox/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
+![Swift 6](https://img.shields.io/badge/Swift-6-F05138)
+
+An open-source, modular native macOS menu-bar utility suite built with Swift, AppKit, and SwiftUI — designed so anyone can build and contribute focused macOS mini-apps under one lightweight shell.
 
 ## Included Mini-Apps
 
@@ -31,7 +36,10 @@ A modular, native macOS menu-bar utility suite built with Swift, AppKit, and Swi
 ## Build, Test & Install
 
 ```bash
-# Run unit tests
+# Validate repository & mini-app structure
+./scripts/validate-structure.sh
+
+# Run unit & contract tests
 ./scripts/test.sh
 
 # Build release .app bundle, generate icon, ad-hoc sign, and install to /Applications
@@ -41,27 +49,33 @@ A modular, native macOS menu-bar utility suite built with Swift, AppKit, and Swi
 open /Applications/MiniBox.app
 ```
 
-## Architecture — Prepared to Grow
+## Contributing a New Mini-App
+
+MiniBox is built to grow with community mini-apps! Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for full guidelines, or scaffold a new mini-app in seconds:
+
+```bash
+./scripts/new-miniapp.sh ColorDrop \
+  --category capture \
+  --symbol eyedropper \
+  --tagline "Pick any pixel color on screen and copy HEX/RGB."
+```
+
+Then wire it into `Package.swift` and `Sources/MiniBoxCatalog/MiniBoxCatalog.swift` — MiniBox automatically provides:
+- Top Menu Bar entry & searchable Hub card
+- Global Shortcut recorder & `minibox://run/<id>` deep link
+- Automated contract validation (`MiniAppContractTests`) & macOS CI builds
+
+> **PR Requirement:** Every PR that adds a mini-app or touches UI must include a **screenshot or demo GIF** in the PR description and pass CI (`Structure Validation`, `macOS Build, Test & Package`, and `PR Requirements Check`).
+
+## Architecture
 
 ```
 Sources/
-├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniAppRegistry, Carbon HotkeyManager, ToastHUD, Permissions
+├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniAppRegistry, ContractValidator, HotkeyManager, ToastHUD, Permissions
 ├── SnapShotTool/     # Mini-app #1: SnapShot capture, renderer, overlay canvas, toolbar, storage & gallery
+├── MiniBoxCatalog/   # Single testable registration catalog for all mini-apps
 └── MiniBoxApp/       # Host shell: Menu Bar item, searchable Launcher Hub, Settings & Shortcut Recorder
 ```
-
-### Adding a New Mini-App
-
-1. Create a new Swift module under `Sources/<YourTool>/` and add it as a target in `Package.swift`.
-2. Conform a type to `MiniApp` (`Sources/MiniBoxCore/MiniApp.swift`):
-   - Overlay / instant action tool: implement `triggerPrimaryAction()` and `menuActions`.
-   - Windowed tool (e.g., JSON formatter, color picker, clipboard history): implement `makeMainView() -> AnyView?`.
-   - Optional settings tab: implement `makeSettingsView() -> AnyView?`.
-3. Register one line in `Sources/MiniBoxApp/AppRegistration.swift`:
-   ```swift
-   registry.register(YourMiniApp())
-   ```
-   MiniBox automatically wires its Menu Bar entry, Launcher Hub card, customizable global hotkey, Settings tab, and `minibox://run/<id>` deep link.
 
 ## License
 

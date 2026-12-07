@@ -10,17 +10,16 @@ MiniBox is a native Swift/AppKit/SwiftUI macOS menu-bar utility suite built to h
 
 ## Adding a New Mini-App
 
-1. Create a new Swift target folder `Sources/<YourTool>/` and add it to `Package.swift`.
-2. Conform a class to `MiniApp` (`Sources/MiniBoxCore/MiniApp.swift`):
-   - For overlay/instant tools: implement `triggerPrimaryAction()` and `menuActions`.
-   - For windowed tools (JSON formatter, color picker, clipboard history, etc.): also implement `makeMainView() -> AnyView?`.
-   - Optional: implement `makeSettingsView() -> AnyView?` to get a dedicated tab in Settings automatically.
-3. Register one line in `Sources/MiniBoxApp/AppRegistration.swift`:
+1. Scaffold with `./scripts/new-miniapp.sh <Name> --category <cat> --symbol <sf-symbol> --tagline "..."`
+2. Add the target in `Package.swift` and wire it into `MiniBoxCatalog` and `MiniBoxTests`.
+3. Register one line in `Sources/MiniBoxCatalog/MiniBoxCatalog.swift`:
    ```swift
    registry.register(YourMiniApp())
    ```
-4. Rebuild and install:
+4. Validate, test, and install:
    ```bash
+   ./scripts/validate-structure.sh
+   ./scripts/test.sh
    ./scripts/build-app.sh --install
    ```
 

@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .library(name: "MiniBoxCore", targets: ["MiniBoxCore"]),
+        .library(name: "MiniBoxCatalog", targets: ["MiniBoxCatalog"]),
         .library(name: "SnapShotTool", targets: ["SnapShotTool"]),
         .executable(name: "MiniBox", targets: ["MiniBoxApp"])
     ],
@@ -33,9 +34,21 @@ let package = Package(
                 .linkedFramework("UniformTypeIdentifiers")
             ]
         ),
+        .target(
+            name: "MiniBoxCatalog",
+            dependencies: [
+                "MiniBoxCore",
+                "SnapShotTool"
+            ],
+            path: "Sources/MiniBoxCatalog"
+        ),
         .executableTarget(
             name: "MiniBoxApp",
-            dependencies: ["MiniBoxCore", "SnapShotTool"],
+            dependencies: [
+                "MiniBoxCore",
+                "MiniBoxCatalog",
+                "SnapShotTool"
+            ],
             path: "Sources/MiniBoxApp",
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -45,7 +58,11 @@ let package = Package(
         ),
         .testTarget(
             name: "MiniBoxTests",
-            dependencies: ["MiniBoxCore", "SnapShotTool"],
+            dependencies: [
+                "MiniBoxCore",
+                "MiniBoxCatalog",
+                "SnapShotTool"
+            ],
             path: "Tests/MiniBoxTests"
         )
     ],

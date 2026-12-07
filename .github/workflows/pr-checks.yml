@@ -1,0 +1,98 @@
+name: PR Requirements
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  pull-requests: read
+  contents: read
+
+jobs:
+  pr-requirements:
+    name: PR Requirements Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR description, screenshots, and mini-app structure
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const title = (pr.title || "").trim();
+            const rawBody = pr.body || "";
+            // Strip HTML comments so untouched template instructions don't count as content
+            const body = rawBody.replace(/<!--[\s\S]*?-->/g, "").trim();
+            const labels = (pr.labels || []).map(l => l.name.toLowerCase());
+            const skipScreenshot = labels.includes("no-screenshot-needed");
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100
+            });
+            const filenames = files.map(f => f.filename);
+            const addedFiles = files.filter(f => f.status === "added").map(f => f.filename);
+
+            const failures = [];
+
+            // 1. Descriptive title
+            const vagueTitles = new Set(["wip", "update", "fix", "test", "changes", "draft"]);
+            if (title.length < 8 || vagueTitles.has(title.toLowerCase())) {
+              failures.push("PR title must be descriptive (at least 8 characters and not generic like 'fix' or 'update').");
+            }
+
+            // 2. Non-empty description
+            if (body.length < 20) {
+              failures.push("PR description is too short. Please fill out the Summary and How to Test sections.");
+            }
+
+            // 3. Detect new mini-app modules (Sources/<Name>Tool/ with newly added files)
+            const newToolModules = new Set();
+            for (const f of addedFiles) {
+              const m = f.match(/^Sources\/([A-Za-z0-9]+Tool)\//);
+              if (m && m[1] !== "SnapShotTool") {
+                newToolModules.add(m[1]);
+              }
+            }
+
+            if (newToolModules.size > 0) {
+              const mods = Array.from(newToolModules).join(", ");
+              if (!filenames.includes("Package.swift")) {
+                failures.push(`New mini-app module (${mods}) must be wired into Package.swift.`);
+              }
+              if (!filenames.includes("Sources/MiniBoxCatalog/MiniBoxCatalog.swift")) {
+                failures.push(`New mini-app module (${mods}) must be registered in Sources/MiniBoxCatalog/MiniBoxCatalog.swift.`);
+              }
+              const touchedTests = filenames.some(f => f.startsWith("Tests/") && f.endsWith(".swift"));
+              if (!touchedTests) {
+                failures.push(`New mini-app module (${mods}) must include unit tests under Tests/MiniBoxTests/.`);
+              }
+            }
+
+            // 4. Require screenshot / GIF / video for UI changes or new mini-apps
+            const touchesUI = newToolModules.size > 0 || filenames.some(f =>
+              /^Sources\/MiniBoxApp\//.test(f) ||
+              /^Sources\/[^/]+Tool\/.*(View|Window|Canvas|Toolbar|Overlay|Panel|HUD).*\.swift$/.test(f) ||
+              f === "scripts/generate-icon.swift"
+            );
+
+            const hasVisualMedia =
+              /!\[[^\]]*\]\([^)]+\)/.test(body) ||
+              /<img\b[^>]*src=/i.test(body) ||
+              /<video\b[^>]*src=/i.test(body) ||
+              /https?:\/\/github\.com\/user-attachments\/assets\/[A-Za-z0-9-]+/i.test(body) ||
+              /https?:\/\/\S+\.(png|jpe?g|gif|webp|mp4|mov)(\?\S*)?/i.test(body);
+
+            if (touchesUI && !skipScreenshot && !hasVisualMedia) {
+              failures.push(
+                "Missing screenshot or demo GIF! This PR adds a mini-app or changes UI files — please attach at least one screenshot, GIF, or short recording in the PR description (tip: capture one with MiniBox SnapShot ⌘⇧2 and paste it directly into the PR box). Maintainers can add the `no-screenshot-needed` label for pure internal refactors."
+              );
+            }
+
+            if (failures.length > 0) {
+              core.error("PR requirements check failed:\n" + failures.map(x => `- ${x}`).join("\n"));
+              core.setFailed(`${failures.length} PR requirement(s) not met.`);
+            } else {
+              core.info("✅ All PR requirements satisfied!");
+            }
