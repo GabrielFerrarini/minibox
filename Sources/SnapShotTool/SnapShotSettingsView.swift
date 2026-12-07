@@ -69,7 +69,9 @@ struct SnapShotSettingsView: View {
                         Permissions.openScreenRecordingSettings()
                     }
                     Button("Refresh") {
-                        hasPermission = Permissions.hasScreenRecordingPermission
+                        Task {
+                            hasPermission = await Permissions.checkScreenRecordingAccess()
+                        }
                     }
                 }
             }
@@ -88,8 +90,8 @@ struct SnapShotSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear {
-            hasPermission = Permissions.hasScreenRecordingPermission
+        .task {
+            hasPermission = await Permissions.checkScreenRecordingAccess()
             storage.reload()
         }
     }

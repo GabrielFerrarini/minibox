@@ -30,15 +30,15 @@ public enum ScreenCaptureError: Error, LocalizedError {
 @MainActor
 public enum ScreenCaptureService {
     public static func captureAllDisplays(showsCursor: Bool = false) async throws -> [CapturedDisplay] {
-        guard CGPreflightScreenCaptureAccess() else {
-            _ = CGRequestScreenCaptureAccess()
-            throw ScreenCaptureError.permissionDenied
-        }
-
+        // Query ScreenCaptureKit directly rather than gating on `CGPreflightScreenCaptureAccess()`,
+        // which can remain stale after granting permission until app relaunch.
         let content: SCShareableContent
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
+            if !CGPreflightScreenCaptureAccess() {
+                _ = CGRequestScreenCaptureAccess()
+            }
             throw ScreenCaptureError.permissionDenied
         }
 

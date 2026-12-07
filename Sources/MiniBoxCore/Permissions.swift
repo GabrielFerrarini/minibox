@@ -1,10 +1,26 @@
 import AppKit
 import CoreGraphics
+@preconcurrency import ScreenCaptureKit
 
 @MainActor
 public enum Permissions {
+    /// Fast synchronous check. Note: macOS can cache `false` in `CGPreflightScreenCaptureAccess()`
+    /// until the process restarts, so prefer `checkScreenRecordingAccess()` when refreshing UI.
     public static var hasScreenRecordingPermission: Bool {
         CGPreflightScreenCaptureAccess()
+    }
+
+    /// Live async check via ScreenCaptureKit so granting permission is reflected without stale cache.
+    public static func checkScreenRecordingAccess() async -> Bool {
+        if CGPreflightScreenCaptureAccess() {
+            return true
+        }
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            return !content.displays.isEmpty
+        } catch {
+            return false
+        }
     }
 
     @discardableResult
@@ -28,7 +44,7 @@ public enum Permissions {
 
         1. Click "Open System Settings"
         2. Enable MiniBox under Screen & System Audio Recording
-        3. If MiniBox was already enabled before a rebuild/update, toggle it OFF and back ON (macOS requires re-approval for rebuilt ad-hoc binaries)
+        3. If MiniBox was already listed from an older build, remove it with "-" and re-add /Applications/MiniBox.app (or toggle OFF then ON)
         4. Relaunch MiniBox if macOS prompts you to
         """
         alert.addButton(withTitle: "Open System Settings")

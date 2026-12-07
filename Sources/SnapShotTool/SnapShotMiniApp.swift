@@ -50,8 +50,8 @@ public final class SnapShotMiniApp: MiniApp {
             },
             MiniAppMenuAction(
                 id: "snapshot.openFolder",
-                title: "Open Screenshots Folder",
-                symbolName: "folder"
+                title: "Open Screenshots Folder in Finder",
+                symbolName: "folder.fill"
             ) {
                 SnapShotStorage.shared.openFolderInFinder()
             }

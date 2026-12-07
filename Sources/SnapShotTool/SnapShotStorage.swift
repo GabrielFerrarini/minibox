@@ -198,7 +198,13 @@ public final class SnapShotStorage {
 
     public func openFolderInFinder() {
         ensureFolderExists()
-        NSWorkspace.shared.open(folderURL)
+        let opened = NSWorkspace.shared.open(folderURL)
+        if !opened {
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folderURL.path)
+        }
+        if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
+            finder.activate()
+        }
     }
 
     public func revealInFinder(_ item: SavedScreenshot) {

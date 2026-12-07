@@ -61,9 +61,15 @@ struct LauncherHubView: View {
             footer
         }
         .frame(minWidth: 660, minHeight: 460)
-        .onAppear {
-            hasScreenPermission = Permissions.hasScreenRecordingPermission
+        .task {
+            hasScreenPermission = await Permissions.checkScreenRecordingAccess()
             snapShotStorage.reload()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task {
+                hasScreenPermission = await Permissions.checkScreenRecordingAccess()
+                snapShotStorage.reload()
+            }
         }
     }
 
@@ -154,7 +160,9 @@ struct LauncherHubView: View {
             .controlSize(.small)
 
             Button("Check") {
-                hasScreenPermission = Permissions.hasScreenRecordingPermission
+                Task {
+                    hasScreenPermission = await Permissions.checkScreenRecordingAccess()
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -319,6 +327,16 @@ struct LauncherHubView: View {
                         .padding(.vertical, 6)
                     }
                     .buttonStyle(.bordered)
+
+                    Button {
+                        snapShotStorage.openFolderInFinder()
+                    } label: {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 12))
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .help("Open Screenshots Folder in Finder (\(snapShotStorage.folderURL.path))")
                 } else if app.menuActions.count > 1 {
                     Menu {
                         ForEach(app.menuActions) { action in
@@ -381,20 +399,45 @@ struct LauncherHubView: View {
     }
 
     private var footer: some View {
-        HStack {
-            Text("Auto-saving screenshots to \(snapShotStorage.folderURL.path)")
+        HStack(spacing: 10) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text("Screenshots saved in: \(snapShotStorage.folderURL.path)")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            Button("Open Folder") {
-                snapShotStorage.openFolderInFinder()
+            Button {
+                pickScreenshotsFolder()
+            } label: {
+                Text("Change…")
+                    .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.borderless)
-            .font(.system(size: 11, weight: .medium))
+
+            Button {
+                snapShotStorage.openFolderInFinder()
+            } label: {
+                Label("Open in Finder", systemImage: "arrow.up.forward.square")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
+    }
+
+    private func pickScreenshotsFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = snapShotStorage.folderURL
+        if panel.runModal() == .OK, let url = panel.url {
+            snapShotStorage.setFolder(url)
+        }
     }
 }

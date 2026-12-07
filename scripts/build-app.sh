@@ -84,8 +84,20 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> Ad-hoc code signing..."
-codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+SIGN_IDENTITY="${MINIBOX_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  if security find-identity -p codesigning "${HOME}/Library/Keychains/login.keychain-db" 2>/dev/null | grep -Fq '"MiniBox Local Dev"'; then
+    SIGN_IDENTITY="MiniBox Local Dev"
+  fi
+fi
+
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  echo "==> Code signing with stable identity '${SIGN_IDENTITY}'..."
+  codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+else
+  echo "==> Ad-hoc code signing (tip: run ./scripts/setup-signing.sh once so macOS keeps Screen Recording permission across rebuilds)..."
+  codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+fi
 
 echo "==> Built: $APP_BUNDLE"
 
