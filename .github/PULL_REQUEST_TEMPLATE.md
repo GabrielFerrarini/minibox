@@ -14,7 +14,7 @@
 <!--
 REQUIRED for all new mini-apps and UI changes!
 Drag & drop at least one screenshot, GIF, or screen recording below.
-(Pro tip: capture one with MiniBox SnapShot via ⌘⇧2 and paste it right here!)
+(Pro tip: capture one with MiniBox SnapShot via ⌘⇧X and paste it right here!)
 -->
 
 ## How to Test

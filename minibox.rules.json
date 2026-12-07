@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "project": "MiniBox",
+  "repository": "tyagow/minibox",
+  "swift_language_mode": "6.0",
+  "min_macos_version": "14.0",
+  "verification_command": "./scripts/ai-verify.sh",
+  "scaffolder_command": "./scripts/new-miniapp.sh <PascalCaseName> --category <cat> --symbol <sf-symbol> --tagline \"<one-liner>\"",
+  "categories": [
+    "capture",
+    "developer",
+    "productivity",
+    "text",
+    "system"
+  ],
+  "invariants": {
+    "miniapp_module_pattern": "^Sources/[A-Z][A-Za-z0-9]{1,28}Tool$",
+    "miniapp_id_pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+    "max_tagline_length": 160,
+    "preferences_key_prefix": "minibox.<miniapp-id>.*",
+    "default_hotkey_policy": "Must be nil for new community mini-apps unless explicitly requested; must never collide with existing mini-apps; must include at least one modifier.",
+    "zero_third_party_dependencies_by_default": true,
+    "dependency_direction": {
+      "MiniBoxCore": [],
+      "*Tool": ["MiniBoxCore"],
+      "MiniBoxCatalog": ["MiniBoxCore", "*Tool"],
+      "MiniBoxApp": ["MiniBoxCore", "MiniBoxCatalog", "*Tool"]
+    },
+    "forbidden_imports_in_tools": [
+      "Sibling *Tool modules (tools must be strictly isolated)",
+      "MiniBoxApp",
+      "MiniBoxCatalog"
+    ]
+  },
+  "protected_paths_do_not_modify_for_new_miniapp": [
+    ".github/workflows/",
+    "scripts/build-app.sh",
+    "scripts/validate-structure.sh",
+    "scripts/ai-verify.sh",
+    "Sources/MiniBoxCore/MiniAppContractValidator.swift"
+  ],
+  "pr_requirements": {
+    "must_pass_ai_verify": true,
+    "must_include_tests": true,
+    "must_include_visual_proof_for_ui_or_new_miniapp": true,
+    "visual_proof_formats": ["png", "jpg", "gif", "mp4", "mov"],
+    "maintainer_override_label": "no-screenshot-needed"
+  }
+}

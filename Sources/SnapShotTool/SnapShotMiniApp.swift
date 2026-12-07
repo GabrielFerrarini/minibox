@@ -10,7 +10,7 @@ public final class SnapShotMiniApp: MiniApp {
     public let symbolName = "viewfinder.rectangular"
     public let accentColor = Color(red: 1.0, green: 0.34, blue: 0.25)
     public let category: MiniAppCategory = .capture
-    public let defaultHotkey: HotkeyDescriptor? = .cmdShift2
+    public let defaultHotkey: HotkeyDescriptor? = .cmdShiftX
 
     private let overlayController = CaptureOverlayController()
     private var galleryWindow: NSWindow?

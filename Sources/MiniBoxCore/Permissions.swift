@@ -28,7 +28,8 @@ public enum Permissions {
 
         1. Click "Open System Settings"
         2. Enable MiniBox under Screen & System Audio Recording
-        3. Relaunch MiniBox if macOS asks you to
+        3. If MiniBox was already enabled before a rebuild/update, toggle it OFF and back ON (macOS requires re-approval for rebuilt ad-hoc binaries)
+        4. Relaunch MiniBox if macOS prompts you to
         """
         alert.addButton(withTitle: "Open System Settings")
         alert.addButton(withTitle: "Later")

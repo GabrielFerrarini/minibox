@@ -90,7 +90,7 @@ Every PR is checked automatically by GitHub Actions (`.github/workflows/ci.yml` 
 
 1. **Screenshot or Demo GIF (Required for UI & New Mini-Apps)**
    - Any PR that adds a new mini-app or modifies UI views must include at least one **screenshot, GIF, or short video** directly in the PR description!
-   - Tip: You can take and annotate one right inside MiniBox with **SnapShot** (`⌘⇧2`) and paste directly into the GitHub PR box.
+   - Tip: You can take and annotate one right inside MiniBox with **SnapShot** (`⌘⇧X`) and paste directly into the GitHub PR box.
    - Purely internal refactors/docs/CI changes with no visual impact are exempt (or can be labeled `no-screenshot-needed` by a maintainer).
 2. **Repository Structure Check Passes** (`./scripts/validate-structure.sh`)
 3. **Unit & Contract Tests Pass** (`./scripts/test.sh` — Swift 6 strict concurrency, zero failures)

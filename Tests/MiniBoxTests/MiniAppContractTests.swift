@@ -26,10 +26,10 @@ struct MiniAppContractTests {
     @Test("Contract validator catches duplicate IDs, bad ID format, and hotkey collisions")
     @MainActor
     func validatorDetectsViolations() {
-        let validA = ContractStubApp(id: "tool-a", hotkey: .cmdShift2)
+        let validA = ContractStubApp(id: "tool-a", hotkey: .cmdShiftX)
         let dupID = ContractStubApp(id: "tool-a", hotkey: nil)
         let badID = ContractStubApp(id: "Bad_ID!", hotkey: nil)
-        let dupHotkey = ContractStubApp(id: "tool-b", hotkey: .cmdShift2)
+        let dupHotkey = ContractStubApp(id: "tool-b", hotkey: .cmdShiftX)
 
         let violations = MiniAppContractValidator.validate([validA, dupID, badID, dupHotkey])
         let joined = violations.map(\.description).joined(separator: "\n")

@@ -128,7 +128,13 @@ public struct HotkeyDescriptor: Codable, Equatable, Hashable, Sendable {
         }
     }
 
-    /// ⌘⇧2 — right next to macOS native ⌘⇧3/4/5 without colliding.
+    /// ⌘⇧X — default SnapShot capture shortcut (ergonomic and conflict-free with macOS ⌘⇧3/4/5).
+    public static let cmdShiftX = HotkeyDescriptor(
+        keyCode: UInt32(kVK_ANSI_X),
+        carbonModifiers: UInt32(cmdKey | shiftKey)
+    )
+
+    /// ⌘⇧2 — secondary convenient capture shortcut option.
     public static let cmdShift2 = HotkeyDescriptor(
         keyCode: UInt32(kVK_ANSI_2),
         carbonModifiers: UInt32(cmdKey | shiftKey)

@@ -45,7 +45,13 @@ struct LauncherHubView: View {
                         ForEach(filteredApps, id: \.id) { app in
                             miniAppCard(app)
                         }
-                        futureSlotCard
+                        if selectedCategory == nil {
+                            futureSlotCard
+                        }
+                    }
+
+                    if filteredApps.isEmpty {
+                        emptyCategoryCard
                     }
                 }
                 .padding(20)
@@ -167,18 +173,19 @@ struct LauncherHubView: View {
     private var categoryBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                categoryChip(title: "All", isSelected: selectedCategory == nil) {
+                categoryChip(
+                    title: "All (\(registry.apps.count))",
+                    isSelected: selectedCategory == nil
+                ) {
                     selectedCategory = nil
                 }
                 ForEach(MiniAppCategory.allCases) { category in
                     let count = registry.apps.filter { $0.category == category }.count
-                    if count > 0 {
-                        categoryChip(
-                            title: "\(category.rawValue) (\(count))",
-                            isSelected: selectedCategory == category
-                        ) {
-                            selectedCategory = category
-                        }
+                    categoryChip(
+                        title: count > 0 ? "\(category.rawValue) (\(count))" : category.rawValue,
+                        isSelected: selectedCategory == category
+                    ) {
+                        selectedCategory = (selectedCategory == category) ? nil : category
                     }
                 }
             }
@@ -196,8 +203,31 @@ struct LauncherHubView: View {
                     Capsule()
                         .fill(isSelected ? Color.accentColor : Color.secondary.opacity(0.12))
                 )
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+
+    private var emptyCategoryCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("No mini-apps in \(selectedCategory?.rawValue ?? "this filter") yet")
+                .font(.system(size: 14, weight: .semibold))
+            Text("Want to add one? Scaffold it with ./scripts/new-miniapp.sh or ask your AI coding agent — MiniBox handles the menu bar, shortcut, hub card, and CI checks automatically.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Button("Show All Mini-Apps") {
+                selectedCategory = nil
+                searchText = ""
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.secondary.opacity(0.08))
+        )
     }
 
     private func miniAppCard(_ app: any MiniApp) -> some View {

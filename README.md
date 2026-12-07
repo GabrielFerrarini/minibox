@@ -24,7 +24,7 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
   - 8-color palette, stroke thickness (`[` / `]` or scroll wheel), Undo/Redo (`⌘Z` / `⌘⇧Z`)
 - **One-key clipboard copy**: press `Enter` or `⌘C` to copy crisp Retina PNG to clipboard with a floating confirmation HUD.
 - **Always-on auto-save & Visual Gallery**: every copied or pinned screenshot is automatically saved to `~/Pictures/MiniBox/SnapShot/` (customizable) and browsable inside the **SnapShot Gallery** — preview, search, re-copy, re-annotate, pin to screen (`⌘P`), reveal in Finder, or move to Trash.
-- **Customizable global shortcut**: defaults to `⌘⇧2`, editable anytime from the Hub card or Settings → Shortcuts & Mini-Apps.
+- **Customizable global shortcut**: defaults to `⌘⇧X`, editable anytime from the Hub card, top Menu Bar, or Settings → Shortcuts & Mini-Apps.
 - **URL scheme trigger**: `open minibox://run/snapshot`.
 
 ## Requirements
@@ -49,23 +49,31 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
 open /Applications/MiniBox.app
 ```
 
-## Contributing a New Mini-App
+## AI-Driven & Rule-Based Contributing
 
-MiniBox is built to grow with community mini-apps! Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for full guidelines, or scaffold a new mini-app in seconds:
+MiniBox is designed from the ground up for **AI coding agents** (Claude Code, Codex CLI, Cursor, Antigravity, GitHub Copilot, Devin) and humans alike to contribute new mini-apps safely and autonomously:
 
-```bash
-./scripts/new-miniapp.sh ColorDrop \
-  --category capture \
-  --symbol eyedropper \
-  --tagline "Pick any pixel color on screen and copy HEX/RGB."
-```
+- **Canonical AI Rules:** [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) (14 enforceable `R01`–`R14` invariants + deterministic workflow)
+- **Machine-Readable Spec:** [`minibox.rules.json`](minibox.rules.json)
+- **Auto-Discovered Tool Rules:** [`.cursor/rules/minibox-contributor.mdc`](.cursor/rules/minibox-contributor.mdc), [`.github/copilot-instructions.md`](.github/copilot-instructions.md), and Claude Skill [`.claude/skills/add-miniapp/SKILL.md`](.claude/skills/add-miniapp/SKILL.md)
+- **One-Command Scaffolder:**
+  ```bash
+  ./scripts/new-miniapp.sh ColorDrop \
+    --category capture \
+    --symbol eyedropper \
+    --tagline "Pick any pixel color on screen and copy HEX/RGB."
+  ```
+- **Single AI Verification Gate (run before every PR):**
+  ```bash
+  ./scripts/ai-verify.sh   # must output AI_VERIFY=PASS
+  ```
 
-Then wire it into `Package.swift` and `Sources/MiniBoxCatalog/MiniBoxCatalog.swift` — MiniBox automatically provides:
+Wire the new module into `Package.swift` and `Sources/MiniBoxCatalog/MiniBoxCatalog.swift` — MiniBox automatically provides:
 - Top Menu Bar entry & searchable Hub card
-- Global Shortcut recorder & `minibox://run/<id>` deep link
+- Configurable Global Shortcut recorder & `minibox://run/<id>` deep link
 - Automated contract validation (`MiniAppContractTests`) & macOS CI builds
 
-> **PR Requirement:** Every PR that adds a mini-app or touches UI must include a **screenshot or demo GIF** in the PR description and pass CI (`Structure Validation`, `macOS Build, Test & Package`, and `PR Requirements Check`).
+> **PR Requirement:** Every PR that adds a mini-app or touches UI must include a **screenshot or demo GIF** in the PR description and pass CI (`Structure Validation`, `macOS Build, Test & Package`, and `PR Requirements Check`). Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for full details.
 
 ## Architecture
 

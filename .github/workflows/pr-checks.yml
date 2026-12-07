@@ -68,6 +68,17 @@ jobs:
               if (!touchedTests) {
                 failures.push(`New mini-app module (${mods}) must include unit tests under Tests/MiniBoxTests/.`);
               }
+              // Rule R11: new mini-app PRs must not modify protected CI or contract validator files
+              const protectedPrefixes = [
+                ".github/workflows/",
+                "scripts/validate-structure.sh",
+                "scripts/ai-verify.sh",
+                "Sources/MiniBoxCore/MiniAppContractValidator.swift"
+              ];
+              const touchedProtected = filenames.filter(f => protectedPrefixes.some(p => f.startsWith(p)));
+              if (touchedProtected.length > 0) {
+                failures.push(`Rule R11 violated: new mini-app PRs must not modify protected governance/CI files (${touchedProtected.join(", ")}). Open a separate PR for infrastructure changes.`);
+              }
             }
 
             // 4. Require screenshot / GIF / video for UI changes or new mini-apps
@@ -86,7 +97,7 @@ jobs:
 
             if (touchesUI && !skipScreenshot && !hasVisualMedia) {
               failures.push(
-                "Missing screenshot or demo GIF! This PR adds a mini-app or changes UI files — please attach at least one screenshot, GIF, or short recording in the PR description (tip: capture one with MiniBox SnapShot ⌘⇧2 and paste it directly into the PR box). Maintainers can add the `no-screenshot-needed` label for pure internal refactors."
+                "Missing screenshot or demo GIF! This PR adds a mini-app or changes UI files — please attach at least one screenshot, GIF, or short recording in the PR description (tip: capture one with MiniBox SnapShot ⌘⇧X and paste it directly into the PR box). Maintainers can add the `no-screenshot-needed` label for pure internal refactors."
               );
             }
 

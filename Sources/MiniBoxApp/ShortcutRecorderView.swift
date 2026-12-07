@@ -92,6 +92,12 @@ struct ShortcutRecorderView: View {
             let descriptor = HotkeyDescriptor(keyCode: event.keyCode, modifierFlags: modifiers)
             stopRecording()
             onChange(descriptor)
+            ToastHUD.shared.show(
+                title: "Shortcut Updated",
+                subtitle: "Global hotkey set to \(descriptor.displayString)",
+                symbolName: "command.square.fill",
+                accent: .blue
+            )
             return nil
         }
     }

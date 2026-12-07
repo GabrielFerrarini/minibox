@@ -134,7 +134,7 @@ struct MiniBoxTests {
 
         #expect(registry.apps.count == 1)
         #expect(registry.isEnabled(mock.id))
-        #expect(registry.hotkey(for: mock) == .cmdShift2)
+        #expect(registry.hotkey(for: mock) == .cmdShiftX)
 
         // Custom hotkey override + reset
         let custom = HotkeyDescriptor(keyCode: 12, carbonModifiers: 256)
@@ -142,7 +142,7 @@ struct MiniBoxTests {
         #expect(registry.hotkey(for: mock) == custom)
 
         registry.resetHotkey(for: mock.id)
-        #expect(registry.hotkey(for: mock) == .cmdShift2)
+        #expect(registry.hotkey(for: mock) == .cmdShiftX)
 
         // URL scheme dispatch
         let url = try #require(URL(string: "minibox://run/mock"))
@@ -239,7 +239,7 @@ private final class MockMiniApp: MiniApp {
     let symbolName = "hammer"
     let accentColor: Color = .blue
     let category: MiniAppCategory = .developer
-    let defaultHotkey: HotkeyDescriptor? = .cmdShift2
+    let defaultHotkey: HotkeyDescriptor? = .cmdShiftX
     let menuActions: [MiniAppMenuAction] = []
     var launchCount = 0
 
