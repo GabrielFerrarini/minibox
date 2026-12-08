@@ -118,14 +118,22 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
                 menu.addItem(launchItem)
             } else {
                 for (index, action) in actions.enumerated() {
-                    let keyEq = (index == 0 ? hotkey?.keyEquivalent : nil) ?? ""
+                    let matchedShortcut: HotkeyDescriptor?
+                    if index == 0 {
+                        matchedShortcut = hotkey
+                    } else if let extra = app.additionalShortcuts.first(where: { $0.id == action.id }) {
+                        matchedShortcut = registry.hotkey(for: extra)
+                    } else {
+                        matchedShortcut = nil
+                    }
+
                     let menuItem = NSMenuItem(
                         title: action.title,
                         action: #selector(handleDynamicMenuAction(_:)),
-                        keyEquivalent: keyEq
+                        keyEquivalent: matchedShortcut?.keyEquivalent ?? ""
                     )
-                    if index == 0, let hotkey {
-                        menuItem.keyEquivalentModifierMask = hotkey.modifierFlags
+                    if let matchedShortcut {
+                        menuItem.keyEquivalentModifierMask = matchedShortcut.modifierFlags
                     }
                     menuItem.target = self
                     menuItem.tag = nextTag

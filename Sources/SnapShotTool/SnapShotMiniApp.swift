@@ -1,9 +1,13 @@
 import AppKit
+import Carbon.HIToolbox
 import MiniBoxCore
 import SwiftUI
 
 @MainActor
 public final class SnapShotMiniApp: MiniApp {
+    public static let pasteLastActionID = "snapshot.paste-last"
+    public static let galleryActionID = "snapshot.gallery"
+
     public let id = "snapshot"
     public let name = "SnapShot"
     public let tagline = "Flameshot-style region capture, annotations, pixelate redaction, auto-save gallery & clipboard copy."
@@ -15,6 +19,7 @@ public final class SnapShotMiniApp: MiniApp {
     private let overlayController = CaptureOverlayController()
     private var galleryWindow: NSWindow?
     private var lastCapturedImage: CGImage?
+    private var hasPromptedAccessibilityThisSession = false
 
     public init() {
         SnapShotPreferences.registerDefaults()
@@ -24,15 +29,50 @@ public final class SnapShotMiniApp: MiniApp {
         }
     }
 
+    public var additionalShortcuts: [MiniAppShortcutAction] {
+        [
+            MiniAppShortcutAction(
+                id: Self.pasteLastActionID,
+                title: "Paste Last Screenshot",
+                symbolName: "doc.on.clipboard.fill",
+                defaultHotkey: .ctrlShiftV
+            ) { [weak self] in
+                self?.pasteLastScreenshot()
+            },
+            MiniAppShortcutAction(
+                id: Self.galleryActionID,
+                title: "Open SnapShot Gallery",
+                symbolName: "photo.stack.fill",
+                defaultHotkey: .ctrlShiftG
+            ) { [weak self] in
+                self?.openGallery()
+            }
+        ]
+    }
+
     public var menuActions: [MiniAppMenuAction] {
         let count = SnapShotStorage.shared.items.count
-        var actions: [MiniAppMenuAction] = [
+        return [
             MiniAppMenuAction(
                 id: "snapshot.region",
                 title: "Capture Region & Annotate",
                 symbolName: "crop"
             ) { [weak self] in
                 self?.captureRegion()
+            },
+            MiniAppMenuAction(
+                id: Self.pasteLastActionID,
+                title: "Paste Last Screenshot",
+                symbolName: "doc.on.clipboard.fill"
+            ) { [weak self] in
+                self?.pasteLastScreenshot()
+            },
+            MiniAppMenuAction(
+                id: Self.galleryActionID,
+                title: count > 0 ? "Screenshots Gallery (\(count))" : "Screenshots Gallery",
+                symbolName: "photo.stack"
+            ) { [weak self] in
+                self?.openGallery()
             },
             MiniAppMenuAction(
                 id: "snapshot.fullscreen",
@@ -42,13 +82,6 @@ public final class SnapShotMiniApp: MiniApp {
                 self?.captureFullScreen()
             },
             MiniAppMenuAction(
-                id: "snapshot.gallery",
-                title: count > 0 ? "Screenshots Gallery (\(count))" : "Screenshots Gallery",
-                symbolName: "photo.stack"
-            ) { [weak self] in
-                self?.openGallery()
-            },
-            MiniAppMenuAction(
                 id: "snapshot.openFolder",
                 title: "Open Screenshots Folder in Finder",
                 symbolName: "folder.fill"
@@ -56,23 +89,6 @@ public final class SnapShotMiniApp: MiniApp {
                 SnapShotStorage.shared.openFolderInFinder()
             }
         ]
-
-        if let last = lastCapturedImage ?? SnapShotStorage.shared.items.first.flatMap({ SnapShotStorage.shared.loadCGImage(for: $0) }) {
-            actions.append(
-                MiniAppMenuAction(
-                    id: "snapshot.copyLast",
-                    title: "Re-copy Last Screenshot",
-                    symbolName: "doc.on.clipboard"
-                ) {
-                    ScreenCaptureService.copyToClipboard(last)
-                    ToastHUD.shared.show(
-                        title: "Copied Last Screenshot",
-                        subtitle: "\(last.width) × \(last.height) px"
-                    )
-                }
-            )
-        }
-        return actions
     }
 
     public func triggerPrimaryAction() {
@@ -93,6 +109,60 @@ public final class SnapShotMiniApp: MiniApp {
             preselectFullScreen: true,
             showsCursor: UserDefaults.standard.bool(forKey: SnapShotPreferences.showsCursorKey)
         )
+    }
+
+    /// Loads the latest captured screenshot, places it on the clipboard, and pastes it (`⌘V`)
+    /// directly into the active app (falling back cleanly to clipboard-only if Accessibility isn't granted yet).
+    public func pasteLastScreenshot() {
+        SnapShotStorage.shared.reload()
+
+        let resolved: (image: CGImage, label: String)?
+        if let newest = SnapShotStorage.shared.items.first,
+           let cg = SnapShotStorage.shared.loadCGImage(for: newest) {
+            resolved = (cg, newest.filename)
+        } else if let inMemory = lastCapturedImage {
+            resolved = (inMemory, "\(inMemory.width) × \(inMemory.height) px")
+        } else {
+            resolved = nil
+        }
+
+        guard let (image, label) = resolved else {
+            ToastHUD.shared.show(
+                title: "No Screenshots Yet",
+                subtitle: "Take a screenshot first with ⌘⇧X",
+                symbolName: "photo.badge.exclamationmark",
+                accent: .orange
+            )
+            return
+        }
+
+        ScreenCaptureService.copyToClipboard(image)
+
+        if Permissions.hasAccessibilityPermission {
+            Task { @MainActor in
+                // Brief settle delay so pasteboard updates and trigger modifiers clear
+                try? await Task.sleep(for: .milliseconds(120))
+                Self.postSyntheticPaste()
+                ToastHUD.shared.show(
+                    title: "Pasted Last Screenshot",
+                    subtitle: label,
+                    symbolName: "doc.on.clipboard.fill",
+                    accent: .green
+                )
+            }
+        } else {
+            if !hasPromptedAccessibilityThisSession {
+                hasPromptedAccessibilityThisSession = true
+                _ = Permissions.requestAccessibilityPermission()
+            }
+            ToastHUD.shared.show(
+                title: "Copied Last Screenshot — Press ⌘V",
+                subtitle: "Grant Accessibility in Settings for instant auto-paste",
+                symbolName: "doc.on.clipboard.fill",
+                accent: .blue,
+                duration: 2.6
+            )
+        }
     }
 
     public func openGallery() {
@@ -145,5 +215,19 @@ public final class SnapShotMiniApp: MiniApp {
 
     private func syncOverlaySettings() {
         overlayController.playSoundOnCopy = UserDefaults.standard.bool(forKey: SnapShotPreferences.playSoundKey)
+    }
+
+    private static func postSyntheticPaste() {
+        // Use a private event source so physical trigger modifiers (⌃ / ⇧) don't pollute ⌘V.
+        let source = CGEventSource(stateID: .privateState)
+        let keyCode = CGKeyCode(kVK_ANSI_V)
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return
+        }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
     }
 }

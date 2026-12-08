@@ -144,16 +144,30 @@ struct MiniBoxTests {
         registry.resetHotkey(for: mock.id)
         #expect(registry.hotkey(for: mock) == .cmdShiftX)
 
-        // URL scheme dispatch
+        // URL scheme dispatch (primary + secondary shortcut action)
         let url = try #require(URL(string: "minibox://run/mock"))
         #expect(registry.handleURL(url))
         #expect(mock.launchCount == 1)
 
-        // Disabled app does not launch
+        let secondaryURL = try #require(URL(string: "minibox://run/mock.secondary"))
+        #expect(registry.handleURL(secondaryURL))
+        #expect(mock.secondaryCount == 1)
+
+        // Secondary shortcut customization & reset
+        let extra = try #require(mock.additionalShortcuts.first)
+        #expect(registry.hotkey(for: extra) == .ctrlShiftG)
+        registry.setHotkey(.ctrlShiftV, for: extra.id)
+        #expect(registry.hotkey(for: extra) == .ctrlShiftV)
+        registry.resetHotkey(for: extra.id)
+        #expect(registry.hotkey(for: extra) == .ctrlShiftG)
+
+        // Disabled app does not launch primary or secondary actions
         registry.setEnabled(false, for: mock.id)
         #expect(!registry.isEnabled(mock.id))
         registry.launch(mock.id)
+        #expect(!registry.runShortcutAction(extra.id))
         #expect(mock.launchCount == 1)
+        #expect(mock.secondaryCount == 1)
     }
 
     @Test("SelectionGeometry hits and resizes all 4 diagonal corners and edges accurately")
@@ -242,6 +256,20 @@ private final class MockMiniApp: MiniApp {
     let defaultHotkey: HotkeyDescriptor? = .cmdShiftX
     let menuActions: [MiniAppMenuAction] = []
     var launchCount = 0
+    var secondaryCount = 0
+
+    var additionalShortcuts: [MiniAppShortcutAction] {
+        [
+            MiniAppShortcutAction(
+                id: "mock.secondary",
+                title: "Secondary Action",
+                symbolName: "bolt.fill",
+                defaultHotkey: .ctrlShiftG
+            ) { [weak self] in
+                self?.secondaryCount += 1
+            }
+        ]
+    }
 
     func triggerPrimaryAction() {
         launchCount += 1

@@ -295,6 +295,35 @@ struct LauncherHubView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if !app.additionalShortcuts.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(app.additionalShortcuts) { action in
+                        HStack(spacing: 6) {
+                            Image(systemName: action.symbolName)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 14)
+                            Text(action.title)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            ShortcutRecorderView(
+                                hotkey: registry.hotkey(for: action),
+                                defaultHotkey: action.defaultHotkey,
+                                onChange: { newHotkey in
+                                    registry.setHotkey(newHotkey, for: action.id)
+                                },
+                                onReset: {
+                                    registry.resetHotkey(for: action.id)
+                                }
+                            )
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+
             Spacer(minLength: 4)
 
             HStack(spacing: 8) {

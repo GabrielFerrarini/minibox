@@ -134,6 +134,18 @@ public struct HotkeyDescriptor: Codable, Equatable, Hashable, Sendable {
         carbonModifiers: UInt32(cmdKey | shiftKey)
     )
 
+    /// ⌃⇧V — default shortcut to paste the last captured screenshot.
+    public static let ctrlShiftV = HotkeyDescriptor(
+        keyCode: UInt32(kVK_ANSI_V),
+        carbonModifiers: UInt32(controlKey | shiftKey)
+    )
+
+    /// ⌃⇧G — default shortcut to open the SnapShot screenshots gallery.
+    public static let ctrlShiftG = HotkeyDescriptor(
+        keyCode: UInt32(kVK_ANSI_G),
+        carbonModifiers: UInt32(controlKey | shiftKey)
+    )
+
     /// ⌘⇧2 — secondary convenient capture shortcut option.
     public static let cmdShift2 = HotkeyDescriptor(
         keyCode: UInt32(kVK_ANSI_2),
@@ -164,6 +176,29 @@ public struct MiniAppMenuAction: Identifiable {
     }
 }
 
+@MainActor
+public struct MiniAppShortcutAction: Identifiable {
+    public let id: String
+    public let title: String
+    public let symbolName: String
+    public let defaultHotkey: HotkeyDescriptor?
+    public let perform: @MainActor () -> Void
+
+    public init(
+        id: String,
+        title: String,
+        symbolName: String,
+        defaultHotkey: HotkeyDescriptor? = nil,
+        perform: @escaping @MainActor () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.symbolName = symbolName
+        self.defaultHotkey = defaultHotkey
+        self.perform = perform
+    }
+}
+
 /// Every mini-app hosted inside MiniBox implements this single protocol.
 ///
 /// Mini-apps can be:
@@ -179,6 +214,7 @@ public protocol MiniApp: AnyObject {
     var accentColor: Color { get }
     var category: MiniAppCategory { get }
     var defaultHotkey: HotkeyDescriptor? { get }
+    var additionalShortcuts: [MiniAppShortcutAction] { get }
     var menuActions: [MiniAppMenuAction] { get }
     var supportsStandaloneWindow: Bool { get }
 
@@ -188,6 +224,7 @@ public protocol MiniApp: AnyObject {
 }
 
 public extension MiniApp {
+    var additionalShortcuts: [MiniAppShortcutAction] { [] }
     var supportsStandaloneWindow: Bool { makeMainView() != nil }
     func makeMainView() -> AnyView? { nil }
     func makeSettingsView() -> AnyView? { nil }

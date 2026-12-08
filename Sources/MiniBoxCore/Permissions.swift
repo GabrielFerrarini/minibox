@@ -1,9 +1,28 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 @preconcurrency import ScreenCaptureKit
 
 @MainActor
 public enum Permissions {
+    /// Accessibility trust is needed to synthesize global paste (⌘V) into the active app.
+    public static var hasAccessibilityPermission: Bool {
+        AXIsProcessTrusted()
+    }
+
+    @discardableResult
+    public static func requestAccessibilityPermission() -> Bool {
+        let key = "AXTrustedCheckOptionPrompt" as CFString
+        let options = [key: true] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    public static func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     /// Fast synchronous check. Note: macOS can cache `false` in `CGPreflightScreenCaptureAccess()`
     /// until the process restarts, so prefer `checkScreenRecordingAccess()` when refreshing UI.
     public static var hasScreenRecordingPermission: Bool {

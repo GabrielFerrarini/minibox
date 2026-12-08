@@ -31,7 +31,7 @@ public final class MiniAppRegistry {
     public func register(_ app: any MiniApp) {
         guard !apps.contains(where: { $0.id == app.id }) else { return }
         apps.append(app)
-        syncHotkey(for: app)
+        syncAllHotkeys(for: app)
     }
 
     public func app(withID id: String) -> (any MiniApp)? {
@@ -54,39 +54,51 @@ public final class MiniAppRegistry {
         }
         persistState()
         if let app = app(withID: appID) {
-            syncHotkey(for: app)
+            syncAllHotkeys(for: app)
         }
     }
+
+    // MARK: - Primary & Secondary Hotkeys
 
     public func hotkey(for app: any MiniApp) -> HotkeyDescriptor? {
-        if clearedHotkeyIDs.contains(app.id) {
+        hotkey(forActionID: app.id, defaultHotkey: app.defaultHotkey)
+    }
+
+    public func hotkey(for action: MiniAppShortcutAction) -> HotkeyDescriptor? {
+        hotkey(forActionID: action.id, defaultHotkey: action.defaultHotkey)
+    }
+
+    public func hotkey(forActionID actionID: String, defaultHotkey: HotkeyDescriptor?) -> HotkeyDescriptor? {
+        if clearedHotkeyIDs.contains(actionID) {
             return nil
         }
-        return customHotkeys[app.id] ?? app.defaultHotkey
+        return customHotkeys[actionID] ?? defaultHotkey
     }
 
-    public func setHotkey(_ hotkey: HotkeyDescriptor?, for appID: String) {
+    public func setHotkey(_ hotkey: HotkeyDescriptor?, for actionID: String) {
         if let hotkey {
-            customHotkeys[appID] = hotkey
-            clearedHotkeyIDs.remove(appID)
+            customHotkeys[actionID] = hotkey
+            clearedHotkeyIDs.remove(actionID)
         } else {
-            customHotkeys.removeValue(forKey: appID)
-            clearedHotkeyIDs.insert(appID)
+            customHotkeys.removeValue(forKey: actionID)
+            clearedHotkeyIDs.insert(actionID)
         }
         persistState()
-        if let app = app(withID: appID) {
-            syncHotkey(for: app)
-        }
+        resyncHotkey(forActionID: actionID)
     }
 
-    public func resetHotkey(for appID: String) {
-        customHotkeys.removeValue(forKey: appID)
-        clearedHotkeyIDs.remove(appID)
+    public func resetHotkey(for actionID: String) {
+        customHotkeys.removeValue(forKey: actionID)
+        clearedHotkeyIDs.remove(actionID)
         persistState()
-        if let app = app(withID: appID) {
-            syncHotkey(for: app)
-        }
+        resyncHotkey(forActionID: actionID)
     }
+
+    public func isHotkeyRegistered(for actionID: String) -> Bool {
+        hotkeyActiveByID[actionID] ?? false
+    }
+
+    // MARK: - Launching & URL Dispatch
 
     public func launch(_ appID: String) {
         guard let app = app(withID: appID), isEnabled(appID) else { return }
@@ -97,22 +109,47 @@ public final class MiniAppRegistry {
         app.triggerPrimaryAction()
     }
 
-    /// Supports URL triggers such as `minibox://run/snapshot`.
+    @discardableResult
+    public func runShortcutAction(_ actionID: String) -> Bool {
+        for app in apps where isEnabled(app.id) {
+            if let action = app.additionalShortcuts.first(where: { $0.id == actionID }) {
+                recordRecent(app.id)
+                action.perform()
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Supports URL triggers such as `minibox://run/snapshot`, `minibox://run/snapshot.gallery`,
+    /// and `minibox://run/snapshot.paste-last`.
     @discardableResult
     public func handleURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "minibox" else { return false }
         let host = url.host?.lowercased()
         let pathComponent = url.pathComponents.dropFirst().first
-        if host == "run", let appID = pathComponent, app(withID: appID) != nil {
-            launch(appID)
-            return true
+        if host == "run", let targetID = pathComponent {
+            if app(withID: targetID) != nil {
+                launch(targetID)
+                return true
+            }
+            if runShortcutAction(targetID) {
+                return true
+            }
         }
-        if let host, app(withID: host) != nil {
-            launch(host)
-            return true
+        if let host {
+            if app(withID: host) != nil {
+                launch(host)
+                return true
+            }
+            if runShortcutAction(host) {
+                return true
+            }
         }
         return false
     }
+
+    // MARK: - Internals
 
     private func recordRecent(_ appID: String) {
         recentAppIDs.removeAll(where: { $0 == appID })
@@ -123,11 +160,27 @@ public final class MiniAppRegistry {
         defaults.set(recentAppIDs, forKey: Self.recentKey)
     }
 
-    public func isHotkeyRegistered(for appID: String) -> Bool {
-        hotkeyActiveByID[appID] ?? false
+    private func resyncHotkey(forActionID actionID: String) {
+        if let app = app(withID: actionID) {
+            syncPrimaryHotkey(for: app)
+            return
+        }
+        for app in apps {
+            if let action = app.additionalShortcuts.first(where: { $0.id == actionID }) {
+                syncSecondaryHotkey(action, ownerApp: app)
+                return
+            }
+        }
     }
 
-    private func syncHotkey(for app: any MiniApp) {
+    private func syncAllHotkeys(for app: any MiniApp) {
+        syncPrimaryHotkey(for: app)
+        for action in app.additionalShortcuts {
+            syncSecondaryHotkey(action, ownerApp: app)
+        }
+    }
+
+    private func syncPrimaryHotkey(for app: any MiniApp) {
         guard let hotkeyManager else { return }
         guard isEnabled(app.id), let descriptor = hotkey(for: app) else {
             hotkeyManager.unregister(id: app.id)
@@ -139,6 +192,20 @@ public final class MiniAppRegistry {
             self?.launch(appID)
         }
         hotkeyActiveByID[appID] = ok
+    }
+
+    private func syncSecondaryHotkey(_ action: MiniAppShortcutAction, ownerApp: any MiniApp) {
+        guard let hotkeyManager else { return }
+        guard isEnabled(ownerApp.id), let descriptor = hotkey(for: action) else {
+            hotkeyManager.unregister(id: action.id)
+            hotkeyActiveByID[action.id] = false
+            return
+        }
+        let actionID = action.id
+        let ok = hotkeyManager.register(id: actionID, hotkey: descriptor) { [weak self] in
+            _ = self?.runShortcutAction(actionID)
+        }
+        hotkeyActiveByID[actionID] = ok
     }
 
     private func loadPersistedState() {

@@ -21,6 +21,12 @@ struct MiniAppContractTests {
 
         let violations = MiniAppContractValidator.validate(registry.apps)
         #expect(violations.isEmpty, "Contract violations: \(violations.map(\.description).joined(separator: "; "))")
+
+        // Verify SnapShot exposes Paste Last + Gallery global shortcuts with non-colliding defaults
+        let snapshot = try #require(registry.app(withID: "snapshot"))
+        let shortcutIDs = Set(snapshot.additionalShortcuts.map(\.id))
+        #expect(shortcutIDs.contains("snapshot.paste-last"))
+        #expect(shortcutIDs.contains("snapshot.gallery"))
     }
 
     @Test("Contract validator catches duplicate IDs, bad ID format, and hotkey collisions")

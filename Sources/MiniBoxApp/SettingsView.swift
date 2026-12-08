@@ -48,7 +48,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .frame(width: 580, height: 460)
+        .frame(width: 600, height: 500)
     }
 
     private var generalTab: some View {
@@ -84,7 +84,7 @@ struct SettingsView: View {
                     Text("Trigger any mini-app from Terminal, Raycast, or Shortcuts:")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("open minibox://run/snapshot")
+                    Text("open minibox://run/snapshot\nopen minibox://run/snapshot.paste-last\nopen minibox://run/snapshot.gallery")
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .padding(6)
@@ -137,16 +137,45 @@ struct SettingsView: View {
                         }
 
                         if hotkey != nil && registry.isEnabled(app.id) {
-                            HStack(spacing: 4) {
-                                Image(systemName: isRegistered ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                    .foregroundStyle(isRegistered ? .green : .orange)
-                                Text(isRegistered
-                                    ? "Global shortcut active system-wide"
-                                    : "Shortcut may be reserved by macOS or another app — click above to pick another combo")
-                                    .foregroundStyle(isRegistered ? Color.secondary : Color.orange)
+                            shortcutStatusRow(isRegistered: isRegistered)
+                        }
+
+                        if !app.additionalShortcuts.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(app.additionalShortcuts) { action in
+                                    let actionHotkey = registry.hotkey(for: action)
+                                    let actionActive = registry.isHotkeyRegistered(for: action.id)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: action.symbolName)
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 18)
+
+                                            Text(action.title)
+                                                .font(.system(size: 12, weight: .medium))
+
+                                            Spacer()
+
+                                            ShortcutRecorderView(
+                                                hotkey: actionHotkey,
+                                                defaultHotkey: action.defaultHotkey,
+                                                onChange: { newHotkey in
+                                                    registry.setHotkey(newHotkey, for: action.id)
+                                                },
+                                                onReset: {
+                                                    registry.resetHotkey(for: action.id)
+                                                }
+                                            )
+                                        }
+                                        if actionHotkey != nil && registry.isEnabled(app.id) {
+                                            shortcutStatusRow(isRegistered: actionActive)
+                                        }
+                                    }
+                                }
                             }
-                            .font(.caption2)
-                            .padding(.leading, 36)
+                            .padding(.leading, 30)
+                            .padding(.top, 4)
                         }
                     }
                     .padding(.vertical, 4)
@@ -154,6 +183,19 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func shortcutStatusRow(isRegistered: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: isRegistered ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(isRegistered ? .green : .orange)
+            Text(isRegistered
+                ? "Global shortcut active system-wide"
+                : "Shortcut may be reserved by macOS or another app — click above to pick another combo")
+                .foregroundStyle(isRegistered ? Color.secondary : Color.orange)
+        }
+        .font(.caption2)
+        .padding(.leading, 28)
     }
 
     private func updateLaunchAtLogin(enabled: Bool) {

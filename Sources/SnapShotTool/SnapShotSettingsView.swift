@@ -27,6 +27,7 @@ struct SnapShotSettingsView: View {
 
     @Bindable private var storage = SnapShotStorage.shared
     @State private var hasPermission = Permissions.hasScreenRecordingPermission
+    @State private var hasAccessibility = Permissions.hasAccessibilityPermission
 
     var body: some View {
         Form {
@@ -71,7 +72,26 @@ struct SnapShotSettingsView: View {
                     Button("Refresh") {
                         Task {
                             hasPermission = await Permissions.checkScreenRecordingAccess()
+                            hasAccessibility = Permissions.hasAccessibilityPermission
                         }
+                    }
+                }
+
+                HStack {
+                    Image(systemName: hasAccessibility ? "checkmark.seal.fill" : "hand.raised.circle.fill")
+                        .foregroundStyle(hasAccessibility ? .green : .blue)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(hasAccessibility ? "Accessibility granted (instant auto-paste)" : "Accessibility optional (for auto-paste ⌘V)")
+                        if !hasAccessibility {
+                            Text("Without it, Paste Last still copies to clipboard so you can press ⌘V.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Open Settings") {
+                        _ = Permissions.requestAccessibilityPermission()
+                        Permissions.openAccessibilitySettings()
                     }
                 }
             }
@@ -92,6 +112,7 @@ struct SnapShotSettingsView: View {
         .formStyle(.grouped)
         .task {
             hasPermission = await Permissions.checkScreenRecordingAccess()
+            hasAccessibility = Permissions.hasAccessibilityPermission
             storage.reload()
         }
     }

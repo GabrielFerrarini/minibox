@@ -24,8 +24,11 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
   - 8-color palette, stroke thickness (`[` / `]` or scroll wheel), Undo/Redo (`⌘Z` / `⌘⇧Z`)
 - **One-key clipboard copy**: press `Enter` or `⌘C` to copy crisp Retina PNG to clipboard with a floating confirmation HUD.
 - **Always-on auto-save & Visual Gallery**: every copied or pinned screenshot is automatically saved to `~/Pictures/MiniBox/SnapShot/` (customizable) and browsable inside the **SnapShot Gallery** — preview, search, re-copy, re-annotate, pin to screen (`⌘P`), reveal in Finder, or move to Trash.
-- **Customizable global shortcut**: defaults to `⌘⇧X`, editable anytime from the Hub card, top Menu Bar, or Settings → Shortcuts & Mini-Apps.
-- **URL scheme trigger**: `open minibox://run/snapshot`.
+- **Customizable global shortcuts** (all editable in the Hub card or Settings → Shortcuts & Mini-Apps):
+  - `⌘⇧X` — Capture Region & Annotate
+  - `⌃⇧V` — Paste Last Screenshot (copies & auto-pastes into the active app)
+  - `⌃⇧G` — Open SnapShot Gallery (browse all saved screenshots)
+- **URL scheme triggers**: `open minibox://run/snapshot`, `open minibox://run/snapshot.paste-last`, `open minibox://run/snapshot.gallery`.
 
 ## Requirements
 

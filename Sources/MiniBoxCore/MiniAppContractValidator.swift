@@ -91,6 +91,35 @@ public enum MiniAppContractValidator {
                     seenHotkeys[hotkey] = id
                 }
             }
+
+            var seenShortcutIDs: Set<String> = []
+            for shortcut in app.additionalShortcuts {
+                if shortcut.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    violations.append(.init(appID: id, message: "additional shortcut '\(shortcut.id)' has empty title"))
+                }
+                if !shortcut.id.hasPrefix("\(id).") {
+                    violations.append(.init(appID: id, message: "additional shortcut id '\(shortcut.id)' must start with '\(id).'"))
+                }
+                if !seenShortcutIDs.insert(shortcut.id).inserted {
+                    violations.append(.init(appID: id, message: "duplicate additional shortcut id '\(shortcut.id)'"))
+                }
+                if let hotkey = shortcut.defaultHotkey {
+                    if hotkey.carbonModifiers == 0 {
+                        violations.append(.init(
+                            appID: id,
+                            message: "additional shortcut '\(shortcut.id)' defaultHotkey must include a modifier"
+                        ))
+                    }
+                    if let existingOwner = seenHotkeys[hotkey] {
+                        violations.append(.init(
+                            appID: id,
+                            message: "additional shortcut '\(shortcut.id)' (\(hotkey.displayString)) collides with '\(existingOwner)'"
+                        ))
+                    } else {
+                        seenHotkeys[hotkey] = shortcut.id
+                    }
+                }
+            }
         }
 
         return violations
