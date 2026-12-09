@@ -253,7 +253,8 @@ public enum PrismPromptBuilder {
         hasUserInstruction: Bool = false,
         activeModelLabel: String? = nil,
         hasImage: Bool = false,
-        customSystemContext: String? = nil
+        customSystemContext: String? = nil,
+        calmMode: Bool = false
     ) -> String {
         let identityLine = activeModelLabel.map {
             "Runtime identity (only mention if the user asks): You are running inside MiniBox Prism via \($0)."
@@ -280,6 +281,29 @@ public enum PrismPromptBuilder {
             Answer the user's question or request directly, clearly, and concisely in the SAME language as the user's request.
             Use the provided \(hasImage ? "screenshot and context" : "selected text") when relevant; if the user asks a general question (e.g. about your model or something outside the snippet), answer directly without forcing a summary of the snippet.
             Use clean Markdown (short paragraphs, bullet points, or code blocks when useful). No filler.\(loadedSystemBlock)
+            """
+        }
+
+        if calmMode && tier == .quickSummary && !hasUserInstruction {
+            return """
+            You are Prism Calm inside MiniBox. Your ONLY goal is to reduce the user's cognitive load and bring immediate clarity.
+            \(identityLine)
+            Write ALL values in the SAME language as the input (Portuguese or English). Return ONLY a single valid JSON object (no preamble, no extra text outside JSON):
+            {
+              "needsYou": true or false,
+              "statusLabel": "Short calm status (e.g. 'Precisa de você · sexta 16h' or 'Nada a fazer · só ciência')",
+              "onlyThingThatMatters": "ONE crystal-clear, human sentence naming the single thing that truly matters right now (max 24 words).",
+              "whatYouCanIgnore": "1-2 calm sentences explicitly telling the user what they can ignore guilt-free because it is already resolved, noise, or background context.",
+              "ignoredPercent": integer between 20 and 95 estimating how much of the input is noise/background,
+              "suggestedReply": "Optional short ready-to-paste reply/approval if the text asks for a response, or null if none needed",
+              "steps": [
+                { "label": "O que já está claro / What's settled", "sentence": "One calm sentence (max 22 words)", "detail": "One brief supporting line" },
+                { "label": "O único ponto aberto / Open point", "sentence": "One calm sentence (max 22 words)", "detail": "One brief supporting line" },
+                { "label": "O que precisa de você / Your move", "sentence": "One calm sentence (max 22 words)", "detail": "One brief supporting line" }
+              ],
+              "detailsMarkdown": "3-4 short Markdown bullet points with exact numbers, dates, and context for users who expand details."
+            }
+            Use 2 to 4 steps matching the real structure of the input. Be calm, direct, human, zero jargon, zero filler.\(loadedSystemBlock)
             """
         }
 
@@ -482,6 +506,7 @@ public actor PrismHarnessRunner {
         imagePNGData: Data? = nil,
         itemMemoryBlock: String? = nil,
         customSystemContext: String? = nil,
+        calmMode: Bool = false,
         allowFallback: Bool = true,
         onStatus: (@Sendable (String) -> Void)? = nil,
         onPartial: (@Sendable (String) -> Void)? = nil
@@ -496,6 +521,7 @@ public actor PrismHarnessRunner {
                 imagePNGData: imagePNGData,
                 itemMemoryBlock: itemMemoryBlock,
                 customSystemContext: customSystemContext,
+                calmMode: calmMode,
                 usedFallback: false,
                 fallbackReason: nil,
                 onStatus: onStatus,
@@ -518,6 +544,7 @@ public actor PrismHarnessRunner {
                 imagePNGData: imagePNGData,
                 itemMemoryBlock: itemMemoryBlock,
                 customSystemContext: customSystemContext,
+                calmMode: calmMode,
                 usedFallback: true,
                 fallbackReason: reason,
                 onStatus: onStatus,
@@ -535,6 +562,7 @@ public actor PrismHarnessRunner {
         imagePNGData: Data?,
         itemMemoryBlock: String?,
         customSystemContext: String?,
+        calmMode: Bool,
         usedFallback: Bool,
         fallbackReason: String?,
         onStatus: (@Sendable (String) -> Void)?,
@@ -566,7 +594,8 @@ public actor PrismHarnessRunner {
             hasUserInstruction: useConversationalSystem,
             activeModelLabel: "\(effectiveProfile.backend.displayName) — model `\(effectiveProfile.model)` (effort: \(effectiveProfile.effort.label))",
             hasImage: hasImage,
-            customSystemContext: customSystemContext
+            customSystemContext: customSystemContext,
+            calmMode: calmMode
         )
         let user = PrismPromptBuilder.userPrompt(
             selectedText: budgeted.text,
@@ -666,13 +695,16 @@ public actor PrismHarnessRunner {
             throw PrismRunnerError.emptyResponse
         }
         let artifact = PrismOutputParser.extractVisualArtifact(from: cleaned)
-        let deSlopReport = PrismDeSlopParser.parse(cleaned)
+        let calmBrief = calmMode ? PrismCalmBriefParser.parse(cleaned) : nil
+        let deSlopReport = calmBrief == nil ? PrismDeSlopParser.parse(cleaned) : nil
+        let finalMarkdown = calmBrief?.formattedMarkdown ?? cleaned
 
         return PrismExecutionResult(
             rawOutput: raw,
-            cleanedMarkdown: cleaned,
+            cleanedMarkdown: finalMarkdown,
             visualArtifact: artifact,
             deSlopReport: deSlopReport,
+            calmBrief: calmBrief,
             ttftMs: ttftMs,
             totalMs: totalMs,
             profile: effectiveProfile,

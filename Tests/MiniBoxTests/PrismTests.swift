@@ -303,4 +303,48 @@ struct PrismTests {
         #expect(latest?.isError == false)
         #expect(latest?.text.contains("\"sessions\"") == true)
     }
+
+    @Test("PrismCalmBriefParser parses fenced JSON with think blocks and PrismCalmBrief.fromMarkdown synthesizes fallback")
+    func calmBriefParsingAndFallback() throws {
+        let raw = """
+        <think>Distilling key signal</think>
+        ```json
+        {
+          "needsYou": true,
+          "statusLabel": "Precisa de você · sexta 16h",
+          "onlyThingThatMatters": "Aprovar max_idle=64 para conter o pico de RAM nos workers.",
+          "whatYouCanIgnore": "A migração das 06h30 já deu certo e o canary de 48h já está ligado.",
+          "ignoredPercent": 78,
+          "suggestedReply": "Aprovado max_idle=64",
+          "steps": [
+            { "label": "Resolvido", "sentence": "Postgres 17 cortou p99 em 42%.", "detail": "Sem downtime." },
+            { "label": "Aberto", "sentence": "RAM dos workers chegou a 84%.", "detail": "Conexões ociosas." },
+            { "label": "Sua ação", "sentence": "Aprovar max_idle=64 até sexta 16h.", "detail": "Custo zero." }
+          ],
+          "detailsMarkdown": "- p99: 180ms -> 104ms\\n- RAM: +18%"
+        }
+        ```
+        """
+        let brief = try #require(PrismCalmBriefParser.parse(raw))
+        #expect(brief.needsYou)
+        #expect(brief.statusLabel == "Precisa de você · sexta 16h")
+        #expect(brief.onlyThingThatMatters.contains("max_idle=64"))
+        #expect(brief.ignoredPercent == 78)
+        #expect(brief.suggestedReply == "Aprovado max_idle=64")
+        #expect(brief.steps.count == 3)
+        #expect(brief.formattedMarkdown.contains("Pode ignorar"))
+
+        // Plain markdown fallback ensures 1-click mode switching works on legacy turns too
+        let fallback = try #require(PrismCalmBrief.fromMarkdown("**TL;DR:** Build green.\n- Latency dropped 40%\n- Ready to ship"))
+        #expect(fallback.onlyThingThatMatters.contains("Build green"))
+        #expect(fallback.steps.count == 3)
+
+        // Reading mode persistence
+        let suiteName = "minibox.tests.readingmode.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        #expect(PrismReadingMode.current(defaults: defaults) == .relief)
+        PrismReadingMode.save(.stepByStep, defaults: defaults)
+        #expect(PrismReadingMode.current(defaults: defaults) == .stepByStep)
+    }
 }

@@ -14,6 +14,7 @@ public struct PrismConversationTurn: Identifiable, Equatable, Sendable {
     public var markdown: String
     public var visualArtifact: PrismVisualArtifact?
     public var deSlopReport: DeSlopReport?
+    public var calmBrief: PrismCalmBrief?
     public var status: String
     public var metrics: String?
     public var error: String?
@@ -27,6 +28,7 @@ public struct PrismConversationTurn: Identifiable, Equatable, Sendable {
         markdown: String = "",
         visualArtifact: PrismVisualArtifact? = nil,
         deSlopReport: DeSlopReport? = nil,
+        calmBrief: PrismCalmBrief? = nil,
         status: String = "",
         metrics: String? = nil,
         error: String? = nil,
@@ -39,6 +41,7 @@ public struct PrismConversationTurn: Identifiable, Equatable, Sendable {
         self.markdown = markdown
         self.visualArtifact = visualArtifact
         self.deSlopReport = deSlopReport
+        self.calmBrief = calmBrief
         self.status = status
         self.metrics = metrics
         self.error = error
@@ -53,6 +56,7 @@ public struct PrismConversationTurn: Identifiable, Equatable, Sendable {
         self.markdown = stored.markdown
         self.visualArtifact = stored.visualArtifact
         self.deSlopReport = stored.deSlopReport
+        self.calmBrief = stored.calmBrief
         self.status = ""
         self.metrics = stored.metrics
         self.error = stored.error
@@ -70,6 +74,7 @@ public struct PrismConversationTurn: Identifiable, Equatable, Sendable {
             visualSource: visualArtifact?.rawSource,
             visualCaption: nil,
             deSlopReport: deSlopReport,
+            calmBrief: calmBrief,
             metrics: metrics,
             error: error,
             tier: tier
@@ -360,6 +365,10 @@ public final class PrismCardSession {
         let imagePNGData = ingested.imagePNGData
         let memoryBlock = memory.promptBlock()
         let loadedSystemInstructions = systemContext?.instructions
+        let shouldUseCalmMode = normalizedPrompt == nil
+            && effectiveTier == .quickSummary
+            && priorContext.isEmpty
+            && PrismReadingMode.current().usesCalmStructuredPrompt
 
         activeTask = Task { @MainActor [weak self] in
             guard let strongSelf = self else { return }
@@ -373,6 +382,7 @@ public final class PrismCardSession {
                     imagePNGData: imagePNGData,
                     itemMemoryBlock: memoryBlock,
                     customSystemContext: loadedSystemInstructions,
+                    calmMode: shouldUseCalmMode,
                     onStatus: { [weak strongSelf] status in
                         Task { @MainActor in
                             strongSelf?.updateTurn(id: turnID) { $0.status = status }
@@ -389,6 +399,7 @@ public final class PrismCardSession {
                     turn.markdown = result.cleanedMarkdown
                     turn.visualArtifact = result.visualArtifact
                     turn.deSlopReport = result.deSlopReport
+                    turn.calmBrief = result.calmBrief
                     turn.status = ""
                     let fallbackPrefix = result.usedFallback ? "Fallback → " : ""
                     turn.metrics = "\(fallbackPrefix)\(result.profile.badgeLabel) · TTFT \(result.ttftMs)ms · \(result.totalMs)ms"
@@ -1007,7 +1018,12 @@ private struct PrismFloatingCardView: View {
     let canTriggerAudioBrief: () -> Bool
 
     @AppStorage(PrismCardSession.autoScrollDefaultsKey) private var autoScrollOnFinish: Bool = true
+    @AppStorage(PrismReadingMode.defaultsKey) private var readingModeRaw: String = PrismReadingMode.relief.rawValue
     @State private var historyQuery: String = ""
+
+    private var readingMode: PrismReadingMode {
+        PrismReadingMode(rawValue: readingModeRaw) ?? .relief
+    }
     @State private var showSystemPopover: Bool = false
     @State private var showMemoryPopover: Bool = false
     @State private var scratchInputText: String = ""
@@ -1907,21 +1923,25 @@ private struct PrismFloatingCardView: View {
             emptySessionArea
         } else {
             ScrollViewReader { proxy in
-                ZStack(alignment: .bottomTrailing) {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            ForEach(session.turns) { turn in
-                                turnCard(turn)
-                                    .id(turn.id)
+                VStack(spacing: 0) {
+                    calmReadingModeStrip
+                    Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 18) {
+                                ForEach(session.turns) { turn in
+                                    turnCard(turn)
+                                        .id(turn.id)
+                                }
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("prism-thread-bottom")
                             }
-                            Color.clear
-                                .frame(height: 1)
-                                .id("prism-thread-bottom")
+                            .padding(.horizontal, 18)
+                            .padding(.top, 16)
+                            .padding(.bottom, 48)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 18)
-                        .padding(.bottom, 48)
-                    }
 
                     // Easy 1-click Scroll-to-Bottom + Auto-Scroll on Finish toggle
                     HStack(spacing: 4) {
@@ -2018,8 +2038,52 @@ private struct PrismFloatingCardView: View {
                         scrollToBottom(proxy: proxy, animated: true)
                     }
                 }
+                }
             }
         }
+    }
+
+    /// Quiet 1-click switcher between Alívio (Mode 3), 1 por Vez (Mode 2), and Completo (Full Markdown).
+    private var calmReadingModeStrip: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 3) {
+                ForEach(PrismReadingMode.allCases) { mode in
+                    let isSelected = readingMode == mode
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            readingModeRaw = mode.rawValue
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: mode.symbolName)
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                            Text(mode.label)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.55))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            Capsule().fill(isSelected ? Color.white.opacity(0.14) : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.description)
+                }
+            }
+            .padding(2.5)
+            .background(Capsule().fill(Color.white.opacity(0.045)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+
+            Spacer()
+
+            Text(readingMode == .relief ? "Só o que importa + o que ignorar" : (readingMode == .stepByStep ? "Um pensamento por vez" : "Markdown completo"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.white.opacity(0.38))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 7)
     }
 
     private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
@@ -2185,14 +2249,16 @@ private struct PrismFloatingCardView: View {
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.orange.opacity(0.10)))
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    if turn.isRunning && (turn.markdown.isEmpty || isStreamingDeSlopJSON(turn)) {
+                    if turn.isRunning && (turn.markdown.isEmpty || isStreamingDeSlopJSON(turn) || isStreamingCalmJSON(turn)) {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .controlSize(.small)
                             Text(
                                 isStreamingDeSlopJSON(turn)
                                     ? "Distilling decisions, hard facts & hidden risks…"
-                                    : (turn.status.isEmpty ? "Running…" : turn.status)
+                                    : (isStreamingCalmJSON(turn)
+                                        ? "Destilando o essencial com calma…"
+                                        : (turn.status.isEmpty ? "Running…" : turn.status))
                             )
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.72))
@@ -2200,6 +2266,15 @@ private struct PrismFloatingCardView: View {
                         .padding(.vertical, 6)
                     } else if !turn.isRunning, let report = turn.deSlopReport {
                         PrismDeSlopView(report: report)
+                    } else if !turn.isRunning,
+                              readingMode != .classic,
+                              turn.prompt == nil || turn.calmBrief != nil,
+                              let brief = turn.calmBrief ?? PrismCalmBrief.fromMarkdown(turn.markdown) {
+                        PrismCalmBriefView(
+                            brief: brief,
+                            mode: readingMode,
+                            accent: prismAccent
+                        )
                     } else {
                         SelectableMarkdownView(markdown: turn.markdown, accent: prismAccentNS)
                     }
@@ -2337,6 +2412,12 @@ private struct PrismFloatingCardView: View {
 
     private func isStreamingDeSlopJSON(_ turn: PrismConversationTurn) -> Bool {
         guard turn.displayPrompt?.hasPrefix("De-Slop") == true else { return false }
+        let trimmed = turn.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("{") || trimmed.hasPrefix("```")
+    }
+
+    private func isStreamingCalmJSON(_ turn: PrismConversationTurn) -> Bool {
+        guard turn.prompt == nil, turn.tier == .quickSummary else { return false }
         let trimmed = turn.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.hasPrefix("{") || trimmed.hasPrefix("```")
     }

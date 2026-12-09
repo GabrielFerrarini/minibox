@@ -118,7 +118,20 @@ public struct PrismSettingsView: View {
                 }
             }
 
-            Section("Chat Display") {
+            Section("Chat Display & Calm Reading") {
+                Picker(
+                    "Default Reading Mode",
+                    selection: Binding(
+                        get: { PrismReadingMode.current() },
+                        set: { PrismReadingMode.save($0) }
+                    )
+                ) {
+                    ForEach(PrismReadingMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
                 Toggle(
                     "Auto-scroll to bottom when response finishes",
                     isOn: Binding(

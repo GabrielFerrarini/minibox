@@ -472,6 +472,7 @@ public struct PrismExecutionResult: Equatable, Sendable {
     public let cleanedMarkdown: String
     public let visualArtifact: PrismVisualArtifact?
     public let deSlopReport: DeSlopReport?
+    public let calmBrief: PrismCalmBrief?
     public let ttftMs: Int
     public let totalMs: Int
     public let profile: PrismProfile
@@ -484,6 +485,7 @@ public struct PrismExecutionResult: Equatable, Sendable {
         cleanedMarkdown: String,
         visualArtifact: PrismVisualArtifact?,
         deSlopReport: DeSlopReport? = nil,
+        calmBrief: PrismCalmBrief? = nil,
         ttftMs: Int,
         totalMs: Int,
         profile: PrismProfile,
@@ -495,6 +497,7 @@ public struct PrismExecutionResult: Equatable, Sendable {
         self.cleanedMarkdown = cleanedMarkdown
         self.visualArtifact = visualArtifact
         self.deSlopReport = deSlopReport
+        self.calmBrief = calmBrief
         self.ttftMs = ttftMs
         self.totalMs = totalMs
         self.profile = profile
