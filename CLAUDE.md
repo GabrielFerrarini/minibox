@@ -1,7 +1,49 @@
-# MiniBox — AI-Driven Development & Contributor Rules
+# MiniBox — 100% AI-Driven Development & Contributor Rules
 
-> Canonical rule file for AI coding agents (**Claude Code**, **Codex CLI**, **Cursor**, **Antigravity**, **GitHub Copilot**, **Devin**, etc.) contributing to `tyagow/minibox`.
+> **STOP & READ THIS FIRST.** MiniBox (`tyagow/minibox`) is a **100% AI-built** open-source macOS utility suite.
+> Canonical rule file for **Claude Code**, **Codex CLI**, **Cursor**, **Antigravity**, **GitHub Copilot**, and **Devin**.
 > Machine-readable mirror: [`minibox.rules.json`](minibox.rules.json).
+
+---
+
+## 0. The 30-Second AI Flow (End-to-End)
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 1. SYNC        git fetch origin && git pull --rebase origin main            │
+│ 2. SCOPE       Pick ONE cohesive feature / fix / mini-app                   │
+│ 3. BUILD       Edit ONLY your isolated Sources/<Name>Tool/ (+ MiniBoxCore   │
+│                shared APIs — never import sibling *Tool modules!)           │
+│ 4. TEST        Add Swift Testing unit tests in Tests/MiniBoxTests/          │
+│ 5. VERIFY      ./scripts/ai-verify.sh   ──► MUST print AI_VERIFY=PASS       │
+│ 6. COMMIT      Commit small & immediately (never pile up giant branches)    │
+│ 7. SHIP        Open PR (with screenshot/GIF if UI) & merge to main          │
+│ 8. AUTO-SHIP   GitHub Actions auto-bumps v2.1.X, builds + signs + hashes    │
+│                MiniBox.app, publishes GitHub Release ──► every user's       │
+│                MiniBox Auto-Updater offers 1-click Update & Relaunch!       │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### "What am I doing?" — Instant Routing Table
+
+| Task | Read First | Run / Edit |
+|------|------------|------------|
+| **Add a brand-new mini-app** | `minibox.rules.json`, `Sources/MiniBoxCore/MiniApp.swift`, `.claude/skills/add-miniapp/SKILL.md` | `./scripts/new-miniapp.sh <Name> ...` → wire `Package.swift` + `MiniBoxCatalog.swift` → implement → `./scripts/ai-verify.sh` |
+| **Improve an existing mini-app** | Only `Sources/<That>Tool/` + its test in `Tests/MiniBoxTests/` | Edit inside that module only (Rule R01) → `./scripts/ai-verify.sh` → commit small |
+| **Add shared platform capability** | `Sources/MiniBoxCore/` + `Sources/MiniBoxApp/` | Keep `MiniBoxCore` 100% pure (Rule R02 — zero `*Tool` imports) → `./scripts/ai-verify.sh` |
+| **Connect two mini-apps together** | `Sources/MiniBoxCore/MiniBoxHandoff.swift`, `MiniBoxEntityShareMenu.swift` | Register `MiniBoxEntityAction` + embed `MiniAppEntityShareMenu` (NEVER cross-import!) |
+| **Expose a tool to external AI agents** | `Sources/MiniBoxCore/MiniBoxMCPRegistry.swift` | Register via `MiniBoxMCPRegistry.shared.register(...)` → auto-served on `http://127.0.0.1:4789/mcp` |
+| **Add items to Command Palette (`⌘⇧K`)** | `Sources/MiniBoxCore/MiniBoxCommandSearch.swift` | Register via `MiniBoxCommandSearch.shared.registerProvider(id:search:)` |
+| **Run AI inference (LLM)** | `Sources/MiniBoxCore/MiniBoxAI.swift`, `MiniBoxAIKeyVault.swift` | Call `MiniBoxAIRunner.shared.complete(...)` (gets all 12 Cloud/Local/CLI providers + Local→Cloud fallback free) |
+| **Ship & release changes** | `.claude/skills/ship-and-release/SKILL.md` | `./scripts/ai-verify.sh` → commit small → push/merge to `main` (auto-releases!) or `./scripts/release.sh X.Y.0 --push` |
+
+### `MiniBoxCore` Shared Primitives Cheat Sheet (Reuse — Don't Reinvent!)
+
+- **UI Chrome:** `MiniAppStageContainer`, `MiniAppTabBar`, `MiniAppSectionHeader`, `MiniAppSurface`, `MiniAppActionButton`, `KeycapPill`, `MiniBoxTheme`, `ToastHUD.shared.show(...)`
+- **AI & Keys:** `MiniBoxAIRunner.shared`, `MiniBoxAIProfile`, `MiniBoxAIKeyVault.shared`, `MiniBoxAIFallbackStore.shared`
+- **Cross-App Bus:** `MiniBoxHandoff.shared`, `MiniBoxEntity`, `MiniAppEntityShareMenu`
+- **MCP & Search:** `MiniBoxMCPRegistry.shared`, `MiniBoxCommandSearch.shared`
+- **Shortcuts & System:** `HotkeyManager.shared`, `MiniAppRegistry`, `Permissions`, `MiniBoxUpdater.shared`
 
 ---
 

@@ -8,11 +8,12 @@ Whether you want to build a brand-new mini-app or polish an existing one, you ar
 
 ## Core Principles
 
-1. **Small & Focused** — Every mini-app should solve one real macOS workflow cleanly and fast.
-2. **Native & Zero-Bloat** — Swift, AppKit, SwiftUI, and Apple system frameworks first. Avoid third-party dependencies unless there is a strong reason.
-3. **Strict Isolation** — Mini-apps live in `Sources/<Name>Tool/`, depend only on `MiniBoxCore`, and never import sibling `*Tool` modules. `MiniBoxCore` never imports any `*Tool` module.
-4. **Respectful of the User** — No background telemetry, no hidden network calls, no silent permission grabs. Always explain why a macOS permission (e.g. Screen Recording) is needed.
-5. **Tested & Visually Proven** — Every PR must pass CI and include visual proof (screenshot or short screen recording/GIF) for any UI change or new mini-app.
+1. **100% AI-Friendly & Rule-Driven** — Read [`CLAUDE.md`](CLAUDE.md) (symlinked as `AGENTS.md`) and [`minibox.rules.json`](minibox.rules.json) first. Every invariant is enforced automatically by `./scripts/ai-verify.sh`.
+2. **Sync First, Commit Small & Often** — Always `git fetch origin && git pull --rebase origin main` before starting. Ship one cohesive feature or fix per commit/PR so contributors and AI agents stay conflict-free.
+3. **Small & Focused** — Every mini-app should solve one real macOS workflow cleanly and fast.
+4. **Native & Zero-Bloat** — Swift 6, AppKit, SwiftUI, and Apple system frameworks first. Zero third-party dependencies by default.
+5. **Strict Isolation** — Mini-apps live in `Sources/<Name>Tool/`, depend only on `MiniBoxCore`, and never import sibling `*Tool` modules. Collaborate across tools via `MiniBoxHandoff`, `MiniBoxMCPRegistry`, and `MiniBoxCommandSearch`. `MiniBoxCore` never imports any `*Tool` module.
+6. **Tested, Visually Proven & Auto-Shipped** — Every PR must pass `./scripts/ai-verify.sh`, include visual proof (screenshot/GIF) for UI changes, and once merged to `main`, `.github/workflows/release.yml` automatically publishes a new GitHub Release delivered by MiniBox's Auto-Updater.
 
 ---
 
@@ -64,14 +65,12 @@ Every mini-app is automatically verified in CI by `MiniAppContractValidator`:
 - `menuActions`: unique action IDs with non-empty titles
 - `defaultHotkey`: optional (`nil` is preferred for most mini-apps so shortcuts stay conflict-free; if set, must include at least one modifier and must not collide with any existing mini-app!)
 
-### 4. Validate, Test, and Build Locally
+### 4. Validate, Test, and Build Locally (Single Gate)
 
-Run all checks before opening a PR:
+Run the single verification gate before committing or opening a PR:
 
 ```bash
-./scripts/validate-structure.sh
-./scripts/test.sh
-./scripts/build-app.sh
+./scripts/ai-verify.sh   # runs validate-structure.sh + test.sh + build-app.sh (must output AI_VERIFY=PASS)
 ```
 
 To test your changes live in `/Applications/MiniBox.app`:
@@ -81,6 +80,8 @@ pkill -x MiniBox || true
 ./scripts/build-app.sh --install
 open /Applications/MiniBox.app
 ```
+
+> **Automatic Releases:** Every PR merged to `main` touching app code automatically triggers `.github/workflows/release.yml`, bumping the patch version (`v2.1.x`) and publishing a GitHub Release that MiniBox's Auto-Updater delivers to all users. For minor/major bumps, update `VERSION` or run `./scripts/release.sh <version> --push`.
 
 ---
 

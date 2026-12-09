@@ -1,114 +1,108 @@
 # MiniBox
 
 [![CI](https://github.com/tyagow/minibox/actions/workflows/ci.yml/badge.svg)](https://github.com/tyagow/minibox/actions/workflows/ci.yml)
+[![Release](https://github.com/tyagow/minibox/actions/workflows/release.yml/badge.svg)](https://github.com/tyagow/minibox/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
 ![Swift 6](https://img.shields.io/badge/Swift-6-F05138)
 
-An open-source, modular native macOS menu-bar utility suite built with Swift, AppKit, and SwiftUI — designed so anyone can build and contribute focused macOS mini-apps under one lightweight shell.
+A **100% AI-built**, open-source, modular native macOS menu-bar utility suite (Swift 6, AppKit + SwiftUI) — engineered so AI agents and humans can ship focused native macOS mini-apps fast, safely, and conflict-free with automatic updates.
 
-## Included Mini-Apps
+---
 
-### 1. SnapShot (Flameshot-style Screenshot & Annotation)
+## Included Mini-Apps & Platform
 
-- **Instant frozen-screen capture** across single or multi-display setups via `ScreenCaptureKit` (full Retina resolution).
-- **Smooth region selection & resize**: drag any of the 4 diagonal corners (with diagonal resize cursors & hover highlights) or any edge to refine your crop at any time.
-- **Live annotations directly over the frozen capture**:
-  - Select / Move (`V`)
-  - Freehand Pen (`P`) & Highlighter (`H`)
-  - Vector Arrow (`A`) & Straight Line (`L`) — hold `Shift` for 45° snap
-  - Rectangle (`R`) & Ellipse (`O`) — hold `Shift` for square/circle, `Option` for filled
-  - Inline Text (`T`)
-  - Blur / Pixelate redaction (`B`)
-  - Auto-incrementing Step Number badges (`N`)
-  - 8-color palette, stroke thickness (`[` / `]` or scroll wheel), Undo/Redo (`⌘Z` / `⌘⇧Z`)
-- **One-key clipboard copy**: press `Enter` or `⌘C` to copy crisp Retina PNG to clipboard with a floating confirmation HUD.
-- **Always-on auto-save & Visual Gallery**: every copied or pinned screenshot is automatically saved to `~/Pictures/MiniBox/SnapShot/` (customizable) and browsable inside the **SnapShot Gallery** — preview, search, re-copy, re-annotate, pin to screen (`⌘P`), reveal in Finder, or move to Trash.
-- **Customizable global shortcuts** (all editable in the Hub card or Settings → Shortcuts & Mini-Apps):
-  - `⌘⇧X` — Capture Region & Annotate
-  - `⌃⇧V` — Paste Last Screenshot (copies & auto-pastes into the active app)
-  - `⌃⇧G` — Open SnapShot Gallery (browse all saved screenshots)
-- **URL scheme triggers**: `open minibox://run/snapshot`, `open minibox://run/snapshot.paste-last`, `open minibox://run/snapshot.gallery`.
+### 1. SnapShot (`⌘⇧X` · `⌃⇧V` · `⌃⇧G`)
+Flameshot-style frozen-screen capture & live annotations across displays (`ScreenCaptureKit`, Retina PNG):
+- Diagonal corner & edge resize, Pen (`P`), Highlighter (`H`), Arrow (`A`), Line (`L`), Rect (`R`), Ellipse (`O`), Text (`T`), Blur (`B`), Step Numbers (`N`), Undo/Redo (`⌘Z`/`⌘⇧Z`), Pin (`⌘P`), **Ask Prism (`⌘I`)**.
+- Always-on auto-save to `~/Pictures/MiniBox/SnapShot/`, visual **SnapShot Gallery**, **Paste Last Screenshot (`⌃⇧V`)**, dynamic `Send To…` sharing, and MCP tool `snapshot_latest`.
 
-### 2. Prism (Unified AI Card, Audio Briefs, Silent Digest Queue, Vision & Memory)
+### 2. Prism (`⌘⇧E` · `⌃⇧E` · `⌘⇧L`)
+Interactive AI Studio with Calm Reading Modes, Vision, Audio Briefs & Memory:
+- **Calm Reading Modes** (instant 1-click switcher, 0 ms, zero extra tokens): **Alívio** (*only what matters + explicit permission to ignore noise*), **1 por Vez** (*one calm thought at a time*), and **Completo** (*full Markdown*).
+- **De-Slop, Vision (`⌘I` from SnapShot), Auto-Visual (Mermaid self-heal + HTML/SVG)**, multi-turn Q&A with auto-scroll toggle & `↓ Bottom`, 2-tier scalable History + Per-Item Memory + System Context loader, and Benchmark Lab.
+- **30s Neural Audio Brief (`⌘⇧L`)**: free Microsoft **Edge Neural** voices (`Thalita` PT-BR, `Andrew` EN), **OpenAI TTS**, or **macOS Offline**, auto-saved `.mp3` files + 1-click **Copy MP3**.
+- MCP tools: `prism_open`, `prism_latest`, `audiobrief_speak`.
 
-- **Three instant comprehension modes from anywhere on macOS**:
-  - **`⌘⇧E` — Interactive Prism Card**: floating glass card with De-Slop (*Decisions × Hard Facts × Hidden Risks*), Auto-Visual (live Mermaid/HTML/SVG), Vision (`⌘I` from SnapShot), and multi-turn Q&A (`⌃⇧E` for clipboard).
-  - **`⌘⇧L` — 30-Second Neural Audio Brief**: rest your eyes with free Microsoft **Edge Neural** voices (`Thalita` PT-BR, `Andrew` EN), **OpenAI TTS**, or **macOS Offline** voices, auto-saved `.mp3` files (`~/Music/MiniBox/AudioBrief/`), and 1-click **Copy MP3** (`⌘V` into Slack, WhatsApp, or Finder).
-  - **`⌘⇧D` — Silent Digest Queue & 1-Page Executive Briefing**: zero-interruption drop from any app (with Electron/Chrome selection fallback), local Splash triage (`Act Today` / `Decide` / `FYI`), 1-page Executive Briefing, plus 1-click **Listen (Audio Brief)** and **Open in Prism Card** on any queued item!
-- **Scalable Session History, Per-Item Memory & System Loader**: 2-tier lightweight disk store (`index.json` + lazy-loaded per-session JSON) with instant search, Back/Forward (`←` / `→`) item switching, editable per-item memory notes & **Distill Memory**, and **Load System Context** (built-in personas or load any `.md`/`.txt` file like `CLAUDE.md`).
-- **Configurable Per-Tier Routing (`L1` / `L2` / `L3`) & Benchmark Lab**: route summaries, visuals, and MCP agent actions independently across local **Splash**, **Codex CLI**, **Claude Code CLI**, **Pi CLI**, **OpenAI-Compatible HTTP**, or custom CLIs.
-- **URL scheme triggers**: `open minibox://run/prism`, `open minibox://run/prism.audiobrief`, `open minibox://run/prism.digest.drop`, `open minibox://run/prism.digest.briefing`, `open minibox://run/prism.clipboard`, `open minibox://run/prism.history`.
+### 3. Digest (`⌘⇧D`)
+Standalone silent AI reading queue & calm 1-page Executive Briefing:
+- Zero-interruption drop from any app (`⌘⇧D`), background triage (`Act Today` / `Decide` / `FYI`), 1-page Executive Briefing, multi-provider AI + automatic Local → Cloud fallback, `Send To…` (Prism / Audio Brief / Ticker), and MCP tools `digest_enqueue` / `digest_list`.
 
-### 3. Ticker (Live 120Hz Scrolling Desktop News HUD, RSS/Atom Feeds & MCP v2 Board)
+### 4. Ticker (`⌘⇧T`)
+Live 120Hz Apple-glass scrolling desktop news HUD + **Unified 16-Tool MiniBox MCP Hub**:
+- 5 studio themes, smooth marquee or Calm Fade, freely draggable & resizable, hover pause, 1-click `×` dismiss, RSS/Atom feed subscriptions, and **AI Agents Instructions Studio** (1-click copyable `CLAUDE.md` / Universal Prompt / MCP packs).
+- Embedded Streamable HTTP MCP server (`http://127.0.0.1:4789/mcp`) serving all registered mini-app MCP tools + `GET /api/v1/instructions`.
 
-- **Apple-glass right-to-left scrolling HUD (`⌘⇧T`)**: 5 studio themes (*Obsidian Glass*, *Frosted Light*, *Adaptive macOS*, *Notch Ribbon*, *Amber Studio*), 120Hz smooth marquee or **Calm Fade** mode, freely draggable & resizable across displays, auto-pause on hover, inline 1-click `×` dismiss on any headline, and rich click-to-inspect popover with Digest handoff.
-- **Native RSS/Atom Feed Subscriptions & Channels**: built-in XML feed poller (Hacker News, GitHub Status, Lobsters, Swift.org, or any custom feed) with channel mute/unmute controls.
-- **Embedded Streamable HTTP MCP v2 Server (`http://127.0.0.1:4789/mcp`)**: 9 MCP tools (`ticker_post` with `dedupe_key` in-place updates & `details`, `ticker_update`, `ticker_list`, `ticker_dismiss`, `ticker_clear`, `ticker_channels`, `ticker_subscribe_feed`, `ticker_set_visible`, `ticker_status`) + REST endpoints + optional `0.0.0.0` LAN bind with Bearer token auth.
-- **URL scheme triggers**: `open minibox://run/ticker`, `open minibox://run/ticker.post`.
+### Built-In Platform Shell
+- **Global Hub (`⌘⇧M`)** & **Unified Command Palette (`⌘⇧K` anywhere / `⌘K` in Hub)** searching actions, screenshots, Prism sessions, Digest items, and Ticker headlines.
+- **Shared AI Engine & Key Vault**: 12 Cloud, Local, and CLI providers + automatic Local → Cloud fallback configured once in **Settings → AI Providers**.
+- **Native Auto-Updater**: checks GitHub Releases automatically (on launch + every 6 hours), shows update banners in Menu Bar & Hub, verifies **SHA-256**, swaps `MiniBox.app` atomically with rollback protection, and relaunches in 1 click.
 
-> **Global Hub Shortcut:** Press `⌘⇧M` anywhere on macOS to open or hide the MiniBox Hub (customizable in Preferences → Shortcuts & Apps).
+---
 
-## Requirements
+## Install (Users)
 
-- macOS 14.0+ (Apple Silicon / Intel)
-- Swift 6+ toolchain (Xcode or macOS Command Line Tools)
-- macOS Screen Recording permission (prompted automatically on first SnapShot capture)
+Download the latest `MiniBox-v*-macos-arm64.zip` from **[GitHub Releases](https://github.com/tyagow/minibox/releases)**, unzip, drag `MiniBox.app` to `/Applications`, and open it. Future updates are delivered automatically inside MiniBox!
 
-## Build, Test & Install
-
+Or build from source (macOS 14+, Swift 6):
 ```bash
-# Validate repository & mini-app structure
-./scripts/validate-structure.sh
-
-# Run unit & contract tests
-./scripts/test.sh
-
-# Build release .app bundle, generate icon, ad-hoc sign, and install to /Applications
 ./scripts/build-app.sh --install
-
-# Launch MiniBox
 open /Applications/MiniBox.app
 ```
 
-## AI-Driven & Rule-Based Contributing
+---
 
-MiniBox is designed from the ground up for **AI coding agents** (Claude Code, Codex CLI, Cursor, Antigravity, GitHub Copilot, Devin) and humans alike to contribute new mini-apps safely and autonomously:
+## 100% AI-Built — Agent Quickstart Flow
 
-- **Canonical AI Rules:** [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) (14 enforceable `R01`–`R14` invariants + deterministic workflow)
+Every AI agent (**Claude Code**, **Codex CLI**, **Cursor**, **Antigravity**, **GitHub Copilot**) can contribute autonomously in one loop:
+
+```
+git pull --rebase origin main
+  ──► read CLAUDE.md + minibox.rules.json
+  ──► scaffold or edit ONE isolated Sources/<Name>Tool/
+  ──► add tests in Tests/MiniBoxTests/
+  ──► ./scripts/ai-verify.sh   (must print AI_VERIFY=PASS)
+  ──► commit small & immediately + open PR (screenshot/GIF if UI)
+  ──► merge to main ──► GitHub Actions auto-releases v2.1.X ──► Auto-Updater updates all users
+```
+
+### AI Entrypoints (Auto-Discovered)
+- **Canonical Rules & Flow:** [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) (`R01`–`R16` + 30-second routing table + `MiniBoxCore` API cheat sheet)
 - **Machine-Readable Spec:** [`minibox.rules.json`](minibox.rules.json)
-- **Auto-Discovered Tool Rules:** [`.cursor/rules/minibox-contributor.mdc`](.cursor/rules/minibox-contributor.mdc), [`.github/copilot-instructions.md`](.github/copilot-instructions.md), and Claude Skill [`.claude/skills/add-miniapp/SKILL.md`](.claude/skills/add-miniapp/SKILL.md)
-- **One-Command Scaffolder:**
-  ```bash
-  ./scripts/new-miniapp.sh ColorDrop \
-    --category capture \
-    --symbol eyedropper \
-    --tagline "Pick any pixel color on screen and copy HEX/RGB."
-  ```
-- **Single AI Verification Gate (run before every PR):**
-  ```bash
-  ./scripts/ai-verify.sh   # must output AI_VERIFY=PASS
-  ```
+- **IDE / Agent Rules:** [`.cursor/rules/minibox-contributor.mdc`](.cursor/rules/minibox-contributor.mdc) · [`.github/copilot-instructions.md`](.github/copilot-instructions.md)
+- **Skills:** [`.claude/skills/add-miniapp/SKILL.md`](.claude/skills/add-miniapp/SKILL.md) · [`.claude/skills/ship-and-release/SKILL.md`](.claude/skills/ship-and-release/SKILL.md)
 
-Wire the new module into `Package.swift` and `Sources/MiniBoxCatalog/MiniBoxCatalog.swift` — MiniBox automatically provides:
-- Top Menu Bar entry & searchable Hub card
-- Configurable Global Shortcut recorder & `minibox://run/<id>` deep link
-- Automated contract validation (`MiniAppContractTests`) & macOS CI builds
+### Key Commands
+```bash
+# 1. Scaffold a brand-new isolated mini-app
+./scripts/new-miniapp.sh ColorDrop \
+  --category capture \
+  --symbol eyedropper \
+  --tagline "Pick any pixel color on screen and copy HEX/RGB."
 
-> **PR Requirement:** Every PR that adds a mini-app or touches UI must include a **screenshot or demo GIF** in the PR description and pass CI (`Structure Validation`, `macOS Build, Test & Package`, and `PR Requirements Check`). Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for full details.
+# 2. Single AI verification gate (structure + tests + release build + codesign)
+./scripts/ai-verify.sh
+
+# 3. Cut an explicit minor/major release (patch releases happen automatically on merge to main)
+./scripts/release.sh 2.2.0 --push
+```
+
+---
 
 ## Architecture
 
 ```
 Sources/
-├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniBoxHandoff bus, MiniAppRegistry, ContractValidator, HotkeyManager, ToastHUD, Permissions
-├── SnapShotTool/     # Mini-app #1: SnapShot capture, renderer, overlay canvas, toolbar, storage, gallery & Ask Prism (⌘I)
-├── PrismTool/        # Mini-app #2: Prism selected-text/Vision AI card, De-Slop Decision Card, Auto-Visual canvas, L1/L2/L3 harness router & Benchmark Lab
-├── DigestTool/       # Mini-app #3: Digest silent reading queue (⌘⇧D) & 1-page Executive Briefing
-├── AudioBriefTool/   # Mini-app #4: AudioBrief 30s spoken briefing (⌘⇧L) & floating mini-player HUD
+├── MiniBoxCore/      # Pure shared SDK: MiniApp, MiniBoxContainer, MiniBoxAI + KeyVault + Fallback, MiniBoxHandoff, MiniBoxMCPRegistry, MiniBoxCommandSearch, MiniBoxUpdater, HotkeyManager, ToastHUD, Permissions
+├── SnapShotTool/     # Mini-app #1: Flameshot-style capture, annotations, gallery, Ask Prism (⌘I)
+├── PrismTool/        # Mini-app #2: Calm Reading Modes, AI Card, Vision, Auto-Visual, Audio Brief, History & Memory
+├── DigestTool/       # Mini-app #3: Silent reading queue (⌘⇧D) & 1-page Executive Briefing
+├── TickerTool/       # Mini-app #4: 120Hz news HUD (⌘⇧T), RSS/Atom feeds, AI Agents Studio & Unified MCP Hub
 ├── MiniBoxCatalog/   # Single testable registration catalog for all mini-apps
-└── MiniBoxApp/       # Host shell: Menu Bar item, native sidebar Hub, Settings & Shortcut Recorder
+└── MiniBoxApp/       # Host shell: Menu Bar, Hub (⌘⇧M), Command Palette (⌘⇧K), Settings & Auto-Update UI
 ```
+
+See **[CONTRIBUTING.md](CONTRIBUTING.md)** for PR requirements and mini-app ideas.
 
 ## License
 
