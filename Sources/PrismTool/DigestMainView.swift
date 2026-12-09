@@ -5,63 +5,116 @@ import SwiftUI
 public struct DigestMainView: View {
     @Bindable private var store: DigestStore
     private let engine: DigestEngine
+    private let embedded: Bool
     private let onDropClipboard: @MainActor () -> Void
+    private let onDropText: (@MainActor (String, String) -> Void)?
     private let onProcessItem: @MainActor (UUID) -> Void
     private let onGenerateBriefing: @MainActor () -> Void
+    private let onOpenInPrism: (@MainActor (DigestItem) -> Void)?
+    private let onListenText: (@MainActor (String, String) -> Void)?
 
     @State private var selectedFilter: DigestQueueFilter = .all
     @State private var splashModelDetected: String?
     @State private var expandedRawItemIDs: Set<UUID> = []
+    @State private var showQuickDropBox = false
+    @State private var quickDropText = ""
+    @State private var quickDropSource = "Manual Drop"
 
     public init(
         store: DigestStore = .shared,
         engine: DigestEngine = .shared,
+        embedded: Bool = false,
         onDropClipboard: @escaping @MainActor () -> Void,
+        onDropText: (@MainActor (String, String) -> Void)? = nil,
         onProcessItem: @escaping @MainActor (UUID) -> Void,
-        onGenerateBriefing: @escaping @MainActor () -> Void
+        onGenerateBriefing: @escaping @MainActor () -> Void,
+        onOpenInPrism: (@MainActor (DigestItem) -> Void)? = nil,
+        onListenText: (@MainActor (String, String) -> Void)? = nil
     ) {
         self.store = store
         self.engine = engine
+        self.embedded = embedded
         self.onDropClipboard = onDropClipboard
+        self.onDropText = onDropText
         self.onProcessItem = onProcessItem
         self.onGenerateBriefing = onGenerateBriefing
+        self.onOpenInPrism = onOpenInPrism
+        self.onListenText = onListenText
     }
 
     public var body: some View {
-        MiniAppStageContainer(
-            title: "Digest",
-            subtitle: "Silent reading queue & calm prioritized executive briefing.",
-            symbolName: "tray.full.fill",
-            statusColor: splashModelDetected != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
-            statusHelp: splashModelDetected.map { "Splash local engine ready (\($0))" }
-                ?? "Splash local engine offline at \(DigestPreferences.endpointURL())",
-            accent: DigestAccent.emeraldTeal,
-            density: .regular,
-            scrollable: false,
-            showsHeaderDivider: true
-        ) {
-            Picker("", selection: $store.activeTab) {
-                ForEach(DigestTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
+        Group {
+            if embedded {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Picker("", selection: $store.activeTab) {
+                            ForEach(DigestTab.allCases) { tab in
+                                Text(tab.rawValue).tag(tab)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 248)
+
+                        Spacer()
+
+                        HStack(spacing: 5) {
+                            Text("Drop silently from any app")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            KeycapPill("⌘⇧D", compact: true, accent: DigestAccent.emeraldTeal)
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 10)
+
+                    Rectangle()
+                        .fill(MiniBoxTheme.hairline)
+                        .frame(height: 1)
+
+                    activeTabBody
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                MiniAppStageContainer(
+                    title: "Digest",
+                    subtitle: "Silent reading queue & calm prioritized executive briefing.",
+                    symbolName: "tray.full.fill",
+                    statusColor: splashModelDetected != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
+                    statusHelp: splashModelDetected.map { "Splash local engine ready (\($0))" }
+                        ?? "Splash local engine offline at \(DigestPreferences.endpointURL())",
+                    accent: DigestAccent.emeraldTeal,
+                    density: .regular,
+                    scrollable: false,
+                    showsHeaderDivider: true
+                ) {
+                    Picker("", selection: $store.activeTab) {
+                        ForEach(DigestTab.allCases) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 248)
+                } content: {
+                    activeTabBody
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } footer: {
+                    footerBar
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(width: 248)
-        } content: {
-            Group {
-                switch store.activeTab {
-                case .queue:
-                    queueTab
-                case .briefing:
-                    briefingTab
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } footer: {
-            footerBar
         }
+        .environment(\.miniAppAccent, DigestAccent.emeraldTeal)
         .task {
             await probeSplash()
+        }
+    }
+
+    @ViewBuilder
+    private var activeTabBody: some View {
+        switch store.activeTab {
+        case .queue:
+            queueTab
+        case .briefing:
+            briefingTab
         }
     }
 
@@ -72,6 +125,12 @@ public struct DigestMainView: View {
             queueToolbar
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
+
+            if showQuickDropBox, onDropText != nil {
+                quickDropComposer
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+            }
 
             Rectangle()
                 .fill(MiniBoxTheme.hairline)
@@ -128,6 +187,19 @@ public struct DigestMainView: View {
 
             Spacer(minLength: 8)
 
+            if onDropText != nil {
+                MiniAppActionButton(
+                    showQuickDropBox ? "Hide Input" : "Paste Text",
+                    symbolName: showQuickDropBox ? "chevron.up" : "plus.square.on.square",
+                    variant: .secondary,
+                    size: .compact
+                ) {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showQuickDropBox.toggle()
+                    }
+                }
+            }
+
             MiniAppActionButton(
                 "Drop Clipboard",
                 symbolName: "doc.on.clipboard",
@@ -138,7 +210,7 @@ public struct DigestMainView: View {
             }
 
             MiniAppActionButton(
-                store.isGeneratingBriefing ? "Synthesizing…" : "Generate Executive Briefing",
+                store.isGeneratingBriefing ? "Synthesizing…" : "Executive Briefing",
                 symbolName: "newspaper.fill",
                 variant: .primary,
                 size: .compact,
@@ -146,6 +218,49 @@ public struct DigestMainView: View {
             ) {
                 store.activeTab = .briefing
                 onGenerateBriefing()
+            }
+        }
+    }
+
+    private var quickDropComposer: some View {
+        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12, elevated: true) {
+            VStack(alignment: .leading, spacing: 8) {
+                TextEditor(text: $quickDropText)
+                    .font(.system(size: 12))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(minHeight: 74, maxHeight: 120)
+                    .background(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .fill(MiniBoxTheme.subtleFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.75)
+                    )
+
+                HStack(spacing: 8) {
+                    TextField("Source (e.g. Slack, PR, Email)", text: $quickDropSource)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+                        .frame(width: 190)
+
+                    Spacer()
+
+                    MiniAppActionButton(
+                        "Add to Digest Queue",
+                        symbolName: "tray.and.arrow.down.fill",
+                        variant: .primary,
+                        size: .compact,
+                        isDisabled: quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ) {
+                        let text = quickDropText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let src = quickDropSource.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onDropText?(text, src.isEmpty ? "Manual Drop" : src)
+                        quickDropText = ""
+                        showQuickDropBox = false
+                    }
+                }
             }
         }
     }
@@ -284,6 +399,28 @@ public struct DigestMainView: View {
                                 tint: DigestAccent.emeraldTeal
                             ) {
                                 onProcessItem(item.id)
+                            }
+                        }
+
+                        if let onOpenInPrism {
+                            MiniAppIconButton(
+                                symbolName: "diamond.fill",
+                                help: "Open in Prism Card (chat, diagram, memory)",
+                                size: 26,
+                                tint: Color(red: 0.36, green: 0.44, blue: 0.96)
+                            ) {
+                                onOpenInPrism(item)
+                            }
+                        }
+
+                        if let onListenText {
+                            MiniAppIconButton(
+                                symbolName: "waveform",
+                                help: "Listen as 30s Audio Brief",
+                                size: 26,
+                                tint: AudioBriefTheme.accent
+                            ) {
+                                onListenText(item.formattedMarkdown, "Digest · \(item.sourceName)")
                             }
                         }
 
@@ -537,6 +674,20 @@ public struct DigestMainView: View {
                     "1-Page Executive Briefing",
                     count: store.activeItems.count
                 )
+
+                if let onListenText {
+                    MiniAppActionButton(
+                        "Listen (Audio Brief)",
+                        symbolName: "waveform",
+                        variant: .secondary,
+                        size: .compact,
+                        isDisabled: store.latestBriefing == nil
+                    ) {
+                        if let briefing = store.latestBriefing {
+                            onListenText(briefing.markdown, "Digest Executive Briefing")
+                        }
+                    }
+                }
 
                 MiniAppActionButton(
                     "Copy Markdown",

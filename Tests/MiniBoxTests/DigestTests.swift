@@ -1,24 +1,32 @@
-import DigestTool
 import Foundation
 import MiniBoxCore
+import PrismTool
 import Testing
 
-@Suite("Digest Mini-App Tests")
+@Suite("Unified Prism Digest Queue Tests")
 struct DigestTests {
 
-    @Test("DigestMiniApp satisfies MiniBox contract invariants")
+    @Test("Unified PrismMiniApp exposes silent Digest drop (⌘⇧D), briefing action, and MiniBoxHandoff wiring")
     @MainActor
-    func contractValidation() {
-        let app = DigestMiniApp()
+    func contractValidation() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-prism-digest-\(UUID().uuidString)", isDirectory: true)
+        let storageURL = tempDir.appendingPathComponent("digest-queue.json", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let previousHandler = MiniBoxHandoff.shared.onTextForDigest
+        defer { MiniBoxHandoff.shared.onTextForDigest = previousHandler }
+
+        let store = DigestStore(storageURL: storageURL)
+        let app = PrismMiniApp(digestStore: store)
         let violations = MiniAppContractValidator.validate([app])
         #expect(violations.isEmpty, "Violations: \(violations)")
-        #expect(app.id == "digest")
-        #expect(app.name == "Digest")
-        #expect(app.symbolName == "tray.full.fill")
-        #expect(app.category == .productivity)
-        #expect(app.defaultHotkey?.displayString == "⇧⌘D")
         #expect(app.supportsStandaloneWindow == false)
-        #expect(app.additionalShortcuts.contains(where: { $0.id == DigestMiniApp.briefingActionID }))
+
+        let dropShortcut = try #require(app.additionalShortcuts.first(where: { $0.id == PrismMiniApp.digestDropActionID }))
+        #expect(dropShortcut.defaultHotkey?.displayString == "⇧⌘D")
+        #expect(app.additionalShortcuts.contains(where: { $0.id == PrismMiniApp.digestBriefingActionID }))
+        #expect(MiniBoxHandoff.shared.canQueueDigest == true)
     }
 
     @Test("DigestStore persists enqueue, analysis update, archive, briefing, and reload round-trip")

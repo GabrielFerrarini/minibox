@@ -3,7 +3,8 @@ import SwiftUI
 
 private enum PrismSettingsSection: String, CaseIterable, Identifiable {
     case general = "General & Harnesses"
-    case voiceAudio = "Voice & Audio Brief"
+    case voiceAudio = "Voice & Audio"
+    case digest = "Digest Queue"
 
     var id: String { rawValue }
 }
@@ -13,6 +14,8 @@ public struct PrismSettingsView: View {
     @Bindable private var config = PrismConfigStore.shared
     private let audioConfig: AudioBriefConfigStore
     private let speechEngine: SpeechEngine
+    private let digestStore: DigestStore
+    private let digestEngine: DigestEngine
 
     @State private var activeSection: PrismSettingsSection = .general
     @State private var hasAccessibility = Permissions.hasAccessibilityPermission
@@ -20,10 +23,14 @@ public struct PrismSettingsView: View {
 
     public init(
         audioConfig: AudioBriefConfigStore = .shared,
-        speechEngine: SpeechEngine = SpeechEngine()
+        speechEngine: SpeechEngine = SpeechEngine(),
+        digestStore: DigestStore = .shared,
+        digestEngine: DigestEngine = .shared
     ) {
         self.audioConfig = audioConfig
         self.speechEngine = speechEngine
+        self.digestStore = digestStore
+        self.digestEngine = digestEngine
     }
 
     public var body: some View {
@@ -36,7 +43,7 @@ public struct PrismSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 320)
+                .frame(width: 400)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
@@ -55,6 +62,11 @@ public struct PrismSettingsView: View {
                     AudioBriefSettingsView(
                         config: audioConfig,
                         speechEngine: speechEngine
+                    )
+                case .digest:
+                    DigestSettingsView(
+                        store: digestStore,
+                        engine: digestEngine
                     )
                 }
             }

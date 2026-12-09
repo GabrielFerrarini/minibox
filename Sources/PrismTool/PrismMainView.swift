@@ -4,9 +4,10 @@ import SwiftUI
 
 private enum PrismHubTab: String, CaseIterable, Identifiable {
     case sessions = "Sessions"
-    case workspace = "Workspace & Audio"
-    case routing = "Routing (L1–L3)"
-    case benchmark = "Benchmark Lab"
+    case digest = "Digest"
+    case workspace = "Studio & Audio"
+    case routing = "Routing"
+    case benchmark = "Bench"
 
     var id: String { rawValue }
 }
@@ -15,7 +16,9 @@ public struct PrismMainView: View {
     @Bindable private var config = PrismConfigStore.shared
     @Bindable private var sessionStore = PrismSessionStore.shared
     @Bindable private var audioConfig: AudioBriefConfigStore
+    @Bindable private var digestStore: DigestStore
     private let speechEngine: SpeechEngine
+    private let digestEngine: DigestEngine
 
     let onLaunchWithText: (String) -> Void
     let onLaunchFromClipboard: () -> Void
@@ -25,6 +28,11 @@ public struct PrismMainView: View {
     let onCopyAudioRecord: (AudioBriefRecord) -> Void
     let onToggleAudioPlayback: () -> Void
     let onStopAudioPlayback: () -> Void
+    let onDropClipboardToDigest: @MainActor () -> Void
+    let onDropTextToDigest: @MainActor (String, String) -> Void
+    let onProcessDigestItem: @MainActor (UUID) -> Void
+    let onGenerateDigestBriefing: @MainActor () -> Void
+    let onOpenDigestItemInPrism: @MainActor (DigestItem) -> Void
 
     @State private var activeTab: PrismHubTab = .sessions
     @State private var sessionQuery: String = ""
@@ -52,6 +60,8 @@ public struct PrismMainView: View {
     public init(
         audioConfig: AudioBriefConfigStore = .shared,
         speechEngine: SpeechEngine = SpeechEngine(),
+        digestStore: DigestStore = .shared,
+        digestEngine: DigestEngine = .shared,
         onLaunchWithText: @escaping (String) -> Void,
         onLaunchFromClipboard: @escaping () -> Void,
         onOpenSession: @escaping (UUID) -> Void = { _ in },
@@ -59,10 +69,17 @@ public struct PrismMainView: View {
         onPlayAudioRecord: @escaping (AudioBriefRecord) -> Void = { _ in },
         onCopyAudioRecord: @escaping (AudioBriefRecord) -> Void = { _ in },
         onToggleAudioPlayback: @escaping () -> Void = {},
-        onStopAudioPlayback: @escaping () -> Void = {}
+        onStopAudioPlayback: @escaping () -> Void = {},
+        onDropClipboardToDigest: @escaping @MainActor () -> Void = {},
+        onDropTextToDigest: @escaping @MainActor (String, String) -> Void = { _, _ in },
+        onProcessDigestItem: @escaping @MainActor (UUID) -> Void = { _ in },
+        onGenerateDigestBriefing: @escaping @MainActor () -> Void = {},
+        onOpenDigestItemInPrism: @escaping @MainActor (DigestItem) -> Void = { _ in }
     ) {
         self.audioConfig = audioConfig
         self.speechEngine = speechEngine
+        self.digestStore = digestStore
+        self.digestEngine = digestEngine
         self.onLaunchWithText = onLaunchWithText
         self.onLaunchFromClipboard = onLaunchFromClipboard
         self.onOpenSession = onOpenSession
@@ -71,12 +88,17 @@ public struct PrismMainView: View {
         self.onCopyAudioRecord = onCopyAudioRecord
         self.onToggleAudioPlayback = onToggleAudioPlayback
         self.onStopAudioPlayback = onStopAudioPlayback
+        self.onDropClipboardToDigest = onDropClipboardToDigest
+        self.onDropTextToDigest = onDropTextToDigest
+        self.onProcessDigestItem = onProcessDigestItem
+        self.onGenerateDigestBriefing = onGenerateDigestBriefing
+        self.onOpenDigestItemInPrism = onOpenDigestItemInPrism
     }
 
     public var body: some View {
         MiniAppStageContainer(
             title: "Prism",
-            subtitle: "⌘⇧E summary card, Vision & De-Slop · ⌘⇧L 30s neural Audio Brief · per-item memory.",
+            subtitle: "⌘⇧E card · ⌘⇧L 30s Audio Brief · ⌘⇧D silent Digest queue · memory & visuals.",
             symbolName: "diamond.fill",
             statusColor: splashModelDetected != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
             statusHelp: splashModelDetected != nil ? "Splash local engine reachable at 127.0.0.1:8000" : "Splash local engine offline",
@@ -86,17 +108,35 @@ public struct PrismMainView: View {
         ) {
             Picker("", selection: $activeTab) {
                 ForEach(PrismHubTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
+                    if tab == .digest, !digestStore.activeItems.isEmpty {
+                        Text("Digest (\(digestStore.activeItems.count))").tag(tab)
+                    } else {
+                        Text(tab.rawValue).tag(tab)
+                    }
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 450)
+            .frame(width: 440)
         } content: {
             Group {
                 switch activeTab {
                 case .sessions:
                     sessionsTab
+                case .digest:
+                    DigestMainView(
+                        store: digestStore,
+                        engine: digestEngine,
+                        embedded: true,
+                        onDropClipboard: onDropClipboardToDigest,
+                        onDropText: onDropTextToDigest,
+                        onProcessItem: onProcessDigestItem,
+                        onGenerateBriefing: onGenerateDigestBriefing,
+                        onOpenInPrism: onOpenDigestItemInPrism,
+                        onListenText: { text, source in
+                            onAudioBriefText(text, source, nil)
+                        }
+                    )
                 case .workspace:
                     workspaceTab
                 case .routing:
@@ -500,13 +540,25 @@ public struct PrismMainView: View {
                                     .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
                             )
 
-                        HStack(spacing: 10) {
-                            Text("Tip: Press ⌘⇧E for Prism Card or ⌘⇧L for a 30s Audio Brief from any app.")
-                                .font(.system(size: 11.5))
+                        HStack(spacing: 8) {
+                            Text("⌘⇧E Card · ⌘⇧L Audio · ⌘⇧D Silent Digest")
+                                .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
 
                             Spacer()
+
+                            MiniAppActionButton(
+                                "Queue Digest",
+                                symbolName: "tray.and.arrow.down.fill",
+                                keycap: "⌘⇧D",
+                                variant: .secondary,
+                                accent: DigestAccent.emeraldTeal,
+                                isDisabled: isScratchEmpty
+                            ) {
+                                onDropTextToDigest(scratchInput, "Prism Studio")
+                                activeTab = .digest
+                            }
 
                             MiniAppActionButton(
                                 "Audio Brief",
@@ -520,7 +572,7 @@ public struct PrismMainView: View {
                             }
 
                             MiniAppActionButton(
-                                "Open Prism Card",
+                                "Prism Card",
                                 symbolName: "diamond.fill",
                                 keycap: "⌘⇧E",
                                 variant: .primary,

@@ -30,22 +30,17 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
   - `⌃⇧G` — Open SnapShot Gallery (browse all saved screenshots)
 - **URL scheme triggers**: `open minibox://run/snapshot`, `open minibox://run/snapshot.paste-last`, `open minibox://run/snapshot.gallery`.
 
-### 2. Prism (Unified AI Card, Audio Briefs, Vision, History & Per-Item Memory)
+### 2. Prism (Unified AI Card, Audio Briefs, Silent Digest Queue, Vision & Memory)
 
-- **Zero-friction text & Vision ingestion**: highlight text anywhere and press `⌘⇧E` for an interactive glass card (`⌃⇧E` for clipboard), press **`⌘⇧L`** for an instant 30-second neural **Audio Brief**, or press **`⌘I`** inside SnapShot for local Vision analysis.
-- **Scalable Session History & Per-Item Memory**: 2-tier lightweight disk store (`index.json` + lazy-loaded per-session JSON) with instant search, Back/Forward (`←` / `→`) item switching, collapsible History Rail inside the floating card, editable per-item memory notes & **Distill Memory**, and **Load System Context** (built-in personas or load any `.md`/`.txt` file like `CLAUDE.md` directly into an item).
-- **Neural Audio Briefs & MP3 Clipboard Export**: built-in **Edge Neural** (free Microsoft neural voices: `Thalita` for PT-BR, `Andrew` for EN), **OpenAI TTS** (`marin`, `nova`, `cedar`…), and **macOS Offline** voices, with independent `Auto / PT-BR / EN` language & per-language voice pickers, auto-saved `.mp3` files (`~/Music/MiniBox/AudioBrief/`), and 1-click **Copy MP3** (`⌘V` into Slack, WhatsApp, or Finder).
-- **De-Slop, Auto-Visual & Live Visual Canvas (`WKWebView`)**: 1-click **De-Slop** (*Decisions × Hard Facts × Hidden Risks*), **Auto-Visual**, and live interactive Mermaid/HTML/SVG cards.
+- **Three instant comprehension modes from anywhere on macOS**:
+  - **`⌘⇧E` — Interactive Prism Card**: floating glass card with De-Slop (*Decisions × Hard Facts × Hidden Risks*), Auto-Visual (live Mermaid/HTML/SVG), Vision (`⌘I` from SnapShot), and multi-turn Q&A (`⌃⇧E` for clipboard).
+  - **`⌘⇧L` — 30-Second Neural Audio Brief**: rest your eyes with free Microsoft **Edge Neural** voices (`Thalita` PT-BR, `Andrew` EN), **OpenAI TTS**, or **macOS Offline** voices, auto-saved `.mp3` files (`~/Music/MiniBox/AudioBrief/`), and 1-click **Copy MP3** (`⌘V` into Slack, WhatsApp, or Finder).
+  - **`⌘⇧D` — Silent Digest Queue & 1-Page Executive Briefing**: zero-interruption drop from any app (with Electron/Chrome selection fallback), local Splash triage (`Act Today` / `Decide` / `FYI`), 1-page Executive Briefing, plus 1-click **Listen (Audio Brief)** and **Open in Prism Card** on any queued item!
+- **Scalable Session History, Per-Item Memory & System Loader**: 2-tier lightweight disk store (`index.json` + lazy-loaded per-session JSON) with instant search, Back/Forward (`←` / `→`) item switching, editable per-item memory notes & **Distill Memory**, and **Load System Context** (built-in personas or load any `.md`/`.txt` file like `CLAUDE.md`).
 - **Configurable Per-Tier Routing (`L1` / `L2` / `L3`) & Benchmark Lab**: route summaries, visuals, and MCP agent actions independently across local **Splash**, **Codex CLI**, **Claude Code CLI**, **Pi CLI**, **OpenAI-Compatible HTTP**, or custom CLIs.
-- **URL scheme triggers**: `open minibox://run/prism`, `open minibox://run/prism.audiobrief`, `open minibox://run/prism.clipboard`, `open minibox://run/prism.history`.
+- **URL scheme triggers**: `open minibox://run/prism`, `open minibox://run/prism.audiobrief`, `open minibox://run/prism.digest.drop`, `open minibox://run/prism.digest.briefing`, `open minibox://run/prism.clipboard`, `open minibox://run/prism.history`.
 
-### 3. Digest (Silent Reading Queue & 1-Page Executive Briefing)
-
-- **Zero-interruption drop (`⌘⇧D`)**: drop long PRs, RFCs, Slack threads, or AI reports into a silent background queue without stealing focus.
-- **Local background triage**: processes items locally on Splash (`$0` cost, 1M context) into **Act Today**, **Decide**, and **FYI** cards, and synthesizes a calm **1-Page Executive Briefing** across your whole queue.
-- **URL scheme triggers**: `open minibox://run/digest`, `open minibox://run/digest.briefing`.
-
-### 4. Ticker (Live 120Hz Scrolling Desktop News HUD, RSS/Atom Feeds & MCP v2 Board)
+### 3. Ticker (Live 120Hz Scrolling Desktop News HUD, RSS/Atom Feeds & MCP v2 Board)
 
 - **Apple-glass right-to-left scrolling HUD (`⌘⇧T`)**: 5 studio themes (*Obsidian Glass*, *Frosted Light*, *Adaptive macOS*, *Notch Ribbon*, *Amber Studio*), 120Hz smooth marquee or **Calm Fade** mode, freely draggable & resizable across displays, auto-pause on hover, inline 1-click `×` dismiss on any headline, and rich click-to-inspect popover with Digest handoff.
 - **Native RSS/Atom Feed Subscriptions & Channels**: built-in XML feed poller (Hacker News, GitHub Status, Lobsters, Swift.org, or any custom feed) with channel mute/unmute controls.
