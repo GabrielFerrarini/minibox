@@ -15,6 +15,7 @@ struct LauncherHubView: View {
     let onPopOutTool: (any MiniApp) -> Void
 
     @Bindable private var snapShotStorage = SnapShotStorage.shared
+    @Bindable private var updater = MiniBoxUpdater.shared
     @State private var selection: HubDestination = .tool("snapshot")
     @State private var hasScreenPermission = Permissions.hasScreenRecordingPermission
     @State private var hoveredShotID: String?
@@ -22,6 +23,7 @@ struct LauncherHubView: View {
     @State private var isHoveringSearch = false
     @State private var isHoveringPrefs = false
     @State private var isHoveringPermission = false
+    @State private var isHoveringUpdatePill = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -32,11 +34,21 @@ struct LauncherHubView: View {
                 .fill(MiniBoxTheme.hairline)
                 .frame(width: 1)
 
-            detailStage
-                .id(selection)
-                .transition(.opacity)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(MiniBoxTheme.canvasBackground)
+            VStack(spacing: 0) {
+                if updater.shouldShowBanner {
+                    hubUpdateBanner
+                    Rectangle()
+                        .fill(MiniBoxTheme.hairline)
+                        .frame(height: 1)
+                }
+
+                detailStage
+                    .id(selection)
+                    .transition(.opacity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(MiniBoxTheme.canvasBackground)
         }
         .frame(minWidth: 980, minHeight: 640)
         .animation(MiniBoxTheme.stageTransitionAnimation, value: selection)
@@ -66,7 +78,7 @@ struct LauncherHubView: View {
                     Text("MiniBox")
                         .font(.system(size: 14, weight: .bold))
                         .tracking(-0.3)
-                    Text("\(registry.apps.count) \(registry.apps.count == 1 ? "utility" : "utilities")")
+                    Text("\(registry.apps.count) \(registry.apps.count == 1 ? "utility" : "utilities") · \(updater.currentVersion.displayTag)")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -117,8 +129,52 @@ struct LauncherHubView: View {
                 .fill(MiniBoxTheme.hairline)
                 .frame(height: 1)
 
-            // Sidebar footer: permission indicator + Preferences
+            // Sidebar footer: update pill + permission indicator + Preferences
             VStack(spacing: 6) {
+                if let release = updater.state.availableRelease {
+                    Button {
+                        updater.downloadAndInstallUpdate()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(MiniBoxTheme.signalGreen)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Update \(release.version.displayTag)")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                Text(sidebarUpdateSubtitle)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            if !updater.state.isBusy {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(MiniBoxTheme.signalGreen)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                .fill(MiniBoxTheme.signalGreen.opacity(isHoveringUpdatePill ? 0.22 : 0.14))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                .strokeBorder(MiniBoxTheme.signalGreen.opacity(0.30), lineWidth: 0.75)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(updater.state.isBusy)
+                    .onHover { hovering in
+                        withAnimation(MiniBoxTheme.hoverAnimation) {
+                            isHoveringUpdatePill = hovering
+                        }
+                    }
+                }
+
                 if !hasScreenPermission {
                     Button {
                         _ = Permissions.requestScreenRecordingPermission()
@@ -258,6 +314,144 @@ struct LauncherHubView: View {
         ) {
             selection = .tool(app.id)
         }
+    }
+
+    // MARK: - Live Update Banner
+
+    private var sidebarUpdateSubtitle: String {
+        switch updater.state {
+        case .downloading(_, let progress, _, _):
+            return "Downloading \(Int((progress * 100).rounded()))%…"
+        case .verifying:
+            return "Verifying SHA-256…"
+        case .installing, .readyToRelaunch:
+            return "Installing & relaunching…"
+        default:
+            return "Click to update & relaunch"
+        }
+    }
+
+    @ViewBuilder
+    private var hubUpdateBanner: some View {
+        switch updater.state {
+        case .available(let release):
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(MiniBoxTheme.signalGreen)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("MiniBox \(release.version.displayTag) is available")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        if let size = release.formattedSize {
+                            Text(size)
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(release.shortSummary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                MiniAppActionButton("Notes", variant: .ghost, size: .compact) {
+                    updater.openReleasePage()
+                }
+
+                MiniAppActionButton(
+                    release.canAutoInstall ? "Update & Relaunch" : "Download",
+                    symbolName: "arrow.down.circle",
+                    variant: .primary,
+                    size: .compact
+                ) {
+                    updater.downloadAndInstallUpdate()
+                }
+
+                Button {
+                    updater.dismissBannerForCurrentSession()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss for now")
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(MiniBoxTheme.signalGreen.opacity(0.08))
+
+        case .downloading(let release, let progress, let received, let total):
+            HStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.small)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Downloading MiniBox \(release.version.displayTag)…")
+                            .font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        Text(downloadProgressLabel(progress: progress, received: received, total: total))
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.linear)
+                        .tint(MiniBoxTheme.signalGreen)
+                }
+
+                MiniAppActionButton("Cancel", variant: .ghost, size: .compact) {
+                    updater.cancelUpdate()
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(MiniBoxTheme.subtleFill)
+
+        case .verifying(let release):
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Verifying integrity of MiniBox \(release.version.displayTag)…")
+                    .font(.system(size: 12, weight: .medium))
+                Spacer()
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(MiniBoxTheme.subtleFill)
+
+        case .installing(let release), .readyToRelaunch(let release):
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Installing MiniBox \(release.version.displayTag) and relaunching…")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(MiniBoxTheme.signalGreen)
+                Spacer()
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(MiniBoxTheme.signalGreen.opacity(0.08))
+
+        default:
+            EmptyView()
+        }
+    }
+
+    private func downloadProgressLabel(progress: Double, received: Int64, total: Int64) -> String {
+        let pct = Int((progress * 100).rounded())
+        let recvStr = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
+        if total > 0 {
+            let totalStr = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            return "\(pct)% · \(recvStr) / \(totalStr)"
+        }
+        return recvStr
     }
 
     // MARK: - Detail Stage

@@ -56,6 +56,11 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         registerShellCommandSearchProviders()
         setupStatusItem()
 
+        MiniBoxUpdater.shared.onStateDidChange = { [weak self] in
+            self?.refreshStatusItemAppearance()
+        }
+        MiniBoxUpdater.shared.startBackgroundChecks()
+
         if UserDefaults.standard.bool(forKey: AppPreferences.openHubOnLaunchKey) {
             showHubWindow()
         }
@@ -96,16 +101,25 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
     func refreshStatusItemAppearance() {
         guard let button = statusItem?.button else { return }
         let showTitle = UserDefaults.standard.bool(forKey: AppPreferences.showMenuBarTitleKey)
+        let updaterState = MiniBoxUpdater.shared.state
+        let availableRelease = updaterState.availableRelease
+
+        let symbolName = availableRelease != nil ? "arrow.down.circle.fill" : "camera.viewfinder"
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
         let image = NSImage(
-            systemSymbolName: "camera.viewfinder",
-            accessibilityDescription: "MiniBox"
+            systemSymbolName: symbolName,
+            accessibilityDescription: availableRelease != nil ? "MiniBox Update Available" : "MiniBox"
         )?.withSymbolConfiguration(config)
         image?.isTemplate = true
         button.image = image
         button.imagePosition = showTitle ? .imageLeading : .imageOnly
-        button.title = showTitle ? " MiniBox" : ""
-        button.toolTip = "MiniBox — Click for SnapShot, Gallery & Mini-Apps"
+        if let release = availableRelease {
+            button.title = showTitle ? " MiniBox •" : ""
+            button.toolTip = "MiniBox \(release.version.displayTag) available — Click to update"
+        } else {
+            button.title = showTitle ? " MiniBox" : ""
+            button.toolTip = "MiniBox \(MiniBoxUpdater.shared.currentVersion.displayTag) — Click for SnapShot, Prism, Digest & Ticker"
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -113,9 +127,53 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         menuActionMap.removeAll()
         var nextTag = 100
 
-        let headerItem = NSMenuItem(title: "MiniBox Suite", action: nil, keyEquivalent: "")
+        let versionTag = MiniBoxUpdater.shared.currentVersion.displayTag
+        let headerItem = NSMenuItem(title: "MiniBox Suite  ·  \(versionTag)", action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
         menu.addItem(headerItem)
+
+        // Live Update Banner inside Menu Bar dropdown when a new version is available or installing
+        switch MiniBoxUpdater.shared.state {
+        case .available(let release):
+            let updateItem = NSMenuItem(
+                title: "Update to \(release.version.displayTag) & Relaunch",
+                action: #selector(installAvailableUpdate),
+                keyEquivalent: ""
+            )
+            updateItem.target = self
+            updateItem.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+            menu.addItem(updateItem)
+
+            let notesItem = NSMenuItem(
+                title: "View \(release.version.displayTag) Release Notes…",
+                action: #selector(openReleaseNotes),
+                keyEquivalent: ""
+            )
+            notesItem.target = self
+            notesItem.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
+            menu.addItem(notesItem)
+        case .downloading(let release, let progress, _, _):
+            let pct = Int((progress * 100).rounded())
+            let progressItem = NSMenuItem(
+                title: "Downloading \(release.version.displayTag)… \(pct)%",
+                action: nil,
+                keyEquivalent: ""
+            )
+            progressItem.isEnabled = false
+            progressItem.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+            menu.addItem(progressItem)
+        case .verifying(let release):
+            let item = NSMenuItem(title: "Verifying \(release.version.displayTag)…", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        case .installing(let release), .readyToRelaunch(let release):
+            let item = NSMenuItem(title: "Installing \(release.version.displayTag) & Relaunching…", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        case .idle, .checking, .upToDate, .error:
+            break
+        }
+
         menu.addItem(.separator())
 
         for app in registry.enabledApps {
@@ -241,6 +299,11 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         shortcutsItem.target = self
         shortcutsItem.image = NSImage(systemSymbolName: "command.square", accessibilityDescription: nil)
         menu.addItem(shortcutsItem)
+
+        let checkUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdatesNow), keyEquivalent: "")
+        checkUpdatesItem.target = self
+        checkUpdatesItem.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+        menu.addItem(checkUpdatesItem)
 
         menu.addItem(.separator())
 
@@ -395,6 +458,51 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
                         score: score + 4
                     ) { [weak self] in
                         self?.openSettingsWindow(pane: .aiProviders)
+                    }
+                )
+            }
+
+            if let release = MiniBoxUpdater.shared.state.availableRelease,
+               let score = MiniBoxCommandSearch.matchScore(
+                   query: query,
+                   title: "Install MiniBox \(release.version.displayTag) Update",
+                   subtitle: release.shortSummary,
+                   extra: "update upgrade download relaunch new version release"
+               ) {
+                results.append(
+                    MiniBoxSearchResult(
+                        id: "action.shell.install-update",
+                        title: "Install MiniBox \(release.version.displayTag) Update",
+                        subtitle: release.shortSummary,
+                        category: .action,
+                        symbolName: "arrow.down.circle.fill",
+                        accent: MiniBoxTheme.signalGreen,
+                        badge: release.version.displayTag,
+                        score: score + 20
+                    ) { [weak self] in
+                        self?.installAvailableUpdate()
+                    }
+                )
+            }
+
+            if let score = MiniBoxCommandSearch.matchScore(
+                query: query,
+                title: "Check for Updates",
+                subtitle: "Check GitHub Releases for a newer version of MiniBox (current: \(MiniBoxUpdater.shared.currentVersion.displayTag))",
+                extra: "update upgrade version release github auto-update"
+            ) {
+                results.append(
+                    MiniBoxSearchResult(
+                        id: "action.shell.check-updates",
+                        title: "Check for Updates",
+                        subtitle: "Current version: \(MiniBoxUpdater.shared.currentVersion.displayTag)",
+                        category: .action,
+                        symbolName: "arrow.triangle.2.circlepath",
+                        accent: MiniBoxTheme.signalGreen,
+                        badge: MiniBoxUpdater.shared.currentVersion.displayTag,
+                        score: score + 3
+                    ) { [weak self] in
+                        self?.checkForUpdatesNow()
                     }
                 )
             }
@@ -565,6 +673,23 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
     }
 
+    @objc private func checkForUpdatesNow() {
+        Task {
+            await MiniBoxUpdater.shared.checkForUpdates(userInitiated: true)
+            if MiniBoxUpdater.shared.state.availableRelease != nil {
+                openSettingsWindow(pane: .general)
+            }
+        }
+    }
+
+    @objc private func installAvailableUpdate() {
+        MiniBoxUpdater.shared.downloadAndInstallUpdate()
+    }
+
+    @objc private func openReleaseNotes() {
+        MiniBoxUpdater.shared.openReleasePage()
+    }
+
     @objc private func quitApp() {
         HotkeyManager.shared.unregisterAll()
         NSApp.terminate(nil)
@@ -576,6 +701,7 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "MiniBox")
+        appMenu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdatesNow), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Command Palette…", action: #selector(toggleCommandPalette), keyEquivalent: "k").target = self
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettingsWindow), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())

@@ -4,12 +4,52 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="MiniBox"
 BUNDLE_ID="com.tiago.minibox"
-VERSION="0.1.0"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
-INSTALL_TO_APPLICATIONS="${1:-}"
 
-echo "==> Building ${APP_NAME} (release)..."
+# Read canonical version from VERSION file (overridable via MINIBOX_VERSION or --version)
+if [[ -n "${MINIBOX_VERSION:-}" ]]; then
+  VERSION="${MINIBOX_VERSION#v}"
+elif [[ -f "$ROOT_DIR/VERSION" ]]; then
+  VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
+  VERSION="${VERSION#v}"
+else
+  VERSION="2.1.0"
+fi
+
+INSTALL_TO_APPLICATIONS=false
+CREATE_RELEASE_ZIP=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install)
+      INSTALL_TO_APPLICATIONS=true
+      shift
+      ;;
+    --release-zip)
+      CREATE_RELEASE_ZIP=true
+      shift
+      ;;
+    --version)
+      shift
+      if [[ $# -eq 0 ]]; then
+        echo "ERROR: --version requires a value (e.g. --version 2.1.0)" >&2
+        exit 1
+      fi
+      VERSION="${1#v}"
+      shift
+      ;;
+    *)
+      echo "ERROR: Unknown option '$1' (supported: --install, --release-zip, --version X.Y.Z)" >&2
+      exit 1
+      ;;
+  esac
+done
+
+BUILD_NUMBER="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo "1")"
+ARCH="$(uname -m)"
+
+echo "==> Building ${APP_NAME} v${VERSION} (build ${BUILD_NUMBER}, release)..."
 cd "$ROOT_DIR"
 DEVELOPER_DIR_ACTIVE="$(xcode-select -p 2>/dev/null || true)"
 if [[ "$DEVELOPER_DIR_ACTIVE" == "/Library/Developer/CommandLineTools"* && -z "${SDKROOT:-}" && -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" ]]; then
@@ -60,7 +100,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -99,9 +139,21 @@ else
   codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
 fi
 
-echo "==> Built: $APP_BUNDLE"
+echo "==> Built: $APP_BUNDLE (v${VERSION}, build ${BUILD_NUMBER})"
 
-if [[ "$INSTALL_TO_APPLICATIONS" == "--install" ]]; then
+if [[ "$CREATE_RELEASE_ZIP" == "true" ]]; then
+  ZIP_NAME="MiniBox-v${VERSION}-macos-${ARCH}.zip"
+  ZIP_PATH="$DIST_DIR/$ZIP_NAME"
+  SHA_PATH="${ZIP_PATH}.sha256"
+  echo "==> Packaging release archive: $ZIP_PATH..."
+  rm -f "$ZIP_PATH" "$SHA_PATH"
+  ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+  (cd "$DIST_DIR" && shasum -a 256 "$ZIP_NAME" > "$SHA_PATH")
+  echo "==> Archive ready: $ZIP_PATH"
+  echo "==> SHA-256: $(cat "$SHA_PATH")"
+fi
+
+if [[ "$INSTALL_TO_APPLICATIONS" == "true" ]]; then
   echo "==> Installing to /Applications/${APP_NAME}.app..."
   rm -rf "/Applications/${APP_NAME}.app"
   cp -R "$APP_BUNDLE" "/Applications/${APP_NAME}.app"

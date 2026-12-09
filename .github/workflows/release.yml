@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (e.g. 2.1.0, without leading v)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    name: Build & Publish MiniBox macOS Release
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${VERSION} (tag: ${TAG})"
+
+      - name: Validate structure & run unit tests
+        run: |
+          ./scripts/validate-structure.sh
+          ./scripts/test.sh
+
+      - name: Build, sign & archive MiniBox.app
+        run: |
+          ./scripts/build-app.sh --version "${{ steps.meta.outputs.version }}" --release-zip
+
+      - name: Verify app bundle & release zip
+        run: |
+          test -x dist/MiniBox.app/Contents/MacOS/MiniBox
+          test -f dist/MiniBox.app/Contents/Resources/AppIcon.icns
+          plutil -lint dist/MiniBox.app/Contents/Info.plist
+          codesign --verify --deep --strict --verbose=2 dist/MiniBox.app
+          ls -lh dist/MiniBox-v*.zip dist/MiniBox-v*.zip.sha256
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          ZIP_FILE="$(ls dist/MiniBox-v${VERSION}-macos-*.zip | head -n 1)"
+          SHA_FILE="${ZIP_FILE}.sha256"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_FILE" "$SHA_FILE" --clobber
+          else
+            gh release create "$TAG" "$ZIP_FILE" "$SHA_FILE" \
+              --title "MiniBox v${VERSION}" \
+              --generate-notes
+          fi

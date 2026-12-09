@@ -42,6 +42,7 @@ struct SettingsView: View {
     @AppStorage(AppPreferences.showMenuBarTitleKey) private var showMenuBarTitle = true
     @Bindable private var aiKeyVault = MiniBoxAIKeyVault.shared
     @Bindable private var fallbackStore = MiniBoxAIFallbackStore.shared
+    @Bindable private var updater = MiniBoxUpdater.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginItemError: String?
     @State private var keyDrafts: [MiniBoxAIKeyProvider: String] = [:]
@@ -672,6 +673,8 @@ struct SettingsView: View {
     private var generalTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MiniBoxTheme.spaceLG) {
+                softwareUpdatesSection
+
                 VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
                     MiniAppSectionHeader("Top Menu Bar & Dock")
 
@@ -775,6 +778,220 @@ struct SettingsView: View {
                 }
             }
             .padding(22)
+        }
+    }
+
+    private var softwareUpdatesSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Software Updates") {
+                MiniAppActionButton(
+                    "Releases",
+                    symbolName: "arrow.up.right",
+                    variant: .ghost,
+                    size: .compact
+                ) {
+                    updater.openReleasePage()
+                }
+            }
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, elevated: true) {
+                VStack(spacing: 0) {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 8) {
+                                Text("MiniBox \(updater.currentVersion.displayTag)")
+                                    .font(MiniBoxTheme.fontRowTitle)
+                                updateStatusPill
+                            }
+                            Text(updateStatusSubtitle)
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer(minLength: 10)
+
+                        if let release = updater.state.availableRelease, !updater.state.isBusy {
+                            MiniAppActionButton(
+                                release.canAutoInstall ? "Update & Relaunch" : "Download",
+                                symbolName: "arrow.down.circle.fill",
+                                variant: .primary,
+                                size: .compact
+                            ) {
+                                updater.downloadAndInstallUpdate()
+                            }
+                        } else if case .downloading = updater.state {
+                            MiniAppActionButton("Cancel", variant: .ghost, size: .compact) {
+                                updater.cancelUpdate()
+                            }
+                        } else {
+                            MiniAppActionButton(
+                                updater.state == .checking ? "Checking…" : "Check Now",
+                                symbolName: "arrow.triangle.2.circlepath",
+                                variant: .secondary,
+                                size: .compact
+                            ) {
+                                Task {
+                                    await updater.checkForUpdates(userInitiated: true)
+                                }
+                            }
+                            .disabled(updater.state.isBusy)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+
+                    if case .downloading(_, let progress, let received, let total) = updater.state {
+                        hairlineDivider
+                        VStack(alignment: .leading, spacing: 6) {
+                            ProgressView(value: progress, total: 1.0)
+                                .progressViewStyle(.linear)
+                                .tint(MiniBoxTheme.signalGreen)
+                            HStack {
+                                Text("\(Int((progress * 100).rounded()))%")
+                                    .font(MiniBoxTheme.fontMonoMeta)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                let recvStr = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
+                                if total > 0 {
+                                    let totalStr = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                                    Text("\(recvStr) / \(totalStr)")
+                                        .font(MiniBoxTheme.fontMonoMeta)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text(recvStr)
+                                        .font(MiniBoxTheme.fontMonoMeta)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    }
+
+                    if case .available(let release) = updater.state, !release.releaseNotes.isEmpty {
+                        hairlineDivider
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("What's New in \(release.version.displayTag)")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Skip This Version") {
+                                    updater.skipAvailableVersion()
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            }
+                            ScrollView {
+                                Text(release.releaseNotes)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.primary.opacity(0.86))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                            .frame(maxHeight: 110)
+                            .padding(8)
+                            .background(
+                                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                    .fill(MiniBoxTheme.subtleFill)
+                            )
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    }
+
+                    if case .error(let message) = updater.state {
+                        hairlineDivider
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(MiniBoxTheme.signalAmber)
+                                .padding(.top, 1)
+                            Text(message)
+                                .font(.system(size: 11))
+                                .foregroundStyle(MiniBoxTheme.signalAmber)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(MiniBoxTheme.signalAmber.opacity(0.08))
+                    }
+
+                    hairlineDivider
+
+                    preferenceToggleRow(
+                        title: "Automatically check for updates",
+                        subtitle: "Checks GitHub Releases on launch and every 6 hours in the background",
+                        isOn: $updater.autoCheckEnabled
+                    )
+
+                    hairlineDivider
+
+                    preferenceToggleRow(
+                        title: "Automatically download & install updates",
+                        subtitle: "Downloads, verifies SHA-256, and relaunches MiniBox when a new version ships",
+                        isOn: $updater.autoInstallEnabled
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusPill: some View {
+        switch updater.state {
+        case .available(let release):
+            statusBadge("\(release.version.displayTag) available", color: MiniBoxTheme.signalGreen)
+        case .downloading(_, let progress, _, _):
+            statusBadge("Downloading \(Int((progress * 100).rounded()))%", color: MiniBoxTheme.signalGreen)
+        case .verifying:
+            statusBadge("Verifying", color: MiniBoxTheme.signalGreen)
+        case .installing, .readyToRelaunch:
+            statusBadge("Installing", color: MiniBoxTheme.signalGreen)
+        case .checking:
+            statusBadge("Checking…", color: .secondary)
+        case .upToDate:
+            statusBadge("Up to date", color: MiniBoxTheme.signalGreen)
+        case .error:
+            statusBadge("Check failed", color: MiniBoxTheme.signalAmber)
+        case .idle:
+            EmptyView()
+        }
+    }
+
+    private func statusBadge(_ label: String, color: Color) -> some View {
+        Text(label)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.14)))
+    }
+
+    private var updateStatusSubtitle: String {
+        switch updater.state {
+        case .available(let release):
+            return release.shortSummary
+        case .downloading(let release, _, _, _):
+            return "Downloading \(release.assetName ?? "update archive") from GitHub Releases…"
+        case .verifying(let release):
+            return "Verifying SHA-256 checksum for \(release.version.displayTag)…"
+        case .installing(let release), .readyToRelaunch(let release):
+            return "Swapping MiniBox.app to \(release.version.displayTag) and relaunching…"
+        case .checking:
+            return "Contacting GitHub Releases (tyagow/minibox)…"
+        case .error:
+            return "Unable to reach GitHub Releases — click Check Now to retry."
+        case .upToDate(_, let checkedAt):
+            let rel = RelativeDateTimeFormatter().localizedString(for: checkedAt, relativeTo: Date())
+            return "You're on the latest version · Checked \(rel)"
+        case .idle:
+            if let last = updater.lastCheckedAt {
+                let rel = RelativeDateTimeFormatter().localizedString(for: last, relativeTo: Date())
+                return "Last checked \(rel) · Source: GitHub Releases"
+            }
+            return "Checks GitHub Releases (tyagow/minibox) for updates"
         }
     }
 
