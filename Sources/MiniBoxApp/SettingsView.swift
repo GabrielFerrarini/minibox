@@ -1,3 +1,4 @@
+import AppKit
 import MiniBoxCore
 import ServiceManagement
 import SwiftUI
@@ -16,6 +17,12 @@ enum AppPreferences {
     }
 }
 
+private enum SettingsPane: Hashable {
+    case shortcuts
+    case general
+    case appSettings(String)
+}
+
 struct SettingsView: View {
     let registry: MiniAppRegistry
     let onDockPolicyChanged: (Bool) -> Void
@@ -24,178 +31,414 @@ struct SettingsView: View {
     @AppStorage(AppPreferences.showInDockKey) private var showInDock = false
     @AppStorage(AppPreferences.openHubOnLaunchKey) private var openHubOnLaunch = true
     @AppStorage(AppPreferences.showMenuBarTitleKey) private var showMenuBarTitle = true
+    @State private var selectedPane: SettingsPane = .shortcuts
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginItemError: String?
 
+    private var appsWithSettings: [any MiniApp] {
+        registry.apps.filter { $0.makeSettingsView() != nil }
+    }
+
     var body: some View {
-        TabView {
-            miniAppsTab
-                .tabItem {
-                    Label("Shortcuts & Mini-Apps", systemImage: "command.square")
-                }
+        VStack(spacing: 0) {
+            tabStrip
 
-            generalTab
-                .tabItem {
-                    Label("General", systemImage: "gearshape")
-                }
+            Rectangle()
+                .fill(MiniBoxTheme.hairline)
+                .frame(height: 1)
 
-            ForEach(registry.apps, id: \.id) { app in
-                if let settingsView = app.makeSettingsView() {
-                    settingsView
-                        .tabItem {
-                            Label(app.name, systemImage: app.symbolName)
-                        }
+            Group {
+                switch selectedPane {
+                case .shortcuts:
+                    miniAppsTab
+                case .general:
+                    generalTab
+                case .appSettings(let id):
+                    if let app = registry.app(withID: id), let customView = app.makeSettingsView() {
+                        customView
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        miniAppsTab
+                    }
                 }
             }
+            .id(selectedPane)
+            .transition(.opacity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(MiniBoxTheme.canvasBackground)
         }
         .frame(width: 600, height: 500)
+        .animation(MiniBoxTheme.stageTransitionAnimation, value: selectedPane)
     }
 
-    private var generalTab: some View {
-        Form {
-            Section("Top Menu Bar & Dock") {
-                Toggle("Show \"MiniBox\" label next to top menu bar icon", isOn: $showMenuBarTitle)
-                    .onChange(of: showMenuBarTitle) { _, _ in
-                        onMenuBarStyleChanged()
-                    }
+    // MARK: - Studio Tab Strip
 
-                Toggle("Show MiniBox icon in Dock", isOn: $showInDock)
-                    .onChange(of: showInDock) { _, newValue in
-                        onDockPolicyChanged(newValue)
-                    }
+    private var tabStrip: some View {
+        HStack(spacing: 4) {
+            SettingsTabButton(
+                title: "Shortcuts & Apps",
+                symbolName: "command.square",
+                accent: MiniBoxTheme.vermilion,
+                isSelected: selectedPane == .shortcuts
+            ) {
+                selectedPane = .shortcuts
+            }
 
-                Toggle("Open MiniBox Hub window on launch", isOn: $openHubOnLaunch)
+            SettingsTabButton(
+                title: "General",
+                symbolName: "gearshape",
+                accent: MiniBoxTheme.vermilion,
+                isSelected: selectedPane == .general
+            ) {
+                selectedPane = .general
+            }
 
-                Toggle("Launch MiniBox at login", isOn: Binding(
-                    get: { launchAtLogin },
-                    set: { newValue in
-                        updateLaunchAtLogin(enabled: newValue)
+            if !appsWithSettings.isEmpty {
+                Rectangle()
+                    .fill(MiniBoxTheme.hairline)
+                    .frame(width: 1, height: 18)
+                    .padding(.horizontal, 4)
+
+                ForEach(appsWithSettings, id: \.id) { app in
+                    SettingsTabButton(
+                        title: app.name,
+                        symbolName: app.symbolName,
+                        accent: app.accentColor,
+                        isSelected: selectedPane == .appSettings(app.id)
+                    ) {
+                        selectedPane = .appSettings(app.id)
                     }
-                ))
-                if let loginItemError {
-                    Text(loginItemError)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
                 }
             }
 
-            Section("Automation & Deep Links") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Trigger any mini-app from Terminal, Raycast, or Shortcuts:")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("open minibox://run/snapshot\nopen minibox://run/snapshot.paste-last\nopen minibox://run/snapshot.gallery")
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.12)))
-                }
-            }
+            Spacer(minLength: 0)
         }
-        .formStyle(.grouped)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(MiniBoxTheme.subtleFill.opacity(0.65))
     }
+
+    // MARK: - Shortcuts & Mini-Apps Pane
 
     private var miniAppsTab: some View {
-        Form {
-            Section("Global Shortcuts & Installed Mini-Apps") {
-                ForEach(registry.apps, id: \.id) { app in
-                    let hotkey = registry.hotkey(for: app)
-                    let isRegistered = registry.isHotkeyRegistered(for: app.id)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 12) {
-                            Image(systemName: app.symbolName)
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(app.accentColor)
-                                .frame(width: 24)
+        ScrollView {
+            VStack(alignment: .leading, spacing: MiniBoxTheme.spaceMD) {
+                MiniAppSectionHeader("Installed Mini-Apps", count: registry.apps.count)
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(app.name)
-                                    .font(.system(size: 13, weight: .semibold))
-                                Text(app.category.rawValue)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer()
-
-                            ShortcutRecorderView(
-                                hotkey: hotkey,
-                                defaultHotkey: app.defaultHotkey,
-                                onChange: { newHotkey in
-                                    registry.setHotkey(newHotkey, for: app.id)
-                                },
-                                onReset: {
-                                    registry.resetHotkey(for: app.id)
-                                }
-                            )
-
-                            Toggle("", isOn: Binding(
-                                get: { registry.isEnabled(app.id) },
-                                set: { registry.setEnabled($0, for: app.id) }
-                            ))
-                            .labelsHidden()
-                        }
-
-                        if hotkey != nil && registry.isEnabled(app.id) {
-                            shortcutStatusRow(isRegistered: isRegistered)
-                        }
-
-                        if !app.additionalShortcuts.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(app.additionalShortcuts) { action in
-                                    let actionHotkey = registry.hotkey(for: action)
-                                    let actionActive = registry.isHotkeyRegistered(for: action.id)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: action.symbolName)
-                                                .font(.system(size: 12, weight: .medium))
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 18)
-
-                                            Text(action.title)
-                                                .font(.system(size: 12, weight: .medium))
-
-                                            Spacer()
-
-                                            ShortcutRecorderView(
-                                                hotkey: actionHotkey,
-                                                defaultHotkey: action.defaultHotkey,
-                                                onChange: { newHotkey in
-                                                    registry.setHotkey(newHotkey, for: action.id)
-                                                },
-                                                onReset: {
-                                                    registry.resetHotkey(for: action.id)
-                                                }
-                                            )
-                                        }
-                                        if actionHotkey != nil && registry.isEnabled(app.id) {
-                                            shortcutStatusRow(isRegistered: actionActive)
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(.leading, 30)
-                            .padding(.top, 4)
-                        }
+                VStack(spacing: 12) {
+                    ForEach(registry.apps, id: \.id) { app in
+                        miniAppSettingsCard(app)
                     }
-                    .padding(.vertical, 4)
+                }
+            }
+            .padding(22)
+        }
+    }
+
+    private func miniAppSettingsCard(_ app: any MiniApp) -> some View {
+        let isEnabled = registry.isEnabled(app.id)
+        let hotkey = registry.hotkey(for: app)
+        let isRegistered = registry.isHotkeyRegistered(for: app.id)
+
+        return MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, elevated: true) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Primary Mini-App Row
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                .fill(app.accentColor.opacity(isEnabled ? 0.14 : 0.06))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                        .strokeBorder(app.accentColor.opacity(isEnabled ? 0.28 : 0.10), lineWidth: 0.75)
+                                )
+                            Image(systemName: app.symbolName)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(isEnabled ? app.accentColor : Color.secondary)
+                        }
+                        .frame(width: 30, height: 30)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(app.name)
+                                    .font(MiniBoxTheme.fontRowTitle)
+                                Text(app.category.rawValue)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(MiniBoxTheme.subtleFill)
+                                    )
+                            }
+                            Text(app.tagline)
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        ShortcutRecorderView(
+                            hotkey: hotkey,
+                            defaultHotkey: app.defaultHotkey,
+                            onChange: { newHotkey in
+                                registry.setHotkey(newHotkey, for: app.id)
+                            },
+                            onReset: {
+                                registry.resetHotkey(for: app.id)
+                            }
+                        )
+                        .opacity(isEnabled ? 1.0 : 0.45)
+                        .disabled(!isEnabled)
+
+                        Toggle("", isOn: Binding(
+                            get: { registry.isEnabled(app.id) },
+                            set: { registry.setEnabled($0, for: app.id) }
+                        ))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                    }
+
+                    if hotkey != nil && isEnabled {
+                        shortcutStatusRow(isRegistered: isRegistered)
+                            .padding(.leading, 42)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                // Additional Shortcuts
+                if !app.additionalShortcuts.isEmpty {
+                    ForEach(app.additionalShortcuts) { action in
+                        let actionHotkey = registry.hotkey(for: action)
+                        let actionActive = registry.isHotkeyRegistered(for: action.id)
+
+                        Rectangle()
+                            .fill(MiniBoxTheme.hairline)
+                            .frame(height: 1)
+                            .padding(.leading, 44)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 10) {
+                                Image(systemName: action.symbolName)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18)
+
+                                Text(action.title)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(isEnabled ? Color.primary.opacity(0.9) : Color.secondary)
+
+                                Spacer(minLength: 8)
+
+                                ShortcutRecorderView(
+                                    hotkey: actionHotkey,
+                                    defaultHotkey: action.defaultHotkey,
+                                    onChange: { newHotkey in
+                                        registry.setHotkey(newHotkey, for: action.id)
+                                    },
+                                    onReset: {
+                                        registry.resetHotkey(for: action.id)
+                                    }
+                                )
+                                .opacity(isEnabled ? 1.0 : 0.45)
+                                .disabled(!isEnabled)
+                            }
+
+                            if actionHotkey != nil && isEnabled {
+                                shortcutStatusRow(isRegistered: actionActive)
+                                    .padding(.leading, 28)
+                            }
+                        }
+                        .padding(.leading, 26)
+                        .padding(.trailing, 14)
+                        .padding(.vertical, 9)
+                    }
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
     private func shortcutStatusRow(isRegistered: Bool) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: isRegistered ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(isRegistered ? .green : .orange)
+        HStack(spacing: 6) {
+            Circle()
+                .fill(isRegistered ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                .frame(width: 5.5, height: 5.5)
             Text(isRegistered
-                ? "Global shortcut active system-wide"
-                : "Shortcut may be reserved by macOS or another app — click above to pick another combo")
-                .foregroundStyle(isRegistered ? Color.secondary : Color.orange)
+                ? "Active system-wide"
+                : "May be reserved by macOS or another app — click to rebind")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(isRegistered ? Color.secondary.opacity(0.85) : MiniBoxTheme.signalAmber)
         }
-        .font(.caption2)
-        .padding(.leading, 28)
+    }
+
+    // MARK: - General Pane
+
+    private var generalTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: MiniBoxTheme.spaceLG) {
+                VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+                    MiniAppSectionHeader("Top Menu Bar & Dock")
+
+                    MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, elevated: true) {
+                        VStack(spacing: 0) {
+                            preferenceToggleRow(
+                                title: "Show \"MiniBox\" label in menu bar",
+                                subtitle: "Displays the suite name beside the menu bar icon",
+                                isOn: $showMenuBarTitle
+                            )
+                            .onChange(of: showMenuBarTitle) { _, _ in
+                                onMenuBarStyleChanged()
+                            }
+
+                            hairlineDivider
+
+                            preferenceToggleRow(
+                                title: "Show MiniBox icon in Dock",
+                                subtitle: "Keeps MiniBox visible in the Dock and App Switcher",
+                                isOn: $showInDock
+                            )
+                            .onChange(of: showInDock) { _, newValue in
+                                onDockPolicyChanged(newValue)
+                            }
+
+                            hairlineDivider
+
+                            preferenceToggleRow(
+                                title: "Open MiniBox Hub on launch",
+                                subtitle: "Show the Hub window automatically when starting MiniBox",
+                                isOn: $openHubOnLaunch
+                            )
+
+                            hairlineDivider
+
+                            preferenceToggleRow(
+                                title: "Launch MiniBox at login",
+                                subtitle: "Start silently in the menu bar when you log into macOS",
+                                isOn: Binding(
+                                    get: { launchAtLogin },
+                                    set: { newValue in
+                                        updateLaunchAtLogin(enabled: newValue)
+                                    }
+                                )
+                            )
+
+                            if let loginItemError {
+                                hairlineDivider
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(MiniBoxTheme.signalAmber)
+                                        .padding(.top, 1)
+                                    Text(loginItemError)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(MiniBoxTheme.signalAmber)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(MiniBoxTheme.signalAmber.opacity(0.08))
+                            }
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+                    MiniAppSectionHeader("Automation & Deep Links") {
+                        MiniAppActionButton(
+                            "Copy Commands",
+                            symbolName: "doc.on.doc",
+                            variant: .ghost,
+                            size: .compact
+                        ) {
+                            copyDeepLinks()
+                        }
+                    }
+
+                    MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Trigger any registered mini-app from Terminal, Raycast, Alfred, or Apple Shortcuts:")
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+
+                            Text(deepLinkCommands)
+                                .font(MiniBoxTheme.fontMonoMeta)
+                                .foregroundStyle(.primary.opacity(0.88))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                        .fill(MiniBoxTheme.subtleFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                        .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.75)
+                                )
+                        }
+                    }
+                }
+            }
+            .padding(22)
+        }
+    }
+
+    private var deepLinkCommands: String {
+        var lines: [String] = []
+        for app in registry.apps {
+            lines.append("open minibox://run/\(app.id)")
+            for action in app.additionalShortcuts {
+                lines.append("open minibox://run/\(action.id)")
+            }
+        }
+        if lines.isEmpty {
+            return "open minibox://run/snapshot"
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func copyDeepLinks() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(deepLinkCommands, forType: .string)
+        ToastHUD.shared.show(
+            title: "Deep Links Copied",
+            subtitle: "Ready for Terminal or Raycast",
+            symbolName: "terminal.fill",
+            accent: MiniBoxTheme.signalGreen
+        )
+    }
+
+    private func preferenceToggleRow(
+        title: String,
+        subtitle: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(MiniBoxTheme.fontRowTitle)
+                Text(subtitle)
+                    .font(MiniBoxTheme.fontRowSubtitle)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            Toggle("", isOn: isOn)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var hairlineDivider: some View {
+        Rectangle()
+            .fill(MiniBoxTheme.hairline)
+            .frame(height: 1)
+            .padding(.leading, 14)
     }
 
     private func updateLaunchAtLogin(enabled: Bool) {
@@ -210,6 +453,56 @@ struct SettingsView: View {
         } catch {
             launchAtLogin = SMAppService.mainApp.status == .enabled
             loginItemError = "Could not update Login Item (requires MiniBox.app in /Applications): \(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - Studio Settings Tab Button
+
+private struct SettingsTabButton: View {
+    let title: String
+    let symbolName: String
+    let accent: Color
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbolName)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? accent : (isHovering ? .primary : .secondary))
+                Text(title)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(isHovering ? 0.9 : 0.72))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? MiniBoxTheme.subtleHover
+                            : (isHovering ? MiniBoxTheme.subtleFill : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? MiniBoxTheme.hairlineStrong : Color.clear,
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHovering = hovering
+            }
         }
     }
 }

@@ -30,6 +30,18 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
   - `⌃⇧G` — Open SnapShot Gallery (browse all saved screenshots)
 - **URL scheme triggers**: `open minibox://run/snapshot`, `open minibox://run/snapshot.paste-last`, `open minibox://run/snapshot.gallery`.
 
+### 2. Prism (Selected-Text AI Card, Visual Diagrams & Multi-Harness MCP Router)
+
+- **Zero-friction text ingestion**: highlight text in any macOS app and press `⌘⇧E` (reads via macOS Accessibility without touching your clipboard, with clean copy/restore fallback; or analyze clipboard directly via `⌃⇧E`).
+- **Floating macOS glass card**: streams an instant structured summary (`TL;DR` + crisp bullets), lets you click quick chips (*Diagram*, *Visual Card*, *Explain Simply*, *Action Items*, *PT ↔ EN*) or type any follow-up command.
+- **Live Visual Canvas (`WKWebView`)**: generates and renders interactive **Mermaid diagrams, SVG graphics, and HTML visual cards** directly inside the card, with 1-click Copy Image & Copy Source.
+- **Configurable Per-Tier Routing (`L1` / `L2` / `L3`)**: assign any backend, model, and effort level independently per action tier:
+  - **L1 · Quick Summary** (default: local **Splash** `Qwen4-35B-A3B` at `127.0.0.1:8000/v1`, `effort: low` — ~330ms TTFT, `$0`, read-only / safe from prompt injection)
+  - **L2 · Visual & Diagram** (default: local **Splash** `effort: low` — ~1.7s for valid Mermaid diagrams)
+  - **L3 · Agent & MCP** (default: **Codex CLI** `gpt-6-luna` `effort: medium` — also supports **Claude Code CLI**, **Pi CLI**, **OpenAI-Compatible HTTP**, and **Custom CLI** harnesses!)
+- **Built-in Benchmark Lab**: run curated summary & diagram benchmarks across multiple `(Harness, Model, Effort)` profiles inside Prism to compare TTFT, total latency, and structural validity on your own Mac.
+- **URL scheme triggers**: `open minibox://run/prism`, `open minibox://run/prism.clipboard`.
+
 ## Requirements
 
 - macOS 14.0+ (Apple Silicon / Intel)
@@ -82,10 +94,11 @@ Wire the new module into `Package.swift` and `Sources/MiniBoxCatalog/MiniBoxCata
 
 ```
 Sources/
-├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniAppRegistry, ContractValidator, HotkeyManager, ToastHUD, Permissions
+├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniAppRegistry, ContractValidator, HotkeyManager, ToastHUD, Permissions
 ├── SnapShotTool/     # Mini-app #1: SnapShot capture, renderer, overlay canvas, toolbar, storage & gallery
+├── PrismTool/        # Mini-app #2: Prism selected-text AI card, Mermaid/HTML visual canvas, L1/L2/L3 harness router & Benchmark Lab
 ├── MiniBoxCatalog/   # Single testable registration catalog for all mini-apps
-└── MiniBoxApp/       # Host shell: Menu Bar item, searchable Launcher Hub, Settings & Shortcut Recorder
+└── MiniBoxApp/       # Host shell: Menu Bar item, native sidebar Hub, Settings & Shortcut Recorder
 ```
 
 ## License

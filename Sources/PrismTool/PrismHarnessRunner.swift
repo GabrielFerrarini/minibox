@@ -1,0 +1,593 @@
+import Foundation
+
+public enum PrismRunnerError: Error, LocalizedError, Sendable {
+    case executableNotFound(String)
+    case serverUnreachable(String)
+    case httpError(Int, String)
+    case processFailed(Int32, String)
+    case emptyResponse
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .executableNotFound(let bin):
+            return "Harness CLI '\(bin)' not found on PATH."
+        case .serverUnreachable(let url):
+            return "Could not reach local server at \(url). Is Splash running?"
+        case .httpError(let code, let body):
+            return "HTTP \(code): \(body.prefix(240))"
+        case .processFailed(let code, let stderr):
+            return "Harness exited with code \(code): \(stderr.prefix(240))"
+        case .emptyResponse:
+            return "Model returned an empty response."
+        case .cancelled:
+            return "Request cancelled."
+        }
+    }
+}
+
+public enum PrismPromptBuilder {
+    public static func systemPrompt(for tier: PrismTier) -> String {
+        switch tier {
+        case .quickSummary:
+            return """
+            You are Prism, a razor-sharp macOS reading assistant inside MiniBox.
+            Given selected text (in English or Portuguese — reply in the SAME language as the input unless asked otherwise), return a clean, scannable Markdown summary:
+            - Start with a single bold **TL;DR:** sentence (max 25 words).
+            - Follow with 3–5 crisp bullet points capturing key facts, decisions, numbers, or root causes.
+            - If the text contains an error/code/actionable task, add a short **Next step:** line.
+            Be direct. No filler, no preamble, no meta-commentary.
+            """
+
+        case .visualCanvas:
+            return """
+            You are Prism Visual Studio inside MiniBox. Your job is to turn the user's selected text and request into a clean, immediately renderable visual artifact.
+            Rules:
+            - Prefer a single fenced ```mermaid code block for flowcharts, architecture, sequences, state machines, or timelines.
+            - In Mermaid, ALWAYS wrap node labels containing parentheses, colons, brackets, or punctuation in double quotes, e.g. A["Client (macOS)"]. Avoid HTML tags in Mermaid labels.
+            - If the user asks for a comparison card, dashboard, chart, or custom visual layout, output a single self-contained ```html code block (dark macOS aesthetic, clean system-ui typography, inline CSS/SVG, zero external JS required).
+            - Optionally include a 1–2 line caption above the fenced block. Keep output crisp and syntactically valid.
+            """
+
+        case .agentAction:
+            return """
+            You are a focused AI agent invoked by MiniBox Prism on selected text from the user's screen.
+            Execute the user's requested action concisely and accurately. Use available MCP tools when genuinely needed.
+            Return clean Markdown with the result (and if a diagram or visual helps, include a fenced ```mermaid or ```html block).
+            """
+        }
+    }
+
+    public static func userPrompt(selectedText: String, instruction: String?) -> String {
+        if let instruction, !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return """
+            USER REQUEST:
+            \(instruction)
+
+            SELECTED TEXT:
+            \"\"\"
+            \(selectedText)
+            \"\"\"
+            """
+        }
+        return """
+        Summarize the following selected text:
+
+        \"\"\"
+        \(selectedText)
+        \"\"\"
+        """
+    }
+}
+
+public actor PrismHarnessRunner {
+    public static let shared = PrismHarnessRunner()
+
+    public init() {}
+
+    /// Executes a request against any configured `PrismProfile`, streaming partial text via `onToken`
+    /// and measuring real TTFT + total latency in milliseconds.
+    public func run(
+        tier: PrismTier,
+        profile: PrismProfile,
+        selectedText: String,
+        instruction: String? = nil,
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> PrismExecutionResult {
+        let system = PrismPromptBuilder.systemPrompt(for: tier)
+        let user = PrismPromptBuilder.userPrompt(selectedText: selectedText, instruction: instruction)
+        let startTime = ContinuousClock.now
+
+        let (raw, ttftMs): (String, Int)
+        switch profile.backend {
+        case .splashLocal, .openAICompatible:
+            (raw, ttftMs) = try await runOpenAICompatibleStream(
+                profile: profile,
+                system: system,
+                user: user,
+                startTime: startTime,
+                onPartial: onPartial
+            )
+
+        case .codexCLI:
+            (raw, ttftMs) = try await runCodexCLI(
+                profile: profile,
+                system: system,
+                user: user,
+                startTime: startTime,
+                onPartial: onPartial
+            )
+
+        case .claudeCLI:
+            (raw, ttftMs) = try await runClaudeCLI(
+                tier: tier,
+                profile: profile,
+                system: system,
+                user: user,
+                startTime: startTime,
+                onPartial: onPartial
+            )
+
+        case .piCLI:
+            (raw, ttftMs) = try await runPiCLI(
+                tier: tier,
+                profile: profile,
+                system: system,
+                user: user,
+                startTime: startTime,
+                onPartial: onPartial
+            )
+
+        case .customCLI:
+            (raw, ttftMs) = try await runCustomCLI(
+                profile: profile,
+                system: system,
+                user: user,
+                startTime: startTime,
+                onPartial: onPartial
+            )
+        }
+
+        let totalMs = Self.elapsedMs(since: startTime)
+        let cleaned = PrismOutputParser.stripThinkBlocks(raw)
+        guard !cleaned.isEmpty else {
+            throw PrismRunnerError.emptyResponse
+        }
+        let artifact = PrismOutputParser.extractVisualArtifact(from: cleaned)
+
+        return PrismExecutionResult(
+            rawOutput: raw,
+            cleanedMarkdown: cleaned,
+            visualArtifact: artifact,
+            ttftMs: ttftMs,
+            totalMs: totalMs,
+            profile: profile,
+            tier: tier
+        )
+    }
+
+    // MARK: - Splash / OpenAI-Compatible SSE Streaming
+
+    public func probeSplashModel(endpointURL: String = "http://127.0.0.1:8000/v1") async -> String? {
+        guard let url = URL(string: "\(endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/models") else {
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 3
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              http.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["data"] as? [[String: Any]],
+              let firstID = list.first?["id"] as? String else {
+            return nil
+        }
+        return firstID
+    }
+
+    private func runOpenAICompatibleStream(
+        profile: PrismProfile,
+        system: String,
+        user: String,
+        startTime: ContinuousClock.Instant,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> (String, Int) {
+        let base = profile.endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(base)/chat/completions") else {
+            throw PrismRunnerError.serverUnreachable(base)
+        }
+
+        var resolvedModel = profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if resolvedModel.isEmpty || resolvedModel == "auto" {
+            if let detected = await probeSplashModel(endpointURL: base) {
+                resolvedModel = detected
+            } else {
+                throw PrismRunnerError.serverUnreachable(base)
+            }
+        }
+
+        var payload: [String: Any] = [
+            "model": resolvedModel,
+            "stream": true,
+            "temperature": 0.3,
+            "messages": [
+                ["role": "system", "content": system],
+                ["role": "user", "content": user]
+            ]
+        ]
+
+        // Effort / thinking control for Splash & OpenAI-compatible servers
+        switch profile.effort {
+        case .off:
+            payload["reasoning_effort"] = "low"
+            payload["chat_template_kwargs"] = ["enable_thinking": false]
+        case .low:
+            payload["reasoning_effort"] = "low"
+        case .medium:
+            payload["reasoning_effort"] = profile.backend == .splashLocal ? "low" : "medium"
+        case .high:
+            payload["reasoning_effort"] = "high"
+        case .xhigh:
+            payload["reasoning_effort"] = "xhigh"
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = TimeInterval(max(15, profile.timeoutSeconds))
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !profile.apiKeyEnvVar.isEmpty,
+           let key = ProcessInfo.processInfo.environment[profile.apiKeyEnvVar],
+           !key.isEmpty {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        } catch {
+            throw PrismRunnerError.serverUnreachable(base)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw PrismRunnerError.serverUnreachable(base)
+        }
+
+        if http.statusCode != 200 {
+            var errBody = ""
+            for try await line in bytes.lines {
+                errBody += line
+                if errBody.count > 400 { break }
+            }
+            throw PrismRunnerError.httpError(http.statusCode, errBody)
+        }
+
+        var accumulated = ""
+        var ttftMs: Int?
+
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("data:") else { continue }
+            let jsonPart = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if jsonPart == "[DONE]" { break }
+            guard let data = jsonPart.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = obj["choices"] as? [[String: Any]],
+                  let delta = choices.first?["delta"] as? [String: Any],
+                  let content = delta["content"] as? String,
+                  !content.isEmpty else {
+                continue
+            }
+
+            if ttftMs == nil {
+                ttftMs = Self.elapsedMs(since: startTime)
+            }
+            accumulated += content
+            onPartial?(PrismOutputParser.stripThinkBlocks(accumulated))
+        }
+
+        return (accumulated, ttftMs ?? Self.elapsedMs(since: startTime))
+    }
+
+    // MARK: - Codex CLI Adapter
+
+    private func runCodexCLI(
+        profile: PrismProfile,
+        system: String,
+        user: String,
+        startTime: ContinuousClock.Instant,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> (String, Int) {
+        let bin = try resolveExecutable("codex")
+        let outFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prism-codex-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: outFile) }
+
+        let effortValue: String
+        switch profile.effort {
+        case .off, .low: effortValue = "low"
+        case .medium: effortValue = "medium"
+        case .high: effortValue = "high"
+        case .xhigh: effortValue = "xhigh"
+        }
+
+        var args = [
+            "exec",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "-o", outFile.path,
+            "-c", "model_reasoning_effort=\"\(effortValue)\""
+        ]
+        if !profile.model.isEmpty && profile.model != "default" && profile.model != "auto" {
+            args.append(contentsOf: ["-m", profile.model])
+        }
+        args.append("-")
+
+        let fullPrompt = "\(system)\n\n---\n\n\(user)"
+        let (stdout, stderr, status, firstByteMs) = try await runProcess(
+            executablePath: bin,
+            arguments: args,
+            stdinText: fullPrompt,
+            timeoutSeconds: profile.timeoutSeconds,
+            startTime: startTime,
+            onStdoutChunk: nil
+        )
+
+        if let fileOut = try? String(contentsOf: outFile, encoding: .utf8),
+           !fileOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            onPartial?(fileOut)
+            return (fileOut, firstByteMs ?? Self.elapsedMs(since: startTime))
+        }
+
+        guard status == 0 else {
+            throw PrismRunnerError.processFailed(status, stderr.isEmpty ? stdout : stderr)
+        }
+        onPartial?(stdout)
+        return (stdout, firstByteMs ?? Self.elapsedMs(since: startTime))
+    }
+
+    // MARK: - Claude Code CLI Adapter
+
+    private func runClaudeCLI(
+        tier: PrismTier,
+        profile: PrismProfile,
+        system: String,
+        user: String,
+        startTime: ContinuousClock.Instant,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> (String, Int) {
+        let bin = try resolveExecutable("claude")
+        var args = ["-p", "--append-system-prompt", system]
+        if !profile.model.isEmpty && profile.model != "default" && profile.model != "auto" {
+            args.append(contentsOf: ["--model", profile.model])
+        }
+        if profile.effort != .off {
+            let effortVal = profile.effort == .xhigh ? "high" : profile.effort.rawValue
+            args.append(contentsOf: ["--effort", effortVal])
+        }
+        // Prompt-injection safety: disable tools on L1/L2 read-only tiers
+        if tier != .agentAction {
+            args.append(contentsOf: ["--tools", ""])
+        }
+
+        let (stdout, stderr, status, firstByteMs) = try await runProcess(
+            executablePath: bin,
+            arguments: args,
+            stdinText: user,
+            timeoutSeconds: profile.timeoutSeconds,
+            startTime: startTime,
+            onStdoutChunk: onPartial
+        )
+        guard status == 0 else {
+            throw PrismRunnerError.processFailed(status, stderr.isEmpty ? stdout : stderr)
+        }
+        return (stdout, firstByteMs ?? Self.elapsedMs(since: startTime))
+    }
+
+    // MARK: - Pi CLI Adapter
+
+    private func runPiCLI(
+        tier: PrismTier,
+        profile: PrismProfile,
+        system: String,
+        user: String,
+        startTime: ContinuousClock.Instant,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> (String, Int) {
+        let bin = try resolveExecutable("pi")
+        var args = ["-p", "--no-session", "--system-prompt", system]
+        let thinking = profile.effort == .xhigh ? "high" : profile.effort.rawValue
+        args.append(contentsOf: ["--thinking", thinking])
+        if !profile.model.isEmpty && profile.model != "default" && profile.model != "auto" {
+            args.append(contentsOf: ["--model", profile.model])
+        }
+        if tier != .agentAction {
+            args.append("--no-tools")
+        }
+        args.append(user)
+
+        let (stdout, stderr, status, firstByteMs) = try await runProcess(
+            executablePath: bin,
+            arguments: args,
+            stdinText: nil,
+            timeoutSeconds: profile.timeoutSeconds,
+            startTime: startTime,
+            onStdoutChunk: onPartial
+        )
+        guard status == 0 else {
+            throw PrismRunnerError.processFailed(status, stderr.isEmpty ? stdout : stderr)
+        }
+        return (stdout, firstByteMs ?? Self.elapsedMs(since: startTime))
+    }
+
+    // MARK: - Custom CLI Adapter
+
+    private func runCustomCLI(
+        profile: PrismProfile,
+        system: String,
+        user: String,
+        startTime: ContinuousClock.Instant,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> (String, Int) {
+        let command = profile.customCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else {
+            throw PrismRunnerError.executableNotFound("customCommand not configured")
+        }
+        let promptFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prism-prompt-\(UUID().uuidString).txt")
+        let fullPrompt = "\(system)\n\n---\n\n\(user)"
+        try fullPrompt.write(to: promptFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: promptFile) }
+
+        let envExtra: [String: String] = [
+            "PRISM_PROMPT_FILE": promptFile.path,
+            "PRISM_MODEL": profile.model,
+            "PRISM_EFFORT": profile.effort.rawValue
+        ]
+
+        let (stdout, stderr, status, firstByteMs) = try await runProcess(
+            executablePath: "/bin/zsh",
+            arguments: ["-lc", command],
+            stdinText: fullPrompt,
+            extraEnv: envExtra,
+            timeoutSeconds: profile.timeoutSeconds,
+            startTime: startTime,
+            onStdoutChunk: onPartial
+        )
+        guard status == 0 else {
+            throw PrismRunnerError.processFailed(status, stderr.isEmpty ? stdout : stderr)
+        }
+        return (stdout, firstByteMs ?? Self.elapsedMs(since: startTime))
+    }
+
+    // MARK: - Process Runner Helpers
+
+    private func resolveExecutable(_ name: String) throws -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.local/bin/\(name)",
+            "/opt/homebrew/bin/\(name)",
+            "/usr/local/bin/\(name)",
+            "/usr/bin/\(name)"
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        throw PrismRunnerError.executableNotFound(name)
+    }
+
+    private func runProcess(
+        executablePath: String,
+        arguments: [String],
+        stdinText: String?,
+        extraEnv: [String: String] = [:],
+        timeoutSeconds: Int,
+        startTime: ContinuousClock.Instant,
+        onStdoutChunk: (@Sendable (String) -> Void)?
+    ) async throws -> (stdout: String, stderr: String, exitCode: Int32, firstByteMs: Int?) {
+        try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executablePath)
+            process.arguments = arguments
+
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            var env = ProcessInfo.processInfo.environment
+            let existingPath = env["PATH"] ?? "/usr/bin:/bin"
+            env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
+            for (k, v) in extraEnv { env[k] = v }
+            process.environment = env
+
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            process.standardOutput = outPipe
+            process.standardError = errPipe
+
+            if let stdinText {
+                let inPipe = Pipe()
+                process.standardInput = inPipe
+                if let data = stdinText.data(using: .utf8) {
+                    inPipe.fileHandleForWriting.write(data)
+                }
+                try? inPipe.fileHandleForWriting.close()
+            }
+
+            final class BufferBox: @unchecked Sendable {
+                let lock = NSLock()
+                var outData = Data()
+                var errData = Data()
+                var firstByteMs: Int?
+                var finished = false
+            }
+            let box = BufferBox()
+
+            outPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                guard !chunk.isEmpty else { return }
+                box.lock.lock()
+                if box.firstByteMs == nil {
+                    box.firstByteMs = PrismHarnessRunner.elapsedMs(since: startTime)
+                }
+                box.outData.append(chunk)
+                let snapshot = String(data: box.outData, encoding: .utf8)
+                box.lock.unlock()
+                if let snapshot {
+                    onStdoutChunk?(PrismOutputParser.stripThinkBlocks(snapshot))
+                }
+            }
+
+            errPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                guard !chunk.isEmpty else { return }
+                box.lock.lock()
+                box.errData.append(chunk)
+                box.lock.unlock()
+            }
+
+            let timeoutTask = Task.detached {
+                try? await Task.sleep(for: .seconds(max(10, timeoutSeconds)))
+                if !Task.isCancelled, process.isRunning {
+                    process.terminate()
+                }
+            }
+
+            process.terminationHandler = { proc in
+                timeoutTask.cancel()
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
+
+                let tailOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let tailErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+
+                box.lock.lock()
+                if !tailOut.isEmpty { box.outData.append(tailOut) }
+                if !tailErr.isEmpty { box.errData.append(tailErr) }
+                let outStr = String(data: box.outData, encoding: .utf8) ?? ""
+                let errStr = String(data: box.errData, encoding: .utf8) ?? ""
+                let ttft = box.firstByteMs
+                let alreadyFinished = box.finished
+                box.finished = true
+                box.lock.unlock()
+
+                if !alreadyFinished {
+                    continuation.resume(returning: (outStr, errStr, proc.terminationStatus, ttft))
+                }
+            }
+
+            do {
+                try process.run()
+            } catch {
+                timeoutTask.cancel()
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
+    public static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
+        let elapsed = start.duration(to: .now)
+        let seconds = Double(elapsed.components.seconds)
+        let atto = Double(elapsed.components.attoseconds) / 1e18
+        return max(1, Int(((seconds + atto) * 1000.0).rounded()))
+    }
+}

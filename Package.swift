@@ -10,6 +10,7 @@ let package = Package(
         .library(name: "MiniBoxCore", targets: ["MiniBoxCore"]),
         .library(name: "MiniBoxCatalog", targets: ["MiniBoxCatalog"]),
         .library(name: "SnapShotTool", targets: ["SnapShotTool"]),
+        .library(name: "PrismTool", targets: ["PrismTool"]),
         .executable(name: "MiniBox", targets: ["MiniBoxApp"])
     ],
     targets: [
@@ -36,10 +37,23 @@ let package = Package(
             ]
         ),
         .target(
+            name: "PrismTool",
+            dependencies: ["MiniBoxCore"],
+            path: "Sources/PrismTool",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("WebKit"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("ApplicationServices")
+            ]
+        ),
+        .target(
             name: "MiniBoxCatalog",
             dependencies: [
                 "MiniBoxCore",
-                "SnapShotTool"
+                "SnapShotTool",
+                "PrismTool"
             ],
             path: "Sources/MiniBoxCatalog"
         ),
@@ -48,7 +62,8 @@ let package = Package(
             dependencies: [
                 "MiniBoxCore",
                 "MiniBoxCatalog",
-                "SnapShotTool"
+                "SnapShotTool",
+                "PrismTool"
             ],
             path: "Sources/MiniBoxApp",
             linkerSettings: [
@@ -62,7 +77,8 @@ let package = Package(
             dependencies: [
                 "MiniBoxCore",
                 "MiniBoxCatalog",
-                "SnapShotTool"
+                "SnapShotTool",
+                "PrismTool"
             ],
             path: "Tests/MiniBoxTests"
         )

@@ -1,0 +1,72 @@
+import Foundation
+import MiniBoxCore
+import PrismTool
+import Testing
+
+@Suite("Prism Mini-App Tests")
+struct PrismTests {
+
+    @Test("PrismMiniApp satisfies MiniBox contract invariants")
+    @MainActor
+    func contractValidation() {
+        let app = PrismMiniApp()
+        let violations = MiniAppContractValidator.validate([app])
+        #expect(violations.isEmpty, "Violations: \(violations)")
+    }
+
+    @Test("PrismOutputParser strips reasoning blocks and extracts Mermaid/HTML/SVG visuals")
+    func outputParserExtractsVisuals() throws {
+        let rawWithThink = """
+        <think>internal reasoning steps here</think>
+        Here is the flow:
+        ```mermaid
+        flowchart LR
+            A["Selected Text"] --> B["Splash Qwen4"]
+            B --> C["Visual Card"]
+        ```
+        """
+        let cleaned = PrismOutputParser.stripThinkBlocks(rawWithThink)
+        #expect(!cleaned.contains("<think>"))
+        #expect(cleaned.contains("flowchart LR"))
+
+        let artifact = try #require(PrismOutputParser.extractVisualArtifact(from: rawWithThink))
+        guard case .mermaid(let code) = artifact else {
+            Issue.record("Expected mermaid visual artifact")
+            return
+        }
+        #expect(PrismOutputParser.isValidMermaid(code))
+
+        let htmlOutput = """
+        ```html
+        <div class="card"><h1>Comparison</h1></div>
+        ```
+        """
+        let htmlArtifact = try #require(PrismOutputParser.extractVisualArtifact(from: htmlOutput))
+        guard case .html(let html) = htmlArtifact else {
+            Issue.record("Expected HTML artifact")
+            return
+        }
+        #expect(html.contains("Comparison"))
+    }
+
+    @Test("PrismConfigStore persists independent per-tier backend, model, and effort routing")
+    @MainActor
+    func routingTablePersistsPerTier() throws {
+        let suiteName = "com.tiago.minibox.prism.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = PrismConfigStore(defaults: defaults)
+        store.routing.summary = PrismProfile(backend: .splashLocal, model: "auto", effort: .off)
+        store.routing.visual = PrismProfile(backend: .claudeCLI, model: "claude-haiku-5-5", effort: .low)
+        store.routing.agent = PrismProfile(backend: .codexCLI, model: "gpt-6-luna", effort: .high)
+
+        let reloaded = PrismConfigStore(defaults: defaults)
+        #expect(reloaded.routing.summary.backend == .splashLocal)
+        #expect(reloaded.routing.summary.effort == .off)
+        #expect(reloaded.routing.visual.backend == .claudeCLI)
+        #expect(reloaded.routing.visual.model == "claude-haiku-5-5")
+        #expect(reloaded.routing.agent.backend == .codexCLI)
+        #expect(reloaded.routing.agent.effort == .high)
+    }
+}

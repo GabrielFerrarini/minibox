@@ -12,11 +12,12 @@ Its architecture separates the host shell from pluggable mini-apps:
 
 ```
 Sources/
-├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
-├── SnapShotTool/     # Reference mini-app #1 (Flameshot-style capture + annotations + auto-save gallery)
+├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
+├── SnapShotTool/     # Mini-app #1: Flameshot-style capture + annotations + auto-save gallery
+├── PrismTool/        # Mini-app #2: Selected-text AI summary card + Mermaid/HTML visual canvas + L1/L2/L3 harness router + Benchmark Lab
 ├── <YourName>Tool/   # Every community/AI mini-app lives in its own isolated module here
 ├── MiniBoxCatalog/   # Single testable registration point for ALL mini-apps
-└── MiniBoxApp/       # Host shell: top Menu Bar item, Launcher Hub, Settings, Shortcut Recorder
+└── MiniBoxApp/       # Host shell: top Menu Bar item, native sidebar Hub, Settings, Shortcut Recorder
 Tests/
 └── MiniBoxTests/     # Unit tests + automated MiniAppContractTests (validates every registered mini-app)
 ```
@@ -75,9 +76,13 @@ When asked to add a new mini-app or feature to MiniBox, execute these steps in e
 1. Add the library product, target, and dependencies in `Package.swift` (add to `MiniBoxCatalog` and `MiniBoxTests`).
 2. Import and register `registry.register(<Name>MiniApp())` in `Sources/MiniBoxCatalog/MiniBoxCatalog.swift`.
 
-### Step 4 — Implement Cleanly
+### Step 4 — Implement Cleanly (Container Pattern + Pure Logic)
 - Keep pure logic in `Sendable` types separate from SwiftUI/AppKit views so logic is 100% unit-testable without UI harnesses.
-- Reuse `ToastHUD.shared.show(...)` from `MiniBoxCore` for non-intrusive user feedback.
+- **UI Container Pattern (`Sources/MiniBoxCore/MiniBoxContainer.swift`):**
+  - Wrap windowed mini-apps in `MiniAppStageContainer(title:subtitle:symbolName:accent:...)` so every tool converges on MiniBox's Swiss-macOS chrome, typography, and spacing while keeping its own signature `accent` color and bespoke inner layout!
+  - Use `MiniAppSectionHeader`, `MiniAppSurface`, `MiniAppActionButton`, `MiniAppIconButton`, and `KeycapPill` instead of ad-hoc borders/gradients.
+  - For floating overlay panels, apply `.miniAppFloatingCard(darkChrome: true)`.
+  - Reuse `ToastHUD.shared.show(...)` from `MiniBoxCore` for non-intrusive user feedback.
 
 ### Step 5 — Write Unit Tests
 - Add thorough Swift Testing (`import Testing`) unit tests in `Tests/MiniBoxTests/<Name>Tests.swift`.

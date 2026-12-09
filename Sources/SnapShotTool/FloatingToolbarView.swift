@@ -35,16 +35,23 @@ struct FloatingToolbarView: View {
     private let strokePresets: [CGFloat] = [2.5, 4.0, 7.0, 11.0]
 
     var body: some View {
-        VStack(spacing: 6) {
-            // Row 1: Drawing Tools + Actions
-            HStack(spacing: 4) {
+        VStack(spacing: MiniBoxTheme.spaceXS) {
+            // Row 1: Drawing Tools + History + Output Actions
+            HStack(spacing: MiniBoxTheme.spaceXXS) {
                 ForEach(AnnotationTool.allCases) { tool in
-                    toolButton(tool)
+                    HUDToolButton(
+                        symbol: tool.symbolName,
+                        tooltip: "\(tool.title) (\(tool.shortcutKey))",
+                        isActive: state.activeTool == tool
+                    ) {
+                        state.activeTool = tool
+                        state.onSelectTool?(tool)
+                    }
                 }
 
                 divider
 
-                actionButton(
+                HUDActionButton(
                     symbol: "arrow.uturn.backward",
                     tooltip: "Undo (⌘Z)",
                     disabled: !state.canUndo
@@ -52,7 +59,7 @@ struct FloatingToolbarView: View {
                     state.onUndo?()
                 }
 
-                actionButton(
+                HUDActionButton(
                     symbol: "arrow.uturn.forward",
                     tooltip: "Redo (⌘⇧Z)",
                     disabled: !state.canRedo
@@ -60,7 +67,7 @@ struct FloatingToolbarView: View {
                     state.onRedo?()
                 }
 
-                actionButton(
+                HUDActionButton(
                     symbol: "trash",
                     tooltip: "Clear All Annotations",
                     disabled: state.annotationCount == 0
@@ -70,190 +77,309 @@ struct FloatingToolbarView: View {
 
                 divider
 
-                actionButton(
+                HUDActionButton(
                     symbol: "pin.fill",
                     tooltip: "Pin to Screen (⌘P)"
                 ) {
                     state.onPin?()
                 }
 
-                actionButton(
+                HUDActionButton(
                     symbol: "square.and.arrow.down",
                     tooltip: "Save PNG (⌘S)"
                 ) {
                     state.onSave?()
                 }
 
-                // Primary Copy CTA (precision vermilion/signal studio finish)
-                Button {
+                MiniAppActionButton(
+                    "Copy",
+                    symbolName: "doc.on.doc.fill",
+                    variant: .primary,
+                    size: .compact,
+                    accent: MiniBoxTheme.vermilion
+                ) {
                     state.onCopy?()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.on.doc.fill")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text("Copy")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(MiniBoxTheme.accentGradient)
-                    )
                 }
-                .buttonStyle(.plain)
                 .help("Copy to Clipboard (⌘C or Enter)")
 
-                actionButton(
+                HUDActionButton(
                     symbol: "xmark",
                     tooltip: "Cancel (Esc)",
-                    tint: .red.opacity(0.9)
+                    tint: MiniBoxTheme.signalRed
                 ) {
                     state.onCancel?()
                 }
             }
 
-            // Row 2: Color Palette + Stroke Thickness + Fill Toggle + Shortcut Hint
+            // Row 2: Color Palette + Stroke Thickness + Fill Toggle + Shortcut Hints
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: MiniBoxTheme.spaceXS) {
                     ForEach(AnnotationColor.palette) { swatch in
-                        let selected = state.activeColor == swatch
-                        Button {
+                        HUDColorSwatchButton(
+                            color: swatch.swiftUIColor,
+                            isSelected: state.activeColor == swatch
+                        ) {
                             state.activeColor = swatch
                             state.onSelectColor?(swatch)
-                        } label: {
-                            Circle()
-                                .fill(swatch.swiftUIColor)
-                                .frame(width: 16, height: 16)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(
-                                            selected ? Color.white : Color.white.opacity(0.28),
-                                            lineWidth: selected ? 2.2 : 1
-                                        )
-                                )
-                                .scaleEffect(selected ? 1.18 : 1.0)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
 
                 divider
 
-                // Stroke widths
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     ForEach(strokePresets, id: \.self) { width in
-                        let isSelected = abs(state.strokeWidth - width) < 0.6
-                        Button {
+                        HUDStrokePresetButton(
+                            width: width,
+                            isSelected: abs(state.strokeWidth - width) < 0.6
+                        ) {
                             state.strokeWidth = width
                             state.onChangeStrokeWidth?(width)
-                        } label: {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(isSelected ? Color.white.opacity(0.20) : Color.clear)
-                                    .frame(width: 22, height: 22)
-                                Circle()
-                                    .fill(Color.white.opacity(isSelected ? 1.0 : 0.65))
-                                    .frame(width: min(13, width + 2.5), height: min(13, width + 2.5))
-                            }
                         }
-                        .buttonStyle(.plain)
-                        .help("Stroke width \(Int(width))pt ([ / ] or scroll)")
                     }
                 }
 
                 if state.activeTool == .rectangle || state.activeTool == .ellipse {
                     divider
-                    Button {
+                    HUDFillToggleButton(isFilled: state.filledShapes) {
                         state.filledShapes.toggle()
                         state.onToggleFilled?(state.filledShapes)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: state.filledShapes ? "square.fill" : "square")
-                                .font(.system(size: 11))
-                            Text("Fill")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .foregroundStyle(state.filledShapes ? .white : .white.opacity(0.7))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(state.filledShapes ? Color.accentColor : Color.white.opacity(0.08))
-                        )
                     }
-                    .buttonStyle(.plain)
-                    .help("Toggle filled shape (or hold Option)")
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
-                Text("↵ Copy  •  ⌘S Save  •  Esc Cancel")
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.55))
+                HStack(spacing: 8) {
+                    hudShortcutHint("↵", label: "Copy")
+                    hudShortcutHint("⌘S", label: "Save")
+                    hudShortcutHint("Esc", label: "Cancel")
+                }
             }
             .padding(.horizontal, 4)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(MiniBoxTheme.hudFill.opacity(0.95))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(MiniBoxTheme.hudHairline, lineWidth: 0.8)
-                )
-                .shadow(color: .black.opacity(0.48), radius: 16, y: 8)
+        .miniAppFloatingCard(
+            cornerRadius: MiniBoxTheme.radiusLG - 2,
+            showsDragHandle: false,
+            darkChrome: true,
+            padding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
         )
         .fixedSize()
     }
 
-    private func toolButton(_ tool: AnnotationTool) -> some View {
-        let isActive = state.activeTool == tool
-        return Button {
-            state.activeTool = tool
-            state.onSelectTool?(tool)
-        } label: {
-            Image(systemName: tool.symbolName)
-                .font(.system(size: 13, weight: isActive ? .semibold : .regular))
-                .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.78))
-                .frame(width: 28, height: 28)
+    private func hudShortcutHint(_ key: String, label: String) -> some View {
+        HStack(spacing: 3.5) {
+            Text(key)
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.78))
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 1.5)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isActive ? MiniBoxTheme.vermilion : MiniBoxTheme.hudSurface)
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(MiniBoxTheme.hudSurface)
                 )
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.52))
         }
-        .buttonStyle(.plain)
-        .help("\(tool.title) (\(tool.shortcutKey))")
-    }
-
-    private func actionButton(
-        symbol: String,
-        tooltip: String,
-        disabled: Bool = false,
-        tint: Color = .white.opacity(0.85),
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(disabled ? Color.white.opacity(0.25) : tint)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(0.06))
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .help(tooltip)
     }
 
     private var divider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.14))
+            .fill(MiniBoxTheme.hudHairline)
             .frame(width: 1, height: 18)
             .padding(.horizontal, 2)
+    }
+}
+
+// MARK: - HUD Interactive Controls
+
+private struct HUDToolButton: View {
+    let symbol: String
+    let tooltip: String
+    let isActive: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? Color.white : Color.white.opacity(isHovering ? 0.96 : 0.76))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                        .fill(
+                            isActive
+                                ? MiniBoxTheme.vermilion
+                                : (isHovering ? MiniBoxTheme.hudHover : MiniBoxTheme.hudSurface)
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                        .strokeBorder(
+                            isActive
+                                ? Color.white.opacity(0.24)
+                                : (isHovering ? MiniBoxTheme.hudHairline : Color.clear),
+                            lineWidth: 0.75
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHovering = hovering
+            }
+        }
+        .help(tooltip)
+    }
+}
+
+private struct HUDActionButton: View {
+    let symbol: String
+    let tooltip: String
+    var disabled: Bool = false
+    var tint: Color = .white.opacity(0.86)
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(disabled ? Color.white.opacity(0.24) : (isHovering ? tint.opacity(1.0) : tint))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                        .fill(isHovering && !disabled ? MiniBoxTheme.hudHover : Color.white.opacity(0.055))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                        .strokeBorder(
+                            isHovering && !disabled ? MiniBoxTheme.hudHairline : Color.clear,
+                            lineWidth: 0.75
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHovering = hovering
+            }
+        }
+        .help(tooltip)
+    }
+}
+
+private struct HUDColorSwatchButton: View {
+    let color: Color
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Circle()
+                .fill(color)
+                .frame(width: 16, height: 16)
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            isSelected
+                                ? Color.white
+                                : Color.white.opacity(isHovering ? 0.65 : 0.28),
+                            lineWidth: isSelected ? 2.2 : 1
+                        )
+                )
+                .scaleEffect(isSelected ? 1.18 : (isHovering ? 1.10 : 1.0))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHovering = hovering
+            }
+        }
+    }
+}
+
+private struct HUDStrokePresetButton: View {
+    let width: CGFloat
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Color.white.opacity(0.22)
+                            : (isHovering ? MiniBoxTheme.hudHover : Color.clear)
+                    )
+                    .frame(width: 22, height: 22)
+                Circle()
+                    .fill(Color.white.opacity(isSelected ? 1.0 : (isHovering ? 0.85 : 0.60)))
+                    .frame(width: min(13, width + 2.5), height: min(13, width + 2.5))
+            }
+            .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHovering = hovering
+            }
+        }
+        .help("Stroke width \(Int(width))pt ([ / ] or scroll)")
+    }
+}
+
+private struct HUDFillToggleButton: View {
+    let isFilled: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: isFilled ? "square.fill" : "square")
+                    .font(.system(size: 11))
+                Text("Fill")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(isFilled ? .white : .white.opacity(isHovering ? 0.92 : 0.72))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous)
+                    .fill(
+                        isFilled
+                            ? MiniBoxTheme.vermilion
+                            : (isHovering ? MiniBoxTheme.hudHover : MiniBoxTheme.hudSurface)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous)
+                    .strokeBorder(
+                        isFilled ? Color.white.opacity(0.24) : MiniBoxTheme.hudHairline.opacity(isHovering ? 1 : 0.4),
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHovering = hovering
+            }
+        }
+        .help("Toggle filled shape (or hold Option)")
     }
 }

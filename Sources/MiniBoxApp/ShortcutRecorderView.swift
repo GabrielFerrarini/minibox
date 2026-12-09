@@ -10,71 +10,91 @@ struct ShortcutRecorderView: View {
     let onReset: () -> Void
 
     @State private var isRecording = false
-    @State private var isHovering = false
+    @State private var isHoveringRow = false
+    @State private var isHoveringPill = false
+    @State private var isHoveringReset = false
+    @State private var isHoveringClear = false
+    @State private var recordingPulse = false
     @State private var monitor: Any?
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: MiniBoxTheme.spaceXS) {
             if hotkey != defaultHotkey {
                 Button {
                     stopRecording()
                     onReset()
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isHoveringReset ? Color.primary : Color.secondary)
+                        .frame(width: 22, height: 22)
                         .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(Color.primary.opacity(0.05))
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous)
+                                .fill(isHoveringReset ? MiniBoxTheme.subtleHover : MiniBoxTheme.subtleFill)
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous)
+                                .strokeBorder(
+                                    isHoveringReset ? MiniBoxTheme.hairlineStrong : MiniBoxTheme.hairline,
+                                    lineWidth: 0.75
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(MiniBoxTheme.hoverAnimation) {
+                        isHoveringReset = hovering
+                    }
+                }
                 .help("Reset to default (\(defaultHotkey?.displayString ?? "None"))")
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
             }
 
             Button {
                 toggleRecording()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     if isRecording {
                         Circle()
                             .fill(Color.white)
-                            .frame(width: 5, height: 5)
+                            .frame(width: 5.5, height: 5.5)
+                            .opacity(recordingPulse ? 0.35 : 1.0)
                     }
                     Text(buttonLabel)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
                 }
-                .foregroundStyle(
-                    isRecording
-                        ? Color.white
-                        : (hotkey == nil ? Color.secondary : Color.primary.opacity(0.86))
-                )
-                .frame(minWidth: 82)
+                .foregroundStyle(pillForeground)
+                .frame(minWidth: 86)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4.5)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            isRecording
-                                ? MiniBoxTheme.vermilion
-                                : (isHovering ? Color.primary.opacity(0.10) : Color.primary.opacity(0.06))
-                        )
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM - 1, style: .continuous)
+                        .fill(pillBackground)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(
-                            isRecording
-                                ? MiniBoxTheme.vermilion
-                                : Color.primary.opacity(isHovering ? 0.24 : 0.14),
-                            lineWidth: 0.8
-                        )
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM - 1, style: .continuous)
+                        .strokeBorder(pillBorder, lineWidth: isRecording ? 1.0 : 0.8)
                 )
-                .shadow(color: Color.black.opacity(isRecording ? 0.18 : 0.06), radius: 0.5, y: 1)
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM + 1, style: .continuous)
+                        .stroke(MiniBoxTheme.vermilion.opacity(isRecording ? 0.28 : 0), lineWidth: 2.5)
+                        .padding(-1.5)
+                )
+                .shadow(
+                    color: Color.black.opacity(isRecording ? 0.20 : 0.06),
+                    radius: isRecording ? 3 : 0.5,
+                    y: 1
+                )
+                .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM - 1, style: .continuous))
             }
             .buttonStyle(.plain)
-            .onHover { isHovering = $0 }
+            .onHover { hovering in
+                withAnimation(MiniBoxTheme.hoverAnimation) {
+                    isHoveringPill = hovering
+                }
+            }
             .help(isRecording ? "Press a modifier + key (Esc to cancel)" : "Click to record a new global shortcut")
 
             if hotkey != nil {
@@ -83,14 +103,28 @@ struct ShortcutRecorderView: View {
                     onChange(nil)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(isHoveringClear ? Color.primary : Color.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous)
+                                .fill(isHoveringClear ? MiniBoxTheme.subtleHover : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusXS, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .opacity(isHovering || isRecording ? 0.85 : 0.45)
+                .opacity(isHoveringRow || isRecording ? 0.92 : 0.32)
+                .onHover { hovering in
+                    withAnimation(MiniBoxTheme.hoverAnimation) {
+                        isHoveringClear = hovering
+                    }
+                }
                 .help("Clear shortcut")
+            }
+        }
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHoveringRow = hovering
             }
         }
         .onDisappear {
@@ -98,13 +132,26 @@ struct ShortcutRecorderView: View {
         }
     }
 
+    private var pillForeground: Color {
+        if isRecording { return .white }
+        if hotkey == nil { return isHoveringPill ? Color.primary.opacity(0.8) : Color.secondary }
+        return Color.primary.opacity(isHoveringPill ? 0.96 : 0.86)
+    }
+
+    private var pillBackground: Color {
+        if isRecording { return MiniBoxTheme.vermilion }
+        return isHoveringPill ? Color.primary.opacity(0.10) : Color.primary.opacity(0.055)
+    }
+
+    private var pillBorder: Color {
+        if isRecording { return Color.white.opacity(0.24) }
+        return isHoveringPill ? MiniBoxTheme.hairlineStrong : MiniBoxTheme.hairline
+    }
+
     private var buttonLabel: String {
         if isRecording { return "Type keys…" }
         guard let raw = hotkey?.displayString else { return "Record" }
-        if raw.count <= 5 && !raw.contains(" ") {
-            return raw.map(String.init).joined(separator: " ")
-        }
-        return raw
+        return KeycapPill.spacedSymbols(raw)
     }
 
     private func toggleRecording() {
@@ -116,7 +163,13 @@ struct ShortcutRecorderView: View {
     }
 
     private func startRecording() {
-        isRecording = true
+        withAnimation(MiniBoxTheme.hoverAnimation) {
+            isRecording = true
+        }
+        recordingPulse = false
+        withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
+            recordingPulse = true
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == UInt16(kVK_Escape) {
                 stopRecording()
@@ -134,7 +187,7 @@ struct ShortcutRecorderView: View {
             onChange(descriptor)
             ToastHUD.shared.show(
                 title: "Shortcut Updated",
-                subtitle: descriptor.displayString,
+                subtitle: KeycapPill.spacedSymbols(descriptor.displayString),
                 symbolName: "command",
                 accent: MiniBoxTheme.vermilion
             )
@@ -143,7 +196,10 @@ struct ShortcutRecorderView: View {
     }
 
     private func stopRecording() {
-        isRecording = false
+        withAnimation(MiniBoxTheme.hoverAnimation) {
+            isRecording = false
+            recordingPulse = false
+        }
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil

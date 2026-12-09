@@ -18,22 +18,30 @@ struct LauncherHubView: View {
     @State private var hasScreenPermission = Permissions.hasScreenRecordingPermission
     @State private var hoveredShotID: String?
     @State private var thumbCache: [String: NSImage] = [:]
+    @State private var isHoveringPrefs = false
+    @State private var isHoveringPermission = false
 
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 214)
+                .frame(width: 218)
 
             Rectangle()
                 .fill(MiniBoxTheme.hairline)
                 .frame(width: 1)
 
             detailStage
+                .id(selection)
+                .transition(.opacity)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(MiniBoxTheme.canvasBackground)
         }
         .frame(minWidth: 780, minHeight: 520)
+        .animation(MiniBoxTheme.stageTransitionAnimation, value: selection)
         .task {
+            if case .tool(let id) = selection, registry.app(withID: id) == nil, let first = registry.apps.first {
+                selection = .tool(first.id)
+            }
             hasScreenPermission = await Permissions.checkScreenRecordingAccess()
             snapShotStorage.reload()
         }
@@ -52,11 +60,11 @@ struct LauncherHubView: View {
             // Brand header (clears native macOS traffic lights cleanly)
             HStack(spacing: 10) {
                 MiniBoxLogoMark(size: 26)
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text("MiniBox")
                         .font(.system(size: 14, weight: .bold))
                         .tracking(-0.3)
-                    Text("Utility Suite")
+                    Text("\(registry.apps.count) \(registry.apps.count == 1 ? "utility" : "utilities")")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -69,21 +77,24 @@ struct LauncherHubView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     // TOOLS Section
-                    VStack(alignment: .leading, spacing: 4) {
-                        sidebarSectionHeader("TOOLS")
+                    VStack(alignment: .leading, spacing: 3) {
+                        sidebarSectionHeader("Tools")
                         ForEach(registry.apps, id: \.id) { app in
                             sidebarToolRow(app)
                         }
                     }
 
                     // LIBRARY Section
-                    VStack(alignment: .leading, spacing: 4) {
-                        sidebarSectionHeader("LIBRARY")
-                        sidebarRow(
+                    VStack(alignment: .leading, spacing: 3) {
+                        sidebarSectionHeader("Library")
+                        SidebarRowButton(
                             title: "Screenshots",
                             symbol: "photo.stack",
+                            accentTint: MiniBoxTheme.vermilion,
                             badge: snapShotStorage.items.isEmpty ? nil : "\(snapShotStorage.items.count)",
-                            isSelected: selection == .screenshotsLibrary
+                            keycap: nil,
+                            isSelected: selection == .screenshotsLibrary,
+                            isDimmed: false
                         ) {
                             selection = .screenshotsLibrary
                             snapShotStorage.reload()
@@ -99,7 +110,7 @@ struct LauncherHubView: View {
                 .fill(MiniBoxTheme.hairline)
                 .frame(height: 1)
 
-            // Sidebar footer: permission indicator + Settings
+            // Sidebar footer: permission indicator + Preferences
             VStack(spacing: 6) {
                 if !hasScreenPermission {
                     Button {
@@ -109,7 +120,7 @@ struct LauncherHubView: View {
                         HStack(spacing: 7) {
                             Circle()
                                 .fill(MiniBoxTheme.signalAmber)
-                                .frame(width: 7, height: 7)
+                                .frame(width: 6.5, height: 6.5)
                             Text("Grant Screen Access")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.primary)
@@ -121,12 +132,21 @@ struct LauncherHubView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(MiniBoxTheme.signalAmber.opacity(0.14))
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                .fill(MiniBoxTheme.signalAmber.opacity(isHoveringPermission ? 0.22 : 0.14))
                         )
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                .strokeBorder(MiniBoxTheme.signalAmber.opacity(0.28), lineWidth: 0.75)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .onHover { hovering in
+                        withAnimation(MiniBoxTheme.hoverAnimation) {
+                            isHoveringPermission = hovering
+                        }
+                    }
                 }
 
                 Button {
@@ -135,17 +155,27 @@ struct LauncherHubView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isHoveringPrefs ? .primary : .secondary)
                         Text("Preferences")
                             .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(isHoveringPrefs ? Color.primary : Color.primary.opacity(0.86))
                         Spacer()
                         KeycapPill("⌘,", compact: true)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .padding(.vertical, 6.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .fill(isHoveringPrefs ? MiniBoxTheme.subtleHover : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(MiniBoxTheme.hoverAnimation) {
+                        isHoveringPrefs = hovering
+                    }
+                }
             }
             .padding(10)
         }
@@ -154,71 +184,26 @@ struct LauncherHubView: View {
 
     private func sidebarSectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 10, weight: .semibold))
-            .tracking(0.8)
-            .foregroundStyle(.secondary.opacity(0.75))
+            .miniBoxSectionLabelStyle()
             .padding(.horizontal, 10)
-            .padding(.bottom, 2)
+            .padding(.bottom, 3)
     }
 
     private func sidebarToolRow(_ app: any MiniApp) -> some View {
         let isSelected = selection == .tool(app.id)
-        let hotkey = registry.hotkey(for: app)?.displayString
-        return sidebarRow(
+        let isEnabled = registry.isEnabled(app.id)
+        let hotkey = isEnabled ? registry.hotkey(for: app)?.displayString : nil
+        return SidebarRowButton(
             title: app.name,
             symbol: app.symbolName,
-            accentTint: isSelected ? MiniBoxTheme.vermilion : nil,
+            accentTint: app.accentColor,
+            badge: isEnabled ? nil : "Off",
             keycap: hotkey,
-            isSelected: isSelected
+            isSelected: isSelected,
+            isDimmed: !isEnabled
         ) {
             selection = .tool(app.id)
         }
-    }
-
-    private func sidebarRow(
-        title: String,
-        symbol: String,
-        accentTint: Color? = nil,
-        badge: String? = nil,
-        keycap: String? = nil,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: symbol)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(accentTint ?? (isSelected ? MiniBoxTheme.vermilion : .secondary))
-                    .frame(width: 18)
-
-                Text(title)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.84))
-
-                Spacer(minLength: 4)
-
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
-                } else if let keycap {
-                    Text(keycap)
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary.opacity(0.8))
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isSelected ? Color.primary.opacity(0.085) : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Detail Stage
@@ -246,6 +231,8 @@ struct LauncherHubView: View {
                 genericMiniAppStage(app)
             } else if let first = registry.apps.first as? SnapShotMiniApp {
                 snapShotStage(first)
+            } else if let first = registry.apps.first {
+                genericMiniAppStage(first)
             }
         }
     }
@@ -253,244 +240,153 @@ struct LauncherHubView: View {
     // MARK: - SnapShot Studio Stage
 
     private func snapShotStage(_ app: SnapShotMiniApp) -> some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    // Header row
-                    HStack(alignment: .center, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                Text(app.name)
-                                    .font(.system(size: 22, weight: .bold))
-                                    .tracking(-0.4)
-                                Circle()
-                                    .fill(hasScreenPermission ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
-                                    .frame(width: 7, height: 7)
-                                    .help(hasScreenPermission ? "Screen Recording active" : "Screen Recording permission needed")
-                            }
-                            Text("Freeze any screen region, annotate live, and copy crisp Retina PNGs.")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
+        MiniAppStageContainer(
+            title: app.name,
+            subtitle: "Freeze any screen region, annotate live, and copy crisp Retina PNGs.",
+            statusColor: hasScreenPermission ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
+            statusHelp: hasScreenPermission
+                ? "Screen Recording active"
+                : "Screen Recording permission needed",
+            accent: MiniBoxTheme.vermilion,
+            density: .regular,
+            scrollable: true,
+            showsHeaderDivider: false
+        ) {
+            HStack(spacing: 8) {
+                MiniAppActionButton("Full Screen", variant: .secondary) {
+                    app.captureFullScreen()
+                }
+
+                MiniAppActionButton(
+                    "Capture",
+                    symbolName: "viewfinder",
+                    keycap: registry.hotkey(for: app)?.displayString,
+                    variant: .primary
+                ) {
+                    app.captureRegion()
+                }
+            }
+        } content: {
+            // Recent Captures Filmstrip
+            VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+                MiniAppSectionHeader(
+                    "Recent Captures",
+                    count: snapShotStorage.items.isEmpty ? nil : snapShotStorage.items.count
+                ) {
+                    if !snapShotStorage.items.isEmpty {
+                        MiniAppActionButton(
+                            "View All",
+                            symbolName: "chevron.right",
+                            variant: .ghost,
+                            size: .compact
+                        ) {
+                            selection = .screenshotsLibrary
                         }
-
-                        Spacer()
-
-                        HStack(spacing: 8) {
-                            Button {
-                                app.captureFullScreen()
-                            } label: {
-                                Text("Full Screen")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(MiniBoxTheme.subtleFill)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                app.captureRegion()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "viewfinder")
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                    Text("Capture")
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                    if let hk = registry.hotkey(for: app)?.displayString {
-                                        Text(hk)
-                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                    .fill(Color.white.opacity(0.20))
-                                            )
-                                    }
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                        .fill(MiniBoxTheme.accentGradient)
-                                )
-                                .shadow(color: MiniBoxTheme.vermilion.opacity(0.28), radius: 6, y: 2)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    // Recent Captures Filmstrip
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("RECENT CAPTURES")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .tracking(0.8)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if !snapShotStorage.items.isEmpty {
-                                Button {
-                                    selection = .screenshotsLibrary
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text("All \(snapShotStorage.items.count)")
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                    }
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        if snapShotStorage.items.isEmpty {
-                            emptyRecentFilmstrip(app)
-                        } else {
-                            recentFilmstripGrid(app)
-                        }
-                    }
-
-                    // Precision Global Shortcuts Table
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("GLOBAL SHORTCUTS")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .tracking(0.8)
-                            .foregroundStyle(.secondary)
-
-                        VStack(spacing: 0) {
-                            shortcutTableRow(
-                                title: "Capture Region & Annotate",
-                                subtitle: "Freeze screen, drag corners, draw, hit Enter to copy",
-                                symbol: "crop",
-                                hotkey: registry.hotkey(for: app),
-                                defaultHotkey: app.defaultHotkey,
-                                onChange: { registry.setHotkey($0, for: app.id) },
-                                onReset: { registry.resetHotkey(for: app.id) }
-                            )
-
-                            ForEach(app.additionalShortcuts) { action in
-                                Rectangle()
-                                    .fill(MiniBoxTheme.hairline)
-                                    .frame(height: 1)
-                                    .padding(.leading, 42)
-
-                                shortcutTableRow(
-                                    title: action.title,
-                                    subtitle: action.id == SnapShotMiniApp.pasteLastActionID
-                                        ? "Copies newest screenshot and pastes directly into active app"
-                                        : "Opens your full screenshot history with search & re-annotate",
-                                    symbol: action.symbolName,
-                                    hotkey: registry.hotkey(for: action),
-                                    defaultHotkey: action.defaultHotkey,
-                                    onChange: { registry.setHotkey($0, for: action.id) },
-                                    onReset: { registry.resetHotkey(for: action.id) }
-                                )
-                            }
-                        }
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(MiniBoxTheme.subtleFill)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
-                        )
                     }
                 }
-                .padding(.horizontal, 28)
-                .padding(.top, 32)
-                .padding(.bottom, 22)
+
+                if snapShotStorage.items.isEmpty {
+                    emptyRecentFilmstrip(app)
+                } else {
+                    recentFilmstripGrid(app)
+                }
             }
 
-            // Clean Storage Bar at bottom
-            Rectangle()
-                .fill(MiniBoxTheme.hairline)
-                .frame(height: 1)
+            // Precision Global Shortcuts Table
+            VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+                MiniAppSectionHeader("Global Shortcuts")
 
+                MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, elevated: true) {
+                    VStack(spacing: 0) {
+                        shortcutTableRow(
+                            title: "Capture Region & Annotate",
+                            subtitle: "Freeze screen, drag corners, draw, hit Enter to copy",
+                            symbol: "crop",
+                            hotkey: registry.hotkey(for: app),
+                            defaultHotkey: app.defaultHotkey,
+                            onChange: { registry.setHotkey($0, for: app.id) },
+                            onReset: { registry.resetHotkey(for: app.id) }
+                        )
+
+                        ForEach(app.additionalShortcuts) { action in
+                            Rectangle()
+                                .fill(MiniBoxTheme.hairline)
+                                .frame(height: 1)
+                                .padding(.leading, 44)
+
+                            shortcutTableRow(
+                                title: action.title,
+                                subtitle: action.id == SnapShotMiniApp.pasteLastActionID
+                                    ? "Copies newest screenshot and pastes directly into active app"
+                                    : "Opens your full screenshot history with search & re-annotate",
+                                symbol: action.symbolName,
+                                hotkey: registry.hotkey(for: action),
+                                defaultHotkey: action.defaultHotkey,
+                                onChange: { registry.setHotkey($0, for: action.id) },
+                                onReset: { registry.resetHotkey(for: action.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        } footer: {
             HStack(spacing: 10) {
                 Image(systemName: "folder")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 Text(abbreviatedHomePath(snapShotStorage.folderURL.path))
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(MiniBoxTheme.fontMonoMeta)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                Button("Change…") {
+
+                MiniAppActionButton("Change…", variant: .ghost, size: .compact) {
                     pickScreenshotsFolder()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
 
-                Button {
+                MiniAppActionButton(
+                    "Open in Finder",
+                    symbolName: "arrow.up.right",
+                    variant: .secondary,
+                    size: .compact
+                ) {
                     snapShotStorage.openFolderInFinder()
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("Open in Finder")
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                    }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(MiniBoxTheme.subtleFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
-                    )
                 }
-                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 10)
         }
     }
 
     private func emptyRecentFilmstrip(_ app: SnapShotMiniApp) -> some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(MiniBoxTheme.subtleFill)
-                    .frame(width: 44, height: 44)
-                Image(systemName: "viewfinder")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("No screenshots captured yet")
-                    .font(.system(size: 13, weight: .semibold))
-                HStack(spacing: 5) {
-                    Text("Press")
-                        .foregroundStyle(.secondary)
-                    KeycapPill(registry.hotkey(for: app)?.displayString ?? "⌘⇧X", compact: true)
-                    Text("anywhere to take your first capture.")
+        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 16) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM + 1, style: .continuous)
+                        .fill(MiniBoxTheme.subtleFill)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM + 1, style: .continuous)
+                                .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.75)
+                        )
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
-                .font(.system(size: 12))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("No screenshots captured yet")
+                        .font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Text("Press")
+                            .foregroundStyle(.secondary)
+                        KeycapPill(registry.hotkey(for: app)?.displayString ?? "⌘⇧X", compact: true)
+                        Text("anywhere to take your first capture.")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 12))
+                }
+                Spacer()
             }
-            Spacer()
         }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(MiniBoxTheme.subtleFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
-        )
     }
 
     private func recentFilmstripGrid(_ app: SnapShotMiniApp) -> some View {
@@ -503,40 +399,44 @@ struct LauncherHubView: View {
                 let hovering = hoveredShotID == item.id
                 VStack(alignment: .leading, spacing: 6) {
                     ZStack(alignment: .topTrailing) {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
                             .fill(Color.black.opacity(0.22))
 
                         if let img = thumbnail(for: item) {
                             Image(nsImage: img)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 84, maxHeight: 84)
+                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 86, maxHeight: 86)
                                 .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
                         }
 
                         if hovering {
                             HStack(spacing: 4) {
-                                miniOverlayIcon("doc.on.doc.fill", help: "Copy to Clipboard") {
+                                FilmstripOverlayButton(symbol: "doc.on.doc.fill", help: "Copy to Clipboard") {
                                     copyShot(item)
                                 }
-                                miniOverlayIcon("pencil", help: "Annotate Again") {
+                                FilmstripOverlayButton(symbol: "pencil", help: "Annotate Again") {
                                     app.annotateExisting(item)
                                 }
                             }
                             .padding(5)
-                            .transition(.opacity)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
                         }
                     }
-                    .frame(height: 84)
+                    .frame(height: 86)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(hovering ? MiniBoxTheme.vermilion.opacity(0.8) : MiniBoxTheme.hairline, lineWidth: hovering ? 1.5 : 0.8)
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .strokeBorder(
+                                hovering ? MiniBoxTheme.vermilion.opacity(0.82) : MiniBoxTheme.hairline,
+                                lineWidth: hovering ? 1.5 : 0.8
+                            )
                     )
+                    .shadow(color: Color.black.opacity(hovering ? 0.16 : 0.04), radius: hovering ? 6 : 2, y: 2)
 
                     HStack {
                         Text(item.dimensionsLabel)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .font(MiniBoxTheme.fontMonoCaption)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Text(item.createdAt, style: .relative)
@@ -547,7 +447,7 @@ struct LauncherHubView: View {
                 }
                 .contentShape(Rectangle())
                 .onHover { isOver in
-                    withAnimation(.easeInOut(duration: 0.12)) {
+                    withAnimation(MiniBoxTheme.hoverAnimation) {
                         hoveredShotID = isOver ? item.id : (hoveredShotID == item.id ? nil : hoveredShotID)
                     }
                 }
@@ -563,18 +463,6 @@ struct LauncherHubView: View {
                 }
             }
         }
-    }
-
-    private func miniOverlayIcon(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(Color.black.opacity(0.75)))
-        }
-        .buttonStyle(.plain)
-        .help(help)
     }
 
     private func shortcutTableRow(
@@ -594,9 +482,9 @@ struct LauncherHubView: View {
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(MiniBoxTheme.fontRowTitle)
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(MiniBoxTheme.fontRowSubtitle)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -614,53 +502,159 @@ struct LauncherHubView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Generic Host Stage for Future Mini-Apps
+    // MARK: - Generic First-Class Host Stage for Any Catalog Mini-App
 
     @ViewBuilder
     private func genericMiniAppStage(_ app: any MiniApp) -> some View {
         if let mainView = app.makeMainView() {
+            // Host any windowed mini-app cleanly with a whisper-quiet utility bar
+            // so mini-apps using MiniAppStageContainer internally never suffer double headers.
             VStack(spacing: 0) {
-                HStack {
-                    Text(app.name)
-                        .font(.system(size: 15, weight: .bold))
-                    Spacer()
-                    Button {
-                        onPopOutTool(app)
-                    } label: {
-                        Label("Pop Out", systemImage: "macwindow.on.rectangle")
-                            .font(.system(size: 11.5, weight: .medium))
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: app.symbolName)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(app.accentColor)
+                        Text(app.category.rawValue)
+                            .miniBoxSectionLabelStyle()
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+
+                    Spacer()
+
+                    if let hotkey = registry.hotkey(for: app)?.displayString {
+                        KeycapPill(hotkey, compact: true, accent: app.accentColor)
+                    }
+
+                    if app.supportsStandaloneWindow {
+                        MiniAppActionButton(
+                            "Pop Out",
+                            symbolName: "macwindow.on.rectangle",
+                            variant: .secondary,
+                            size: .compact,
+                            accent: app.accentColor
+                        ) {
+                            onPopOutTool(app)
+                        }
+                    }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 26)
+                .padding(.top, 14)
                 .padding(.bottom, 10)
+                .background(MiniBoxTheme.subtleFill.opacity(0.35))
 
-                Rectangle().fill(MiniBoxTheme.hairline).frame(height: 1)
+                Rectangle()
+                    .fill(MiniBoxTheme.hairline)
+                    .frame(height: 1)
+
                 mainView
+                    .environment(\.miniAppAccent, app.accentColor)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(app.name)
-                            .font(.system(size: 22, weight: .bold))
-                        Text(app.tagline)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Launch \(app.name)") {
-                        registry.launch(app.id)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(MiniBoxTheme.vermilion)
+            // Action / overlay mini-app without an inline SwiftUI view gets a complete studio stage.
+            MiniAppStageContainer(
+                title: app.name,
+                subtitle: app.tagline,
+                symbolName: app.symbolName,
+                statusColor: registry.isEnabled(app.id) ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
+                statusHelp: registry.isEnabled(app.id) ? "Enabled in MiniBox" : "Disabled in Preferences",
+                accent: app.accentColor,
+                density: .regular,
+                scrollable: true,
+                showsHeaderDivider: false
+            ) {
+                MiniAppActionButton(
+                    "Launch \(app.name)",
+                    symbolName: app.symbolName,
+                    keycap: registry.hotkey(for: app)?.displayString,
+                    variant: .primary,
+                    accent: app.accentColor,
+                    isDisabled: !registry.isEnabled(app.id)
+                ) {
+                    registry.launch(app.id)
                 }
-                Spacer()
+            } content: {
+                VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+                    MiniAppSectionHeader("Global Shortcuts")
+
+                    MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, elevated: true) {
+                        VStack(spacing: 0) {
+                            shortcutTableRow(
+                                title: "Launch \(app.name)",
+                                subtitle: app.tagline,
+                                symbol: app.symbolName,
+                                hotkey: registry.hotkey(for: app),
+                                defaultHotkey: app.defaultHotkey,
+                                onChange: { registry.setHotkey($0, for: app.id) },
+                                onReset: { registry.resetHotkey(for: app.id) }
+                            )
+
+                            ForEach(app.additionalShortcuts) { action in
+                                Rectangle()
+                                    .fill(MiniBoxTheme.hairline)
+                                    .frame(height: 1)
+                                    .padding(.leading, 44)
+
+                                shortcutTableRow(
+                                    title: action.title,
+                                    subtitle: "Trigger \(action.title.lowercased()) from any app",
+                                    symbol: action.symbolName,
+                                    hotkey: registry.hotkey(for: action),
+                                    defaultHotkey: action.defaultHotkey,
+                                    onChange: { registry.setHotkey($0, for: action.id) },
+                                    onReset: { registry.resetHotkey(for: action.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if !app.menuActions.isEmpty {
+                    VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+                        MiniAppSectionHeader("Quick Actions", count: app.menuActions.count)
+
+                        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, elevated: true) {
+                            VStack(spacing: 0) {
+                                ForEach(Array(app.menuActions.enumerated()), id: \.element.id) { index, menuAction in
+                                    if index > 0 {
+                                        Rectangle()
+                                            .fill(MiniBoxTheme.hairline)
+                                            .frame(height: 1)
+                                            .padding(.leading, 44)
+                                    }
+
+                                    HStack(spacing: 12) {
+                                        Image(systemName: menuAction.symbolName)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(app.accentColor)
+                                            .frame(width: 20)
+
+                                        Text(menuAction.title)
+                                            .font(MiniBoxTheme.fontRowTitle)
+
+                                        Spacer()
+
+                                        if let hint = menuAction.shortcutHint {
+                                            KeycapPill(hint, compact: true)
+                                        }
+
+                                        MiniAppActionButton(
+                                            "Run",
+                                            variant: .secondary,
+                                            size: .compact,
+                                            accent: app.accentColor
+                                        ) {
+                                            menuAction.perform()
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            .padding(28)
         }
     }
 
@@ -708,5 +702,129 @@ struct LauncherHubView: View {
             snapShotStorage.setFolder(url)
             thumbCache.removeAll()
         }
+    }
+}
+
+// MARK: - Sidebar Row Component
+
+private struct SidebarRowButton: View {
+    let title: String
+    let symbol: String
+    let accentTint: Color
+    let badge: String?
+    let keycap: String?
+    let isSelected: Bool
+    let isDimmed: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(
+                        isSelected
+                            ? accentTint
+                            : (isHovering ? accentTint.opacity(0.85) : Color.secondary)
+                    )
+                    .frame(width: 18)
+
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(
+                        isSelected
+                            ? Color.primary
+                            : Color.primary.opacity(isHovering ? 0.94 : 0.80)
+                    )
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let badge {
+                    Text(badge)
+                        .font(MiniBoxTheme.fontMonoCaption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.08))
+                        )
+                } else if let keycap {
+                    Text(KeycapPill.spacedSymbols(keycap))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary.opacity(isSelected ? 0.9 : 0.72))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Color.primary.opacity(0.088)
+                            : (isHovering ? Color.primary.opacity(0.045) : Color.clear)
+                    )
+            )
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    Capsule(style: .continuous)
+                        .fill(accentTint)
+                        .frame(width: 2.5, height: 14)
+                        .padding(.leading, 2.5)
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? MiniBoxTheme.hairline : Color.clear,
+                        lineWidth: 0.75
+                    )
+            )
+            .opacity(isDimmed ? 0.55 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHovering = hovering
+            }
+        }
+    }
+}
+
+// MARK: - Filmstrip Overlay Action Button
+
+private struct FilmstripOverlayButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(
+                    Circle()
+                        .fill(isHovering ? MiniBoxTheme.vermilion : Color.black.opacity(0.76))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHovering = hovering
+            }
+        }
+        .help(help)
     }
 }
