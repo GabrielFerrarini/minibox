@@ -79,13 +79,29 @@ public enum PrismPromptBuilder {
         }
     }
 
-    public static func userPrompt(selectedText: String, instruction: String?) -> String {
+    public static func userPrompt(
+        selectedText: String,
+        instruction: String?,
+        priorTurns: [(question: String, answer: String)] = []
+    ) -> String {
+        var historySection = ""
+        if !priorTurns.isEmpty {
+            let formatted = priorTurns.suffix(4).map { turn in
+                "User: \(turn.question)\nAssistant: \(turn.answer)"
+            }.joined(separator: "\n\n")
+            historySection = """
+            PRIOR CONVERSATION:
+            \(formatted)
+
+            """
+        }
+
         if let instruction, !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return """
-            USER REQUEST:
+            \(historySection)USER REQUEST:
             \(instruction)
 
-            SELECTED TEXT:
+            SELECTED TEXT (CONTEXT):
             \"\"\"
             \(selectedText)
             \"\"\"
@@ -113,6 +129,7 @@ public actor PrismHarnessRunner {
         profile: PrismProfile,
         selectedText: String,
         instruction: String? = nil,
+        priorTurns: [(question: String, answer: String)] = [],
         onStatus: (@Sendable (String) -> Void)? = nil,
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> PrismExecutionResult {
@@ -130,7 +147,11 @@ public actor PrismHarnessRunner {
             hasUserInstruction: hasInstruction,
             activeModelLabel: "\(effectiveProfile.backend.displayName) — model `\(effectiveProfile.model)` (effort: \(effectiveProfile.effort.label))"
         )
-        let user = PrismPromptBuilder.userPrompt(selectedText: selectedText, instruction: instruction)
+        let user = PrismPromptBuilder.userPrompt(
+            selectedText: selectedText,
+            instruction: instruction,
+            priorTurns: priorTurns
+        )
         let startTime = ContinuousClock.now
 
         let (raw, ttftMs): (String, Int)

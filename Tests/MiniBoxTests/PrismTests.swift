@@ -69,4 +69,37 @@ struct PrismTests {
         #expect(reloaded.routing.agent.backend == .codexCLI)
         #expect(reloaded.routing.agent.effort == .high)
     }
+
+    @Test("PrismAttributedMarkdownBuilder formats TL;DR, bullets, bold, and code blocks into selectable attributed text")
+    @MainActor
+    func attributedMarkdownBuilderFormatsCleanly() {
+        let md = """
+        **TL;DR:** Deploy fixed latency.
+        - Root cause was `max_idle` pool mismatch.
+        - **Rollback** restored p99 in 15 min.
+        ```swift
+        let x = 42
+        ```
+        """
+        let attr = PrismAttributedMarkdownBuilder.build(from: md)
+        let plain = attr.string
+        #expect(plain.contains("TL;DR"))
+        #expect(plain.contains("Deploy fixed latency."))
+        #expect(plain.contains("•  Root cause was"))
+        #expect(plain.contains("let x = 42"))
+        #expect(!plain.contains("**"))
+    }
+
+    @Test("PrismPromptBuilder preserves multi-turn conversation history")
+    func multiTurnPromptIncludesHistory() {
+        let prompt = PrismPromptBuilder.userPrompt(
+            selectedText: "Original snippet",
+            instruction: "Explain bullet 2",
+            priorTurns: [(question: "Summarize", answer: "TL;DR summary")]
+        )
+        #expect(prompt.contains("PRIOR CONVERSATION:"))
+        #expect(prompt.contains("TL;DR summary"))
+        #expect(prompt.contains("Explain bullet 2"))
+        #expect(prompt.contains("Original snippet"))
+    }
 }

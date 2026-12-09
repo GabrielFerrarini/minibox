@@ -4,6 +4,60 @@ import Observation
 import SwiftUI
 
 private let prismAccent = Color(red: 0.36, green: 0.44, blue: 0.96)
+private let prismAccentNS = NSColor(srgbRed: 0.36, green: 0.44, blue: 0.96, alpha: 1)
+
+public struct PrismConversationTurn: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let prompt: String?
+    public var markdown: String
+    public var visualArtifact: PrismVisualArtifact?
+    public var status: String
+    public var metrics: String?
+    public var error: String?
+    public var isRunning: Bool
+    public let tier: PrismTier
+
+    public init(
+        id: UUID = UUID(),
+        prompt: String?,
+        markdown: String = "",
+        visualArtifact: PrismVisualArtifact? = nil,
+        status: String = "",
+        metrics: String? = nil,
+        error: String? = nil,
+        isRunning: Bool = true,
+        tier: PrismTier
+    ) {
+        self.id = id
+        self.prompt = prompt
+        self.markdown = markdown
+        self.visualArtifact = visualArtifact
+        self.status = status
+        self.metrics = metrics
+        self.error = error
+        self.isRunning = isRunning
+        self.tier = tier
+    }
+
+    public var firstCodeBlock: String? {
+        let lines = markdown.components(separatedBy: .newlines)
+        var i = 0
+        while i < lines.count {
+            if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                i += 1
+                var code: [String] = []
+                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    code.append(lines[i])
+                    i += 1
+                }
+                let joined = code.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                return joined.isEmpty ? nil : joined
+            }
+            i += 1
+        }
+        return nil
+    }
+}
 
 @MainActor
 @Observable
@@ -13,20 +67,23 @@ public final class PrismCardSession {
     public var ingested: IngestedText
     public var selectedTier: PrismTier = .quickSummary
     public var commandText: String = ""
-    public var activeQuestion: String?
-    public var streamedMarkdown: String = ""
-    public var liveStatus: String = ""
-    public var visualArtifact: PrismVisualArtifact?
+    public var turns: [PrismConversationTurn] = []
+    public var activeVisualArtifact: PrismVisualArtifact?
     public var showVisualTab: Bool = false
-    public var isRunning: Bool = false
-    public var errorMessage: String?
-    public var lastMetrics: String?
     public var isPinned: Bool = false
     public var showSourcePreview: Bool = false
     public var isTranslucent: Bool {
         didSet {
             UserDefaults.standard.set(isTranslucent, forKey: Self.glassModeDefaultsKey)
         }
+    }
+
+    public var isRunning: Bool {
+        turns.contains(where: \.isRunning)
+    }
+
+    public var latestMarkdown: String {
+        turns.last(where: { !$0.markdown.isEmpty })?.markdown ?? ""
     }
 
     private var activeTask: Task<Void, Never>?
@@ -47,15 +104,24 @@ public final class PrismCardSession {
         let profile = PrismConfigStore.shared.routing[effectiveTier]
 
         let trimmedInstruction = instruction?.trimmingCharacters(in: .whitespacesAndNewlines)
-        activeQuestion = (trimmedInstruction?.isEmpty == false) ? trimmedInstruction : nil
-        isRunning = true
-        errorMessage = nil
-        streamedMarkdown = ""
-        liveStatus = "Connecting to \(profile.badgeLabel)…"
-        showVisualTab = false
-        if effectiveTier == .visualCanvas {
-            visualArtifact = nil
+        let normalizedPrompt = (trimmedInstruction?.isEmpty == false) ? trimmedInstruction : nil
+
+        // Capture completed prior turns for real multi-turn conversation context
+        let priorContext: [(question: String, answer: String)] = turns.compactMap { turn in
+            guard !turn.markdown.isEmpty, turn.error == nil else { return nil }
+            let q = turn.prompt ?? "Summarize the selected text."
+            return (q, turn.markdown)
         }
+
+        let newTurn = PrismConversationTurn(
+            prompt: normalizedPrompt,
+            status: "Connecting to \(profile.badgeLabel)…",
+            isRunning: true,
+            tier: effectiveTier
+        )
+        let turnID = newTurn.id
+        turns.append(newTurn)
+        showVisualTab = false
 
         let sourceText = ingested.text
         activeTask = Task { @MainActor [weak self] in
@@ -65,41 +131,59 @@ public final class PrismCardSession {
                     tier: effectiveTier,
                     profile: profile,
                     selectedText: sourceText,
-                    instruction: trimmedInstruction,
+                    instruction: normalizedPrompt,
+                    priorTurns: priorContext,
                     onStatus: { [weak strongSelf] status in
                         Task { @MainActor in
-                            strongSelf?.liveStatus = status
+                            strongSelf?.updateTurn(id: turnID) { $0.status = status }
                         }
                     },
                     onPartial: { [weak strongSelf] partial in
                         Task { @MainActor in
-                            strongSelf?.streamedMarkdown = partial
+                            strongSelf?.updateTurn(id: turnID) { $0.markdown = partial }
                         }
                     }
                 )
                 guard !Task.isCancelled else { return }
-                strongSelf.streamedMarkdown = result.cleanedMarkdown
-                strongSelf.visualArtifact = result.visualArtifact
-                strongSelf.liveStatus = ""
-                if result.visualArtifact != nil {
+                strongSelf.updateTurn(id: turnID) { turn in
+                    turn.markdown = result.cleanedMarkdown
+                    turn.visualArtifact = result.visualArtifact
+                    turn.status = ""
+                    turn.metrics = "\(result.profile.badgeLabel) · TTFT \(result.ttftMs)ms · \(result.totalMs)ms"
+                    turn.isRunning = false
+                }
+                if let artifact = result.visualArtifact {
+                    strongSelf.activeVisualArtifact = artifact
                     strongSelf.showVisualTab = true
                 }
-                strongSelf.lastMetrics = "\(result.profile.badgeLabel) · TTFT \(result.ttftMs)ms · \(result.totalMs)ms"
-                strongSelf.isRunning = false
             } catch {
                 guard !Task.isCancelled else { return }
-                strongSelf.liveStatus = ""
-                strongSelf.errorMessage = error.localizedDescription
-                strongSelf.isRunning = false
+                strongSelf.updateTurn(id: turnID) { turn in
+                    turn.status = ""
+                    turn.error = error.localizedDescription
+                    turn.isRunning = false
+                }
             }
         }
+    }
+
+    public func retryTurn(_ turn: PrismConversationTurn) {
+        turns.removeAll(where: { $0.id == turn.id })
+        run(tier: turn.tier, instruction: turn.prompt)
     }
 
     public func cancel() {
         activeTask?.cancel()
         activeTask = nil
-        liveStatus = ""
-        isRunning = false
+        for i in turns.indices where turns[i].isRunning {
+            turns[i].isRunning = false
+            turns[i].status = ""
+        }
+    }
+
+    private func updateTurn(id: UUID, _ mutate: (inout PrismConversationTurn) -> Void) {
+        guard let idx = turns.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&turns[idx])
     }
 }
 
@@ -119,8 +203,8 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         let newSession = PrismCardSession(ingested: ingested)
         self.session = newSession
 
-        let width: CGFloat = 680
-        let height: CGFloat = 530
+        let width: CGFloat = 700
+        let height: CGFloat = 560
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -132,8 +216,6 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         }
         x = max(visible.minX + 24, min(visible.maxX - width - 24, x))
 
-        // Native macOS titled + resizable + zoomable window with transparent titlebar:
-        // gives real traffic lights (Close, Minimize, Maximize), smooth titlebar drag, and edge resize.
         let cardPanel = PrismCardPanel(
             contentRect: NSRect(x: x, y: y, width: width, height: height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -147,7 +229,9 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         cardPanel.backgroundColor = .clear
         cardPanel.hasShadow = true
         cardPanel.level = .floating
-        cardPanel.isMovableByWindowBackground = true
+        // CRITICAL: Keep false so dragging over text ALWAYS selects text cleanly!
+        // Window dragging is handled explicitly by WindowDragHandleView in the top titlebar.
+        cardPanel.isMovableByWindowBackground = false
         cardPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         cardPanel.minSize = NSSize(width: 520, height: 380)
         cardPanel.delegate = self
@@ -171,7 +255,6 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         cardPanel.makeKeyAndOrderFront(nil)
 
-        // Immediately kick off L1 Quick Summary!
         newSession.run(tier: .quickSummary, instruction: nil)
     }
 
@@ -197,7 +280,6 @@ private final class PrismCardPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 
     override func cancelOperation(_ sender: Any?) {
-        // Only dismiss on Escape if not actively typing in a text field (first Esc resigns field)
         if firstResponder is NSTextView {
             makeFirstResponder(nil)
         } else {
@@ -257,11 +339,10 @@ private struct PrismFloatingCardView: View {
         }
     }
 
-    // MARK: - Titlebar (clears macOS native traffic lights on left; fully draggable!)
+    // MARK: - Native Draggable Titlebar
 
     private var titleBar: some View {
         HStack(spacing: 10) {
-            // Leave room for native macOS Close / Minimize / Maximize traffic lights
             Color.clear.frame(width: 68, height: 1)
 
             HStack(spacing: 6) {
@@ -294,9 +375,9 @@ private struct PrismFloatingCardView: View {
 
             Spacer()
 
-            if session.visualArtifact != nil {
+            if session.activeVisualArtifact != nil {
                 HStack(spacing: 2) {
-                    tabPill("Text", active: !session.showVisualTab) {
+                    tabPill("Thread", active: !session.showVisualTab) {
                         session.showVisualTab = false
                     }
                     tabPill("Visual", active: session.showVisualTab) {
@@ -307,7 +388,6 @@ private struct PrismFloatingCardView: View {
                 .background(Capsule().fill(Color.white.opacity(0.09)))
             }
 
-            // Glass / Solid transparency toggle
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     session.isTranslucent.toggle()
@@ -327,10 +407,8 @@ private struct PrismFloatingCardView: View {
             .buttonStyle(.plain)
             .help("Toggle translucent glass vs solid background")
 
-            headerIconButton(symbol: "doc.on.doc", help: "Copy Markdown", disabled: session.streamedMarkdown.isEmpty) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(session.streamedMarkdown, forType: .string)
-                ToastHUD.shared.show(title: "Copied Prism Output", symbolName: "doc.on.clipboard.fill")
+            headerIconButton(symbol: "doc.on.doc", help: "Copy latest response", disabled: session.latestMarkdown.isEmpty) {
+                copyText(session.latestMarkdown, title: "Copied Latest Response")
             }
 
             headerIconButton(
@@ -387,98 +465,162 @@ private struct PrismFloatingCardView: View {
 
     private var sourceDrawer: some View {
         ScrollView {
-            Text(session.ingested.text)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.74))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-                .padding(14)
+            SelectableMarkdownView(markdown: "```\n\(session.ingested.text)\n```", accent: prismAccentNS)
+                .padding(12)
         }
-        .frame(maxHeight: 110)
+        .frame(maxHeight: 116)
         .background(Color.black.opacity(0.24))
     }
 
-    // MARK: - Main Content Area
+    // MARK: - Conversation Thread Area (Native NSTextView Selection!)
 
     @ViewBuilder
     private var contentArea: some View {
-        if let error = session.errorMessage {
-            VStack(alignment: .leading, spacing: 12) {
-                Label("Harness Error", systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(MiniBoxTheme.signalAmber)
-                Text(error)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.84))
-                    .textSelection(.enabled)
-                Button("Retry") {
-                    session.run(tier: session.selectedTier, instruction: session.activeQuestion)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(prismAccent)
-                .controlSize(.small)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(20)
-        } else if session.showVisualTab, let artifact = session.visualArtifact {
+        if session.showVisualTab, let artifact = session.activeVisualArtifact {
             PrismVisualCanvasView(artifact: artifact)
                 .padding(14)
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let question = session.activeQuestion {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrow.turn.down.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(prismAccent)
-                            Text(question)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .textSelection(.enabled)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(session.turns) { turn in
+                            turnCard(turn)
+                                .id(turn.id)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(prismAccent.opacity(0.14))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(prismAccent.opacity(0.32), lineWidth: 0.75)
-                        )
                     }
+                    .padding(18)
+                }
+                .onChange(of: session.turns.count) { _, _ in
+                    if let lastID = session.turns.last?.id {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(lastID, anchor: .bottom)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-                    if session.streamedMarkdown.isEmpty && session.isRunning {
+    private func turnCard(_ turn: PrismConversationTurn) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let prompt = turn.prompt {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(prismAccent)
+                        .padding(.top, 3)
+                    SelectableMarkdownView(markdown: prompt, accent: prismAccentNS)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(prismAccent.opacity(0.14))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(prismAccent.opacity(0.30), lineWidth: 0.75)
+                )
+            }
+
+            if let error = turn.error {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Harness Error", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(MiniBoxTheme.signalAmber)
+                    SelectableMarkdownView(markdown: error, accent: prismAccentNS)
+                    Button("Retry") {
+                        session.retryTurn(turn)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(prismAccent)
+                    .controlSize(.small)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.orange.opacity(0.10)))
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    if turn.markdown.isEmpty && turn.isRunning {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(session.liveStatus.isEmpty
-                                ? "Running \(PrismConfigStore.shared.routing[session.selectedTier].badgeLabel)…"
-                                : session.liveStatus)
+                            Text(turn.status.isEmpty ? "Running…" : turn.status)
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.72))
                         }
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 6)
                     } else {
-                        PrismMarkdownView(markdown: session.streamedMarkdown, accent: prismAccent)
+                        SelectableMarkdownView(markdown: turn.markdown, accent: prismAccentNS)
                     }
 
-                    if let metrics = session.lastMetrics, !session.isRunning {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(MiniBoxTheme.signalGreen)
-                                .frame(width: 5.5, height: 5.5)
-                            Text(metrics)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.50))
+                    // Per-turn footer: metrics + quick Copy Text / Copy Code / Open Visual buttons
+                    if !turn.isRunning && !turn.markdown.isEmpty {
+                        HStack(spacing: 8) {
+                            if let metrics = turn.metrics {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(MiniBoxTheme.signalGreen)
+                                        .frame(width: 5, height: 5)
+                                    Text(metrics)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.48))
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            Spacer(minLength: 8)
+
+                            if let artifact = turn.visualArtifact {
+                                turnActionPill("Open Visual", symbol: "sparkles.rectangle.stack") {
+                                    session.activeVisualArtifact = artifact
+                                    session.showVisualTab = true
+                                }
+                            }
+
+                            if let code = turn.firstCodeBlock {
+                                turnActionPill("Copy Code", symbol: "chevron.left.forwardslash.chevron.right") {
+                                    copyText(code, title: "Copied Code Block")
+                                }
+                            }
+
+                            turnActionPill("Copy", symbol: "doc.on.doc") {
+                                copyText(turn.markdown, title: "Copied Response")
+                            }
                         }
-                        .padding(.top, 4)
+                        .padding(.top, 2)
                     }
                 }
-                .padding(20)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(session.isTranslucent ? 0.045 : 0.055))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
+                )
             }
         }
+    }
+
+    private func turnActionPill(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .medium))
+            }
+            .foregroundStyle(.white.opacity(0.78))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Quick Chips & Command Input
@@ -544,7 +686,7 @@ private struct PrismFloatingCardView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
 
-            TextField("Ask anything, diagram it, or run an MCP action…", text: $session.commandText)
+            TextField("Ask a follow-up, diagram it, or run an MCP action…", text: $session.commandText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(.white)
@@ -591,6 +733,12 @@ private struct PrismFloatingCardView: View {
         let targetTier: PrismTier = (wantsVisual && session.selectedTier == .quickSummary) ? .visualCanvas : session.selectedTier
         session.run(tier: targetTier, instruction: prompt)
     }
+
+    private func copyText(_ text: String, title: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        ToastHUD.shared.show(title: title, symbolName: "doc.on.clipboard.fill", accent: MiniBoxTheme.signalGreen)
+    }
 }
 
 // MARK: - Native Draggable Titlebar Surface
@@ -608,244 +756,5 @@ private struct WindowDragHandleView: NSViewRepresentable {
                 window?.performDrag(with: event)
             }
         }
-    }
-}
-
-// MARK: - Clean Native Block Markdown Renderer
-
-private enum MarkdownBlock: Identifiable {
-    case tldr(String)
-    case heading(level: Int, text: String)
-    case bullet(String)
-    case numbered(index: String, text: String)
-    case codeBlock(lang: String, code: String)
-    case paragraph(String)
-
-    var id: String {
-        switch self {
-        case .tldr(let s): return "tldr:\(s)"
-        case .heading(let l, let s): return "h\(l):\(s)"
-        case .bullet(let s): return "b:\(s)"
-        case .numbered(let i, let s): return "n\(i):\(s)"
-        case .codeBlock(let l, let c): return "c\(l):\(c.prefix(32))"
-        case .paragraph(let s): return "p:\(s)"
-        }
-    }
-}
-
-private struct PrismMarkdownView: View {
-    let markdown: String
-    let accent: Color
-
-    var body: some View {
-        let blocks = parseBlocks(markdown)
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .tldr(let text):
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("TL;DR")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .tracking(0.8)
-                            .foregroundStyle(accent)
-                        Text(inlineMarkdown(text))
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.95))
-                            .lineSpacing(3.5)
-                            .textSelection(.enabled)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.white.opacity(0.06))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(accent.opacity(0.35), lineWidth: 0.8)
-                    )
-
-                case .heading(let level, let text):
-                    Text(inlineMarkdown(text))
-                        .font(.system(size: level == 1 ? 16 : (level == 2 ? 14.5 : 13.5), weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.top, 4)
-                        .textSelection(.enabled)
-
-                case .bullet(let text):
-                    HStack(alignment: .top, spacing: 9) {
-                        Circle()
-                            .fill(accent)
-                            .frame(width: 5, height: 5)
-                            .padding(.top, 7)
-                        Text(inlineMarkdown(text))
-                            .font(.system(size: 13.2))
-                            .foregroundStyle(.white.opacity(0.90))
-                            .lineSpacing(3.5)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                case .numbered(let idx, let text):
-                    HStack(alignment: .top, spacing: 8) {
-                        Text("\(idx).")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(accent)
-                            .frame(minWidth: 18, alignment: .trailing)
-                            .padding(.top, 1)
-                        Text(inlineMarkdown(text))
-                            .font(.system(size: 13.2))
-                            .foregroundStyle(.white.opacity(0.90))
-                            .lineSpacing(3.5)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                case .codeBlock(let lang, let code):
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text(lang.isEmpty ? "code" : lang)
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.55))
-                            Spacer()
-                            Button("Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(code, forType: .string)
-                                ToastHUD.shared.show(title: "Copied Code", symbolName: "doc.on.clipboard.fill")
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.05))
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.88))
-                                .textSelection(.enabled)
-                                .padding(10)
-                        }
-                    }
-                    .background(Color.black.opacity(0.32))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7)
-                    )
-
-                case .paragraph(let text):
-                    Text(inlineMarkdown(text))
-                        .font(.system(size: 13.2))
-                        .foregroundStyle(.white.opacity(0.90))
-                        .lineSpacing(3.5)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-    }
-
-    private func inlineMarkdown(_ text: String) -> AttributedString {
-        (try? AttributedString(
-            markdown: text,
-            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(text)
-    }
-
-    private func parseBlocks(_ raw: String) -> [MarkdownBlock] {
-        let lines = raw.components(separatedBy: .newlines)
-        var blocks: [MarkdownBlock] = []
-        var idx = 0
-
-        while idx < lines.count {
-            let line = lines[idx]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.isEmpty {
-                idx += 1
-                continue
-            }
-
-            // Fenced code block
-            if trimmed.hasPrefix("```") {
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                idx += 1
-                var codeLines: [String] = []
-                while idx < lines.count && !lines[idx].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[idx])
-                    idx += 1
-                }
-                if idx < lines.count { idx += 1 }
-                blocks.append(.codeBlock(lang: lang, code: codeLines.joined(separator: "\n")))
-                continue
-            }
-
-            // TL;DR callout detection (handles "**TL;DR:** ...", "- **TL;DR:** ...", "TL;DR: ...")
-            let strippedForTLDR = trimmed
-                .replacingOccurrences(of: "^[-*•]\\s*", with: "", options: .regularExpression)
-            if let range = strippedForTLDR.range(of: "^\\*{0,2}TL;?DR:?\\*{0,2}:?\\s*", options: [.regularExpression, .caseInsensitive]) {
-                let body = String(strippedForTLDR[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-                if !body.isEmpty {
-                    blocks.append(.tldr(body))
-                    idx += 1
-                    continue
-                }
-            }
-
-            // Headings
-            if trimmed.hasPrefix("### ") {
-                blocks.append(.heading(level: 3, text: String(trimmed.dropFirst(4))))
-                idx += 1
-                continue
-            }
-            if trimmed.hasPrefix("## ") {
-                blocks.append(.heading(level: 2, text: String(trimmed.dropFirst(3))))
-                idx += 1
-                continue
-            }
-            if trimmed.hasPrefix("# ") {
-                blocks.append(.heading(level: 1, text: String(trimmed.dropFirst(2))))
-                idx += 1
-                continue
-            }
-
-            // Bullets
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
-                blocks.append(.bullet(String(trimmed.dropFirst(2))))
-                idx += 1
-                continue
-            }
-
-            // Numbered list
-            if let dot = trimmed.firstIndex(of: "."),
-               dot > trimmed.startIndex,
-               trimmed[..<dot].allSatisfy(\.isNumber),
-               trimmed.index(after: dot) < trimmed.endIndex,
-               trimmed[trimmed.index(after: dot)] == " " {
-                let num = String(trimmed[..<dot])
-                let rest = String(trimmed[trimmed.index(dot, offsetBy: 2)...])
-                blocks.append(.numbered(index: num, text: rest))
-                idx += 1
-                continue
-            }
-
-            // Regular paragraph (merge consecutive plain lines)
-            var paraLines = [trimmed]
-            idx += 1
-            while idx < lines.count {
-                let next = lines[idx].trimmingCharacters(in: .whitespaces)
-                if next.isEmpty || next.hasPrefix("#") || next.hasPrefix("- ") || next.hasPrefix("* ") || next.hasPrefix("```") {
-                    break
-                }
-                paraLines.append(next)
-                idx += 1
-            }
-            blocks.append(.paragraph(paraLines.joined(separator: " ")))
-        }
-
-        return blocks
     }
 }
