@@ -18,11 +18,18 @@ public final class PrismMiniApp: MiniApp {
         keyCode: UInt32(kVK_ANSI_E),
         carbonModifiers: UInt32(cmdKey | shiftKey)
     )
+    /// Global shortcut ⌘⇧E opens the floating Prism Card directly instead of popping a duplicate standalone window.
+    public let supportsStandaloneWindow = false
 
     private let cardController = PrismFloatingCardController()
+    public private(set) var lastHandledImage: IngestedText?
+    public private(set) var lastHandledImageInstruction: String?
 
     public init() {
         _ = PrismConfigStore.shared
+        MiniBoxHandoff.shared.onImageForAnalysis = { [weak self] payload in
+            self?.analyzeImage(payload)
+        }
     }
 
     public var additionalShortcuts: [MiniAppShortcutAction] {
@@ -105,6 +112,28 @@ public final class PrismMiniApp: MiniApp {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         cardController.present(ingested: IngestedText(text: trimmed, sourceAppName: source, method: "Direct"))
+    }
+
+    public static func makeIngestedText(from payload: ImageHandoffPayload) -> IngestedText {
+        let pixelSize: CGSize? = (payload.pixelWidth > 0 && payload.pixelHeight > 0)
+            ? CGSize(width: payload.pixelWidth, height: payload.pixelHeight)
+            : nil
+        return IngestedText(
+            text: "",
+            sourceAppName: payload.sourceName,
+            method: "SnapShot Vision",
+            imagePNGData: payload.pngData,
+            imagePixelSize: pixelSize
+        )
+    }
+
+    public func analyzeImage(_ payload: ImageHandoffPayload) {
+        let ingested = Self.makeIngestedText(from: payload)
+        lastHandledImage = ingested
+        lastHandledImageInstruction = payload.initialInstruction
+        if NSApp != nil {
+            cardController.present(ingested: ingested, initialInstruction: payload.initialInstruction)
+        }
     }
 
     public func makeMainView() -> AnyView? {

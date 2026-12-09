@@ -1,0 +1,798 @@
+import AppKit
+import MiniBoxCore
+import SwiftUI
+
+public struct DigestMainView: View {
+    @Bindable private var store: DigestStore
+    private let engine: DigestEngine
+    private let onDropClipboard: @MainActor () -> Void
+    private let onProcessItem: @MainActor (UUID) -> Void
+    private let onGenerateBriefing: @MainActor () -> Void
+
+    @State private var selectedFilter: DigestQueueFilter = .all
+    @State private var splashModelDetected: String?
+    @State private var expandedRawItemIDs: Set<UUID> = []
+
+    public init(
+        store: DigestStore = .shared,
+        engine: DigestEngine = .shared,
+        onDropClipboard: @escaping @MainActor () -> Void,
+        onProcessItem: @escaping @MainActor (UUID) -> Void,
+        onGenerateBriefing: @escaping @MainActor () -> Void
+    ) {
+        self.store = store
+        self.engine = engine
+        self.onDropClipboard = onDropClipboard
+        self.onProcessItem = onProcessItem
+        self.onGenerateBriefing = onGenerateBriefing
+    }
+
+    public var body: some View {
+        MiniAppStageContainer(
+            title: "Digest",
+            subtitle: "Silent reading queue & calm prioritized executive briefing.",
+            symbolName: "tray.full.fill",
+            statusColor: splashModelDetected != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
+            statusHelp: splashModelDetected.map { "Splash local engine ready (\($0))" }
+                ?? "Splash local engine offline at \(DigestPreferences.endpointURL())",
+            accent: DigestAccent.emeraldTeal,
+            density: .regular,
+            scrollable: false,
+            showsHeaderDivider: true
+        ) {
+            Picker("", selection: $store.activeTab) {
+                ForEach(DigestTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 248)
+        } content: {
+            Group {
+                switch store.activeTab {
+                case .queue:
+                    queueTab
+                case .briefing:
+                    briefingTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } footer: {
+            footerBar
+        }
+        .task {
+            await probeSplash()
+        }
+    }
+
+    // MARK: - Queue Tab
+
+    private var queueTab: some View {
+        VStack(spacing: 0) {
+            queueToolbar
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+
+            Rectangle()
+                .fill(MiniBoxTheme.hairline)
+                .frame(height: 1)
+
+            let visibleItems = store.filteredItems(for: selectedFilter)
+            if visibleItems.isEmpty {
+                emptyQueueState
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if selectedFilter == .all {
+                            groupedQueueSections
+                        } else {
+                            VStack(alignment: .leading, spacing: 10) {
+                                MiniAppSectionHeader(
+                                    selectedFilter.rawValue,
+                                    count: visibleItems.count
+                                ) {
+                                    if selectedFilter == .archived {
+                                        MiniAppActionButton(
+                                            "Clear Archived",
+                                            symbolName: "trash",
+                                            variant: .destructive,
+                                            size: .compact
+                                        ) {
+                                            store.clearArchived()
+                                        }
+                                    }
+                                }
+
+                                ForEach(visibleItems) { item in
+                                    itemCard(item)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 18)
+                }
+            }
+        }
+    }
+
+    private var queueToolbar: some View {
+        HStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(DigestQueueFilter.allCases) { filter in
+                        filterPill(filter)
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            MiniAppActionButton(
+                "Drop Clipboard",
+                symbolName: "doc.on.clipboard",
+                variant: .secondary,
+                size: .compact
+            ) {
+                onDropClipboard()
+            }
+
+            MiniAppActionButton(
+                store.isGeneratingBriefing ? "Synthesizing…" : "Generate Executive Briefing",
+                symbolName: "newspaper.fill",
+                variant: .primary,
+                size: .compact,
+                isDisabled: store.activeItems.isEmpty || store.isGeneratingBriefing
+            ) {
+                store.activeTab = .briefing
+                onGenerateBriefing()
+            }
+        }
+    }
+
+    private func filterPill(_ filter: DigestQueueFilter) -> some View {
+        let isSelected = selectedFilter == filter
+        let count = store.count(for: filter)
+
+        return Button {
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                selectedFilter = filter
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let dotColor = priorityColor(for: filter) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                }
+
+                Text(filter.rawValue)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? DigestAccent.emeraldTeal : .secondary)
+
+                if count > 0 {
+                    Text("\(count)")
+                        .font(MiniBoxTheme.fontMonoCaption)
+                        .foregroundStyle(isSelected ? DigestAccent.emeraldTeal : .secondary.opacity(0.8))
+                }
+            }
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 4.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isSelected ? DigestAccent.emeraldTeal.opacity(0.13) : MiniBoxTheme.subtleFill)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        isSelected ? DigestAccent.emeraldTeal.opacity(0.45) : MiniBoxTheme.hairline,
+                        lineWidth: 0.8
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func priorityColor(for filter: DigestQueueFilter) -> Color? {
+        switch filter {
+        case .actToday: return DigestPriority.actToday.color
+        case .decide: return DigestPriority.decide.color
+        case .fyi: return DigestPriority.fyi.color
+        case .all, .archived: return nil
+        }
+    }
+
+    @ViewBuilder
+    private var groupedQueueSections: some View {
+        ForEach(DigestPriority.allCases) { priority in
+            let sectionItems = store.activeItems.filter { $0.priority == priority }
+            if !sectionItems.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    MiniAppSectionHeader(priority.displayName, count: sectionItems.count)
+                    ForEach(sectionItems) { item in
+                        itemCard(item)
+                    }
+                }
+            }
+        }
+    }
+
+    private func itemCard(_ item: DigestItem) -> some View {
+        let isExpanded = expandedRawItemIDs.contains(item.id)
+
+        return MiniAppSurface(
+            cornerRadius: MiniBoxTheme.radiusMD,
+            padding: 14,
+            elevated: true,
+            highlighted: item.priority == .actToday && !item.isArchived,
+            accent: item.priority == .actToday ? DigestPriority.actToday.color : DigestAccent.emeraldTeal
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                // Header row: priority dot, title, status, actions
+                HStack(alignment: .top, spacing: 10) {
+                    Circle()
+                        .fill(item.priority.color)
+                        .frame(width: 8, height: 8)
+                        .padding(.top, 5)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 7) {
+                            Text(item.displayTitle)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .textSelection(.enabled)
+                                .lineLimit(2)
+
+                            statusBadge(for: item)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text(item.priority.displayName.uppercased())
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(item.priority.color)
+
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+
+                            Text(item.sourceName)
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+
+                            Text("\(item.wordCount) words")
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+
+                            Text(item.createdAt, style: .relative)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 5) {
+                        if item.status == .failed || item.status == .queued {
+                            MiniAppIconButton(
+                                symbolName: "arrow.clockwise",
+                                help: "Summarize with Splash",
+                                size: 26,
+                                tint: DigestAccent.emeraldTeal
+                            ) {
+                                onProcessItem(item.id)
+                            }
+                        }
+
+                        MiniAppIconButton(
+                            symbolName: "doc.on.doc",
+                            help: "Copy Summary",
+                            size: 26
+                        ) {
+                            copyToClipboard(item.formattedMarkdown, label: item.displayTitle)
+                        }
+
+                        MiniAppIconButton(
+                            symbolName: item.isArchived ? "tray.and.arrow.up" : "archivebox",
+                            help: item.isArchived ? "Move Back to Queue" : "Archive",
+                            size: 26
+                        ) {
+                            if item.isArchived {
+                                store.unarchive(id: item.id)
+                            } else {
+                                store.archive(id: item.id)
+                            }
+                        }
+
+                        MiniAppIconButton(
+                            symbolName: "trash",
+                            help: "Delete",
+                            size: 26,
+                            tint: MiniBoxTheme.signalRed
+                        ) {
+                            store.delete(id: item.id)
+                        }
+                    }
+                }
+
+                // TL;DR
+                if !item.tldr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(item.tldr)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.primary.opacity(0.92))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if item.status == .processing {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Summarizing locally via Splash…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                // Key bullet points
+                if !item.keyPoints.isEmpty {
+                    VStack(alignment: .leading, spacing: 4.5) {
+                        ForEach(Array(item.keyPoints.enumerated()), id: \.offset) { _, point in
+                            HStack(alignment: .top, spacing: 7) {
+                                Text("•")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(item.priority.color.opacity(0.85))
+                                Text(point)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.leading, 4)
+                }
+
+                // Action Required callout
+                if let action = item.actionRequired?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !action.isEmpty {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "arrow.right.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(item.priority.color)
+                            .padding(.top, 1)
+                        Text(action)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .fill(item.priority.color.opacity(0.09))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .strokeBorder(item.priority.color.opacity(0.24), lineWidth: 0.75)
+                    )
+                }
+
+                // Failure banner
+                if item.status == .failed, let errorMessage = item.errorMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(MiniBoxTheme.signalAmber)
+                        Text(errorMessage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Spacer()
+                        MiniAppActionButton(
+                            "Retry",
+                            symbolName: "arrow.clockwise",
+                            variant: .secondary,
+                            size: .compact
+                        ) {
+                            onProcessItem(item.id)
+                        }
+                    }
+                }
+
+                // Collapsible original wall of text
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(MiniBoxTheme.hoverAnimation) {
+                            if isExpanded {
+                                expandedRawItemIDs.remove(item.id)
+                            } else {
+                                expandedRawItemIDs.insert(item.id)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(isExpanded ? "Hide original text" : "View original text")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+
+                    if isExpanded {
+                        Text(item.rawText)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                    .fill(MiniBoxTheme.subtleFill)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                    .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.7)
+                            )
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusBadge(for item: DigestItem) -> some View {
+        switch item.status {
+        case .ready:
+            EmptyView()
+        case .queued:
+            Text("Queued")
+                .font(MiniBoxTheme.fontMonoCaption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Capsule().fill(MiniBoxTheme.subtleFill))
+        case .processing:
+            HStack(spacing: 4) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Summarizing")
+                    .font(MiniBoxTheme.fontMonoCaption)
+            }
+            .foregroundStyle(DigestAccent.emeraldTeal)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(DigestAccent.emeraldTeal.opacity(0.12)))
+        case .failed:
+            Text("Failed")
+                .font(MiniBoxTheme.fontMonoCaption)
+                .foregroundStyle(MiniBoxTheme.signalAmber)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Capsule().fill(MiniBoxTheme.signalAmber.opacity(0.14)))
+        }
+    }
+
+    private var emptyQueueState: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusLG, padding: 24, elevated: true) {
+                VStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusMD, style: .continuous)
+                            .fill(DigestAccent.emeraldTeal.opacity(0.12))
+                            .frame(width: 48, height: 48)
+                        Image(systemName: selectedFilter == .archived ? "archivebox" : "tray.full.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(DigestAccent.emeraldTeal)
+                    }
+
+                    Text(selectedFilter == .archived ? "No archived items" : "Your Digest queue is calm")
+                        .font(.system(size: 14.5, weight: .semibold))
+
+                    if selectedFilter == .archived {
+                        Text("Archived items you've finished reading will appear here.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        HStack(spacing: 5) {
+                            Text("Select any long AI response or thread and press")
+                                .foregroundStyle(.secondary)
+                            KeycapPill("⌘⇧D", compact: true, accent: DigestAccent.emeraldTeal)
+                            Text("to queue silently.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.system(size: 12))
+
+                        MiniAppActionButton(
+                            "Drop Clipboard Now",
+                            symbolName: "doc.on.clipboard",
+                            variant: .primary,
+                            size: .compact
+                        ) {
+                            onDropClipboard()
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+                .frame(maxWidth: 440)
+            }
+            Spacer()
+        }
+        .padding(24)
+    }
+
+    // MARK: - Executive Briefing Tab
+
+    private var briefingTab: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                MiniAppSectionHeader(
+                    "1-Page Executive Briefing",
+                    count: store.activeItems.count
+                )
+
+                MiniAppActionButton(
+                    "Copy Markdown",
+                    symbolName: "doc.on.doc",
+                    variant: .secondary,
+                    size: .compact,
+                    isDisabled: store.latestBriefing == nil
+                ) {
+                    if let briefing = store.latestBriefing {
+                        copyToClipboard(briefing.markdown, label: "Executive Briefing")
+                    }
+                }
+
+                MiniAppActionButton(
+                    store.isGeneratingBriefing ? "Synthesizing…" : "Refresh Briefing",
+                    symbolName: "arrow.clockwise",
+                    variant: .primary,
+                    size: .compact,
+                    isDisabled: store.activeItems.isEmpty || store.isGeneratingBriefing
+                ) {
+                    onGenerateBriefing()
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+
+            Rectangle()
+                .fill(MiniBoxTheme.hairline)
+                .frame(height: 1)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let error = store.briefingError {
+                        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(MiniBoxTheme.signalAmber)
+                                Text(error)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                        }
+                    }
+
+                    if store.isGeneratingBriefing {
+                        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 22, elevated: true) {
+                            HStack(spacing: 12) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Synthesizing calm executive briefing…")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("Reading \(store.activeItems.count) active item(s) via local Splash ($0 cost).")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                        }
+                    } else if let briefing = store.latestBriefing {
+                        HStack(spacing: 8) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Text("Generated")
+                                .foregroundStyle(.secondary)
+                            Text(briefing.generatedAt, style: .relative)
+                                .foregroundStyle(.secondary)
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+                            Text("Synthesized from \(briefing.itemCount) \(briefing.itemCount == 1 ? "item" : "items")")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .font(MiniBoxTheme.fontMonoCaption)
+
+                        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 20, elevated: true) {
+                            BriefingMarkdownView(markdown: briefing.markdown)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusLG, padding: 26, elevated: true) {
+                            VStack(spacing: 12) {
+                                Image(systemName: "newspaper.fill")
+                                    .font(.system(size: 26, weight: .light))
+                                    .foregroundStyle(DigestAccent.emeraldTeal)
+
+                                Text("No briefing generated yet")
+                                    .font(.system(size: 14.5, weight: .semibold))
+
+                                Text("Batch your queued items into one calm 1-page briefing grouped by Act Today, Decisions Needed, and FYI.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 400)
+
+                                MiniAppActionButton(
+                                    "Generate Executive Briefing",
+                                    symbolName: "newspaper.fill",
+                                    variant: .primary,
+                                    isDisabled: store.activeItems.isEmpty
+                                ) {
+                                    onGenerateBriefing()
+                                }
+                                .padding(.top, 4)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+                .padding(24)
+            }
+        }
+    }
+
+    // MARK: - Footer
+
+    private var footerBar: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(splashModelDetected != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                .frame(width: 6.5, height: 6.5)
+
+            Text(splashModelDetected != nil ? "Local Splash · $0" : "Splash offline")
+                .font(MiniBoxTheme.fontMonoCaption)
+                .foregroundStyle(.secondary)
+
+            Text("·")
+                .foregroundStyle(.tertiary)
+
+            let activeCount = store.activeItems.count
+            let actCount = store.count(for: .actToday)
+            Text("\(activeCount) queued\(actCount > 0 ? " · \(actCount) Act Today" : "")")
+                .font(MiniBoxTheme.fontMonoCaption)
+                .foregroundStyle(.secondary)
+
+            if store.processingCount > 0 {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("Processing \(store.processingCount)…")
+                        .font(MiniBoxTheme.fontMonoCaption)
+                        .foregroundStyle(DigestAccent.emeraldTeal)
+                }
+            }
+
+            Spacer()
+
+            HStack(spacing: 5) {
+                Text("Drop anywhere")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                KeycapPill("⌘⇧D", compact: true, accent: DigestAccent.emeraldTeal)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func probeSplash() async {
+        splashModelDetected = await engine.probeSplashModel(endpointURL: DigestPreferences.endpointURL())
+    }
+
+    private func copyToClipboard(_ text: String, label: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        ToastHUD.shared.show(
+            title: "Copied to Clipboard",
+            subtitle: label,
+            symbolName: "doc.on.doc.fill",
+            accent: DigestAccent.emeraldTeal
+        )
+    }
+}
+
+// MARK: - Clean Selectable Markdown Renderer for Executive Briefing
+
+private struct BriefingMarkdownView: View {
+    let markdown: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                renderLine(line)
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    private var lines: [String] {
+        markdown
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    @ViewBuilder
+    private func renderLine(_ line: String) -> some View {
+        if line.hasPrefix("## ") {
+            let heading = String(line.dropFirst(3))
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(headingColor(for: heading))
+                    .frame(width: 7, height: 7)
+                Text(heading)
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(.primary)
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+        } else if line.hasPrefix("# ") {
+            Text(String(line.dropFirst(2)))
+                .font(.system(size: 16.5, weight: .bold))
+                .padding(.bottom, 4)
+        } else if line.hasPrefix("### ") {
+            Text(String(line.dropFirst(4)))
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.top, 4)
+        } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
+            let bodyText = String(line.dropFirst(2))
+            HStack(alignment: .top, spacing: 8) {
+                Text("•")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(DigestAccent.emeraldTeal)
+                inlineMarkdownText(bodyText)
+                    .font(.system(size: 13))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, 4)
+        } else {
+            inlineMarkdownText(line)
+                .font(.system(size: 13))
+                .foregroundStyle(.primary.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func inlineMarkdownText(_ raw: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(raw)
+    }
+
+    private func headingColor(for heading: String) -> Color {
+        let lower = heading.lowercased()
+        if lower.contains("act") {
+            return DigestPriority.actToday.color
+        }
+        if lower.contains("decision") || lower.contains("decide") {
+            return DigestPriority.decide.color
+        }
+        return DigestPriority.fyi.color
+    }
+}

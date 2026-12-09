@@ -1,0 +1,821 @@
+import AppKit
+import MiniBoxCore
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+public final class AudioBriefHUDState {
+    public enum Phase: Equatable {
+        case idle
+        case condensing(status: String)
+        case ready
+        case offlineFallbackOffer(message: String)
+        case error(message: String)
+    }
+
+    public var phase: Phase = .idle
+    public var input: AudioBriefInput?
+    public var record: AudioBriefRecord?
+    public var showTranscript: Bool = false
+    public var detectedLanguageCode: String = "en-US"
+    public var latencyMs: Int?
+}
+
+@MainActor
+public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
+    public let speechEngine: SpeechEngine
+    public let hudState = AudioBriefHUDState()
+
+    private let config: AudioBriefConfigStore
+    private var panel: AudioBriefHUDPanel?
+    private var generationTask: Task<Void, Never>?
+
+    private static let cardWidth: CGFloat = 380
+    private static let shadowInset: CGFloat = 24
+
+    public init(
+        speechEngine: SpeechEngine,
+        config: AudioBriefConfigStore = .shared
+    ) {
+        self.speechEngine = speechEngine
+        self.config = config
+        super.init()
+    }
+
+    public var isVisible: Bool {
+        panel?.isVisible ?? false
+    }
+
+    /// Opens the floating HUD, condenses `input` via local Splash, and starts speaking immediately.
+    public func startBriefing(input: AudioBriefInput, directRead: Bool = false) {
+        generationTask?.cancel()
+        speechEngine.stop()
+
+        hudState.input = input
+        hudState.record = nil
+        hudState.latencyMs = nil
+        hudState.detectedLanguageCode = AudioBriefLanguageDetector.detectLanguageCode(for: input.text)
+
+        presentPanelIfNeeded()
+
+        if directRead {
+            speakOfflineFallback()
+            return
+        }
+
+        hudState.phase = .condensing(status: "Connecting to local Splash…")
+        updatePanelHeight()
+
+        let endpoint = config.endpointURL
+        let targetSeconds = config.targetSeconds
+        let rate = config.rate
+        let voiceOverride = config.voiceIdentifier
+
+        generationTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await AudioBriefGenerator.shared.generateBriefing(
+                    from: input.text,
+                    endpointURL: endpoint,
+                    targetSeconds: targetSeconds,
+                    rate: rate,
+                    onStatus: { [weak self] status in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            if case .condensing = self.hudState.phase {
+                                self.hudState.phase = .condensing(status: status)
+                            }
+                        }
+                    }
+                )
+                guard !Task.isCancelled else { return }
+
+                let record = AudioBriefRecord(
+                    sourceAppName: input.sourceAppName,
+                    originalText: input.text,
+                    script: result.script,
+                    languageCode: result.languageCode,
+                    estimatedSeconds: result.estimatedSeconds,
+                    usedFallback: false,
+                    modelLabel: result.modelID
+                )
+                self.config.recordBriefing(record)
+                self.hudState.record = record
+                self.hudState.detectedLanguageCode = result.languageCode
+                self.hudState.latencyMs = result.latencyMs
+                self.hudState.phase = .ready
+                self.updatePanelHeight()
+
+                self.speechEngine.speak(
+                    text: record.script,
+                    language: record.languageCode,
+                    rate: self.config.rate,
+                    preferredVoiceIdentifier: voiceOverride
+                )
+            } catch let error as AudioBriefGeneratorError {
+                guard !Task.isCancelled else { return }
+                switch error {
+                case .cancelled:
+                    return
+                case .serverUnreachable:
+                    self.hudState.phase = .offlineFallbackOffer(
+                        message: "Local Splash offline at \(endpoint). Read a clean excerpt directly?"
+                    )
+                default:
+                    self.hudState.phase = .error(message: error.localizedDescription)
+                }
+                self.updatePanelHeight()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.hudState.phase = .error(message: error.localizedDescription)
+                self.updatePanelHeight()
+            }
+        }
+    }
+
+    /// Instant fallback when Splash is offline or the user prefers direct reading.
+    public func speakOfflineFallback() {
+        generationTask?.cancel()
+        guard let input = hudState.input else { return }
+
+        let fallback = AudioBriefGenerator.shared.makeFallbackBriefing(
+            from: input.text,
+            targetSeconds: config.targetSeconds,
+            rate: config.rate
+        )
+        guard !fallback.script.isEmpty else {
+            hudState.phase = .error(message: "Selected text could not be formatted for speech.")
+            updatePanelHeight()
+            return
+        }
+
+        let record = AudioBriefRecord(
+            sourceAppName: input.sourceAppName,
+            originalText: input.text,
+            script: fallback.script,
+            languageCode: fallback.languageCode,
+            estimatedSeconds: fallback.estimatedSeconds,
+            usedFallback: true,
+            modelLabel: fallback.modelID
+        )
+        config.recordBriefing(record)
+        hudState.record = record
+        hudState.detectedLanguageCode = record.languageCode
+        hudState.latencyMs = nil
+        hudState.phase = .ready
+        updatePanelHeight()
+
+        speechEngine.speak(
+            text: record.script,
+            language: record.languageCode,
+            rate: config.rate,
+            preferredVoiceIdentifier: config.voiceIdentifier
+        )
+    }
+
+    /// Retries condensing the active input against Splash.
+    public func retryGeneration() {
+        guard let input = hudState.input else { return }
+        startBriefing(input: input, directRead: false)
+    }
+
+    /// Opens the HUD for an existing history briefing and plays it immediately.
+    public func playRecord(_ record: AudioBriefRecord) {
+        generationTask?.cancel()
+        hudState.input = AudioBriefInput(
+            text: record.originalText,
+            sourceAppName: record.sourceAppName,
+            captureMethod: "History"
+        )
+        hudState.record = record
+        hudState.detectedLanguageCode = record.languageCode
+        hudState.latencyMs = nil
+        hudState.phase = .ready
+
+        presentPanelIfNeeded()
+        updatePanelHeight()
+
+        speechEngine.speak(
+            text: record.script,
+            language: record.languageCode,
+            rate: config.rate,
+            preferredVoiceIdentifier: config.voiceIdentifier
+        )
+    }
+
+    public func togglePlayPause() {
+        if speechEngine.state == .speaking || speechEngine.state == .paused {
+            speechEngine.togglePlayPause()
+            return
+        }
+        if let record = hudState.record ?? config.history.first {
+            playRecord(record)
+        } else {
+            ToastHUD.shared.show(
+                title: "No Active Briefing",
+                subtitle: "Select text and press ⌘⇧L to listen",
+                symbolName: "waveform.circle",
+                accent: AudioBriefTheme.accent
+            )
+        }
+    }
+
+    public func restartPlayback() {
+        if let record = hudState.record {
+            speechEngine.speak(
+                text: record.script,
+                language: record.languageCode,
+                rate: config.rate,
+                preferredVoiceIdentifier: config.voiceIdentifier
+            )
+        } else {
+            speechEngine.restart()
+        }
+    }
+
+    public func stopPlayback() {
+        generationTask?.cancel()
+        speechEngine.stop()
+    }
+
+    public func cycleSpeed() {
+        let next = config.speedPreset.next
+        config.speedPreset = next
+        speechEngine.updateRate(next.speechRate, restartIfSpeaking: true)
+    }
+
+    public func toggleTranscript() {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            hudState.showTranscript.toggle()
+        }
+        updatePanelHeight()
+    }
+
+    public func copyScript() {
+        guard let script = hudState.record?.script, !script.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(script, forType: .string)
+        ToastHUD.shared.show(
+            title: "Briefing Script Copied",
+            symbolName: "doc.on.clipboard.fill",
+            accent: MiniBoxTheme.signalGreen
+        )
+    }
+
+    public func dismiss() {
+        generationTask?.cancel()
+        generationTask = nil
+        speechEngine.stop()
+        panel?.orderOut(nil)
+        panel?.close()
+        panel = nil
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        generationTask?.cancel()
+        generationTask = nil
+        speechEngine.stop()
+        panel = nil
+    }
+
+    // MARK: - Panel Lifecycle & Dynamic Sizing
+
+    private func presentPanelIfNeeded() {
+        if let existing = panel {
+            existing.orderFrontRegardless()
+            return
+        }
+
+        let totalWidth = Self.cardWidth + Self.shadowInset * 2
+        let initialHeight = desiredPanelHeight()
+        let screen = activeScreen()
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let origin = NSPoint(
+            x: visible.maxX - totalWidth - 16,
+            y: visible.maxY - initialHeight - 16
+        )
+
+        let hudPanel = AudioBriefHUDPanel(
+            contentRect: NSRect(origin: origin, size: NSSize(width: totalWidth, height: initialHeight)),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        hudPanel.isOpaque = false
+        hudPanel.backgroundColor = .clear
+        hudPanel.hasShadow = false
+        hudPanel.level = .floating
+        hudPanel.isMovableByWindowBackground = true
+        hudPanel.hidesOnDeactivate = false
+        hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        hudPanel.delegate = self
+        hudPanel.onEscape = { [weak self] in
+            self?.dismiss()
+        }
+
+        let rootView = AudioBriefPlayerHUDView(
+            state: hudState,
+            speechEngine: speechEngine,
+            config: config,
+            cardWidth: Self.cardWidth,
+            shadowInset: Self.shadowInset,
+            onTogglePlayPause: { [weak self] in self?.togglePlayPause() },
+            onRestart: { [weak self] in self?.restartPlayback() },
+            onStop: { [weak self] in self?.stopPlayback() },
+            onCycleSpeed: { [weak self] in self?.cycleSpeed() },
+            onToggleTranscript: { [weak self] in self?.toggleTranscript() },
+            onCopyScript: { [weak self] in self?.copyScript() },
+            onSpeakFallback: { [weak self] in self?.speakOfflineFallback() },
+            onRetry: { [weak self] in self?.retryGeneration() },
+            onDismiss: { [weak self] in self?.dismiss() }
+        )
+
+        hudPanel.contentView = NSHostingView(rootView: rootView)
+        hudPanel.alphaValue = 0
+        hudPanel.orderFrontRegardless()
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            hudPanel.animator().alphaValue = 1
+        }
+
+        self.panel = hudPanel
+    }
+
+    private func desiredPanelHeight() -> CGFloat {
+        let baseCardHeight: CGFloat
+        switch hudState.phase {
+        case .idle, .condensing:
+            baseCardHeight = 148
+        case .offlineFallbackOffer, .error:
+            baseCardHeight = 196
+        case .ready:
+            baseCardHeight = hudState.showTranscript ? 326 : 176
+        }
+        return baseCardHeight + Self.shadowInset * 2
+    }
+
+    private func updatePanelHeight() {
+        guard let panel else { return }
+        let targetHeight = desiredPanelHeight()
+        var frame = panel.frame
+        let delta = targetHeight - frame.height
+        guard abs(delta) > 1 else { return }
+
+        // Keep top edge anchored when expanding/collapsing downward
+        frame.origin.y -= delta
+        frame.size.height = targetHeight
+        panel.setFrame(frame, display: true, animate: true)
+    }
+
+    private func activeScreen() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+    }
+}
+
+// MARK: - Non-Intrusive Floating NSPanel Subclass
+
+private final class AudioBriefHUDPanel: NSPanel {
+    var onEscape: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+}
+
+// MARK: - Floating HUD SwiftUI View
+
+private struct AudioBriefPlayerHUDView: View {
+    let state: AudioBriefHUDState
+    let speechEngine: SpeechEngine
+    let config: AudioBriefConfigStore
+    let cardWidth: CGFloat
+    let shadowInset: CGFloat
+
+    let onTogglePlayPause: () -> Void
+    let onRestart: () -> Void
+    let onStop: () -> Void
+    let onCycleSpeed: () -> Void
+    let onToggleTranscript: () -> Void
+    let onCopyScript: () -> Void
+    let onSpeakFallback: () -> Void
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    private var isSpeaking: Bool {
+        speechEngine.state == .speaking
+    }
+
+    private var sourceLabel: String {
+        if let input = state.input {
+            return "\(input.sourceAppName) · \(input.wordCount)w"
+        }
+        return state.record?.sourceAppName ?? "MiniBox"
+    }
+
+    private var languageBadge: String {
+        AudioBriefLanguageDetector.displayBadge(for: state.detectedLanguageCode)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            headerRow
+
+            switch state.phase {
+            case .idle:
+                EmptyView()
+
+            case .condensing(let status):
+                condensingRow(status: status)
+
+            case .offlineFallbackOffer(let message):
+                fallbackBanner(message: message, isOffline: true)
+
+            case .error(let message):
+                fallbackBanner(message: message, isOffline: false)
+
+            case .ready:
+                playbackProgressSection
+                transportRow
+
+                if state.showTranscript, let script = state.record?.script {
+                    transcriptDrawer(script: script)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 14)
+        .frame(width: cardWidth)
+        .miniAppFloatingCard(
+            cornerRadius: MiniBoxTheme.radiusLG,
+            showsDragHandle: true,
+            darkChrome: true
+        )
+        .preferredColorScheme(.dark)
+        .padding(shadowInset)
+    }
+
+    // MARK: - Header Row
+
+    private var headerRow: some View {
+        HStack(spacing: 9) {
+            ZStack {
+                Circle()
+                    .fill(AudioBriefTheme.accent.opacity(isSpeaking ? 0.24 : 0.14))
+                    .frame(width: 30, height: 30)
+
+                Image(systemName: "waveform.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(AudioBriefTheme.accent)
+                    .symbolEffect(.pulse, options: .repeating, isActive: isSpeaking)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("AudioBrief")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+
+                    Text(languageBadge)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(AudioBriefTheme.accent)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(AudioBriefTheme.accent.opacity(0.18))
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(AudioBriefTheme.accent.opacity(0.35), lineWidth: 0.6)
+                        )
+
+                    if state.record?.usedFallback == true {
+                        Text("DIRECT")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.white.opacity(0.10)))
+                    }
+                }
+
+                Text(sourceLabel)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+            .help("Stop & close (Esc)")
+        }
+    }
+
+    // MARK: - Condensing State
+
+    private func condensingRow(status: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(AudioBriefTheme.accent)
+
+                Text(status)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .lineLimit(1)
+
+                Spacer()
+            }
+
+            HStack {
+                Text("Resting your eyes — playback starts automatically.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.5))
+
+                Spacer()
+
+                Button("Read Direct") {
+                    onSpeakFallback()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(AudioBriefTheme.accent)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(AudioBriefTheme.accent.opacity(0.14)))
+            }
+        }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7)
+        )
+    }
+
+    // MARK: - Offline / Error Banner
+
+    private func fallbackBanner(message: String, isOffline: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: isOffline ? "bolt.slash.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(AudioBriefTheme.accent)
+                    .padding(.top, 1)
+
+                Text(message)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button(action: onSpeakFallback) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("Read Trimmed Excerpt")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.black.opacity(0.9))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .fill(AudioBriefTheme.accent)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onRetry) {
+                    Text("Retry Splash")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                .fill(Color.white.opacity(0.10))
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+        }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                .fill(AudioBriefTheme.accent.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                .strokeBorder(AudioBriefTheme.accent.opacity(0.28), lineWidth: 0.8)
+        )
+    }
+
+    // MARK: - Live Progress Bar & Voice Meta
+
+    private var playbackProgressSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.12))
+                        .frame(height: 4.5)
+
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [AudioBriefTheme.accent, AudioBriefTheme.accent.opacity(0.75)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(4, geo.size.width * CGFloat(speechEngine.progress)), height: 4.5)
+                        .animation(.linear(duration: 0.12), value: speechEngine.progress)
+                }
+            }
+            .frame(height: 5)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 5.5, height: 5.5)
+
+                Text(statusLabel)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.78))
+
+                if !speechEngine.activeVoiceName.isEmpty {
+                    Text("· \(speechEngine.activeVoiceName) (\(speechEngine.activeVoiceQuality))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.50))
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                if let record = state.record {
+                    Text("~\(record.estimatedSeconds)s · \(record.wordCount)w")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.56))
+                }
+            }
+        }
+    }
+
+    private var statusDotColor: Color {
+        switch speechEngine.state {
+        case .speaking: return AudioBriefTheme.accent
+        case .paused: return .white.opacity(0.55)
+        case .idle: return MiniBoxTheme.signalGreen
+        }
+    }
+
+    private var statusLabel: String {
+        switch speechEngine.state {
+        case .speaking: return "Speaking"
+        case .paused: return "Paused"
+        case .idle: return speechEngine.progress >= 0.99 ? "Finished" : "Ready"
+        }
+    }
+
+    // MARK: - Transport Controls Row
+
+    private var transportRow: some View {
+        HStack(spacing: 8) {
+            // Primary Play / Pause button
+            Button(action: onTogglePlayPause) {
+                HStack(spacing: 6) {
+                    Image(systemName: isSpeaking ? "pause.fill" : "play.fill")
+                        .font(.system(size: 11.5, weight: .bold))
+                    Text(isSpeaking ? "Pause" : (speechEngine.state == .paused ? "Resume" : "Play"))
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(.black.opacity(0.92))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(AudioBriefTheme.accent)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Play or Pause briefing")
+
+            hudControlButton(symbol: "gobackward", help: "Restart from beginning", action: onRestart)
+            hudControlButton(symbol: "stop.fill", help: "Stop playback", action: onStop)
+
+            Spacer(minLength: 6)
+
+            // Speed Pill (1.0× / 1.2× / 1.4×)
+            Button(action: onCycleSpeed) {
+                Text(config.speedPreset.label)
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.white.opacity(0.10)))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
+            }
+            .buttonStyle(.plain)
+            .help("Cycle playback speed (1.0× / 1.2× / 1.4×)")
+
+            // Copy Script
+            hudControlButton(
+                symbol: "doc.on.doc",
+                help: "Copy spoken script",
+                action: onCopyScript
+            )
+
+            // Collapsible Transcript Toggle
+            hudControlButton(
+                symbol: state.showTranscript ? "chevron.up" : "text.alignleft",
+                tint: state.showTranscript ? AudioBriefTheme.accent : .white.opacity(0.80),
+                help: state.showTranscript ? "Hide script transcript" : "Show script transcript",
+                action: onToggleTranscript
+            )
+        }
+    }
+
+    private func hudControlButton(
+        symbol: String,
+        tint: Color = .white.opacity(0.82),
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(Color.white.opacity(0.08)))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    // MARK: - Collapsible Transcript Drawer
+
+    private func transcriptDrawer(script: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Rectangle()
+                .fill(Color.white.opacity(0.10))
+                .frame(height: 1)
+
+            HStack {
+                Text("SPOKEN SCRIPT")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(.white.opacity(0.52))
+                Spacer()
+                if let latencyMs = state.latencyMs {
+                    Text("\(latencyMs)ms")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.42))
+                }
+            }
+
+            ScrollView {
+                Text(script)
+                    .font(.system(size: 12, weight: .regular))
+                    .lineSpacing(3.5)
+                    .foregroundStyle(.white.opacity(0.88))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 110)
+            .padding(9)
+            .background(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                    .fill(Color.black.opacity(0.28))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
+            )
+        }
+    }
+}

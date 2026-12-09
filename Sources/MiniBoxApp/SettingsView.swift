@@ -67,54 +67,55 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(MiniBoxTheme.canvasBackground)
         }
-        .frame(width: 600, height: 500)
+        .frame(width: 660, height: 540)
         .animation(MiniBoxTheme.stageTransitionAnimation, value: selectedPane)
     }
 
     // MARK: - Studio Tab Strip
 
     private var tabStrip: some View {
-        HStack(spacing: 4) {
-            SettingsTabButton(
-                title: "Shortcuts & Apps",
-                symbolName: "command.square",
-                accent: MiniBoxTheme.vermilion,
-                isSelected: selectedPane == .shortcuts
-            ) {
-                selectedPane = .shortcuts
-            }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                SettingsTabButton(
+                    title: "Shortcuts & Apps",
+                    symbolName: "command.square",
+                    accent: MiniBoxTheme.vermilion,
+                    isSelected: selectedPane == .shortcuts
+                ) {
+                    selectedPane = .shortcuts
+                }
 
-            SettingsTabButton(
-                title: "General",
-                symbolName: "gearshape",
-                accent: MiniBoxTheme.vermilion,
-                isSelected: selectedPane == .general
-            ) {
-                selectedPane = .general
-            }
+                SettingsTabButton(
+                    title: "General",
+                    symbolName: "gearshape",
+                    accent: MiniBoxTheme.vermilion,
+                    isSelected: selectedPane == .general
+                ) {
+                    selectedPane = .general
+                }
 
-            if !appsWithSettings.isEmpty {
-                Rectangle()
-                    .fill(MiniBoxTheme.hairline)
-                    .frame(width: 1, height: 18)
-                    .padding(.horizontal, 4)
+                if !appsWithSettings.isEmpty {
+                    Rectangle()
+                        .fill(MiniBoxTheme.hairline)
+                        .frame(width: 1, height: 18)
+                        .padding(.horizontal, 4)
 
-                ForEach(appsWithSettings, id: \.id) { app in
-                    SettingsTabButton(
-                        title: app.name,
-                        symbolName: app.symbolName,
-                        accent: app.accentColor,
-                        isSelected: selectedPane == .appSettings(app.id)
-                    ) {
-                        selectedPane = .appSettings(app.id)
+                    ForEach(appsWithSettings, id: \.id) { app in
+                        SettingsTabButton(
+                            title: app.name,
+                            symbolName: app.symbolName,
+                            accent: app.accentColor,
+                            isSelected: selectedPane == .appSettings(app.id)
+                        ) {
+                            selectedPane = .appSettings(app.id)
+                        }
                     }
                 }
             }
-
-            Spacer(minLength: 0)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(MiniBoxTheme.subtleFill.opacity(0.65))
     }
 

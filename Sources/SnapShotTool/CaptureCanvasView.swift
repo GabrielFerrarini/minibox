@@ -8,6 +8,7 @@ public protocol CaptureCanvasDelegate: AnyObject {
     func canvas(_ canvas: CaptureCanvasView, didRequestCopy image: CGImage, pixelSize: CGSize)
     func canvas(_ canvas: CaptureCanvasView, didRequestSave image: CGImage)
     func canvas(_ canvas: CaptureCanvasView, didRequestPin image: CGImage, screenRect: NSRect)
+    func canvas(_ canvas: CaptureCanvasView, didRequestAskPrism image: CGImage, pixelSize: CGSize)
     func canvasDidCancel(_ canvas: CaptureCanvasView)
 }
 
@@ -134,6 +135,7 @@ public final class CaptureCanvasView: NSView, NSTextFieldDelegate {
         toolbarState.onCopy = { [weak self] in self?.triggerCopy() }
         toolbarState.onSave = { [weak self] in self?.triggerSave() }
         toolbarState.onPin = { [weak self] in self?.triggerPin() }
+        toolbarState.onAskPrism = { [weak self] in self?.triggerAskPrism() }
         toolbarState.onCancel = { [weak self] in self?.triggerCancel() }
 
         let host = NSHostingView(rootView: FloatingToolbarView(state: toolbarState))
@@ -606,6 +608,9 @@ public final class CaptureCanvasView: NSView, NSTextFieldDelegate {
             case "p":
                 if selectionRect != nil { triggerPin() }
                 return
+            case "i":
+                if selectionRect != nil { triggerAskPrism() }
+                return
             case "a":
                 selectFullScreen()
                 return
@@ -785,6 +790,15 @@ public final class CaptureCanvasView: NSView, NSTextFieldDelegate {
             height: sel.height
         )
         delegate?.canvas(self, didRequestPin: image, screenRect: screenRect)
+    }
+
+    private func triggerAskPrism() {
+        guard let (image, _) = exportSelectionImage() else { return }
+        delegate?.canvas(
+            self,
+            didRequestAskPrism: image,
+            pixelSize: CGSize(width: image.width, height: image.height)
+        )
     }
 
     private func triggerCancel() {

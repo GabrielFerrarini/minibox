@@ -12,9 +12,11 @@ Its architecture separates the host shell from pluggable mini-apps:
 
 ```
 Sources/
-├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
-├── SnapShotTool/     # Mini-app #1: Flameshot-style capture + annotations + auto-save gallery
-├── PrismTool/        # Mini-app #2: Selected-text AI summary card + Mermaid/HTML visual canvas + L1/L2/L3 harness router + Benchmark Lab
+├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniBoxHandoff bus, MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
+├── SnapShotTool/     # Mini-app #1: Flameshot-style capture + annotations + auto-save gallery + Ask Prism (⌘I)
+├── PrismTool/        # Mini-app #2: Selected-text/Vision AI card + De-Slop Decision Card + Auto-Visual canvas + L1/L2/L3 harness router + Benchmark Lab
+├── DigestTool/       # Mini-app #3: Silent reading queue (⌘⇧D) + background local Splash triage + 1-page Executive Briefing
+├── AudioBriefTool/   # Mini-app #4: 30-second spoken briefing (⌘⇧L) + PT-BR/EN voice detection + floating mini-player HUD
 ├── <YourName>Tool/   # Every community/AI mini-app lives in its own isolated module here
 ├── MiniBoxCatalog/   # Single testable registration point for ALL mini-apps
 └── MiniBoxApp/       # Host shell: top Menu Bar item, native sidebar Hub, Settings, Shortcut Recorder

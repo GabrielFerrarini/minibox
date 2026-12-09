@@ -238,10 +238,297 @@ public enum PrismVisualArtifact: Equatable, Sendable {
     }
 }
 
+public struct DeSlopReport: Equatable, Sendable {
+    public let tldr: String
+    public let decisions: [String]
+    public let facts: [String]
+    public let risks: [String]
+
+    public init(
+        tldr: String,
+        decisions: [String],
+        facts: [String],
+        risks: [String]
+    ) {
+        self.tldr = tldr
+        self.decisions = decisions
+        self.facts = facts
+        self.risks = risks
+    }
+
+    public var isEmpty: Bool {
+        tldr.isEmpty && decisions.isEmpty && facts.isEmpty && risks.isEmpty
+    }
+
+    public var formattedMarkdown: String {
+        var sections: [String] = []
+        if !tldr.isEmpty {
+            sections.append("**TL;DR:** \(tldr)")
+        }
+        if !decisions.isEmpty {
+            sections.append("## Decisions Needed\n" + decisions.map { "- \($0)" }.joined(separator: "\n"))
+        }
+        if !facts.isEmpty {
+            sections.append("## Hard Facts & Numbers\n" + facts.map { "- \($0)" }.joined(separator: "\n"))
+        }
+        if !risks.isEmpty {
+            sections.append("## Hidden Risks & Blind Spots\n" + risks.map { "- \($0)" }.joined(separator: "\n"))
+        }
+        return sections.joined(separator: "\n\n")
+    }
+}
+
+public enum PrismDeSlopParser {
+    /// Parses a De-Slop report from either JSON (fenced ` ```json ` or raw `{...}`)
+    /// or structured Markdown headings (`## Decisions`, `## Facts`, `## Risks`).
+    public static func parse(_ markdown: String) -> DeSlopReport? {
+        let cleaned = PrismOutputParser.stripThinkBlocks(markdown)
+        guard !cleaned.isEmpty else { return nil }
+
+        if let fromJSON = parseJSON(cleaned) {
+            return fromJSON
+        }
+        return parseMarkdownHeadings(cleaned)
+    }
+
+    // MARK: - JSON Strategy
+
+    private static func parseJSON(_ text: String) -> DeSlopReport? {
+        var candidates: [String] = []
+
+        if let fencedJSON = extractFencedJSON(in: text) {
+            candidates.append(fencedJSON)
+        }
+        if let rawObject = extractOutermostJSONObject(in: text) {
+            if !candidates.contains(rawObject) {
+                candidates.append(rawObject)
+            }
+        }
+
+        for candidate in candidates {
+            guard let data = candidate.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+
+            // Normalize keys to lowercase alphanumeric + underscore for resilient matching
+            var normalized: [String: Any] = [:]
+            for (key, value) in obj {
+                let normKey = key
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                    .replacingOccurrences(of: "-", with: "_")
+                    .replacingOccurrences(of: " ", with: "_")
+                normalized[normKey] = value
+            }
+
+            let tldrKeys = ["tldr", "tl_dr", "summary"]
+            let decisionKeys = ["decisions", "decisions_needed", "decisionsneeded", "decision"]
+            let factKeys = ["facts", "hard_facts", "hardfacts", "facts_and_numbers", "hard_facts_and_numbers", "hardfactsandnumbers"]
+            let riskKeys = ["risks", "hidden_risks", "hiddenrisks", "blind_spots", "blindspots", "risks_and_blind_spots", "hidden_risks_and_blind_spots"]
+
+            let hasDecisionKey = decisionKeys.contains(where: { normalized[$0] != nil })
+            let hasFactKey = factKeys.contains(where: { normalized[$0] != nil })
+            let hasRiskKey = riskKeys.contains(where: { normalized[$0] != nil })
+
+            // Avoid falsely matching arbitrary non-De-Slop JSON snippets
+            guard hasDecisionKey || hasFactKey || hasRiskKey else {
+                continue
+            }
+
+            let tldr = firstString(for: tldrKeys, in: normalized) ?? ""
+            let decisions = firstStringArray(for: decisionKeys, in: normalized)
+            let facts = firstStringArray(for: factKeys, in: normalized)
+            let risks = firstStringArray(for: riskKeys, in: normalized)
+
+            let report = DeSlopReport(
+                tldr: tldr,
+                decisions: decisions,
+                facts: facts,
+                risks: risks
+            )
+            if !report.decisions.isEmpty || !report.facts.isEmpty || !report.risks.isEmpty {
+                return report
+            }
+        }
+        return nil
+    }
+
+    private static func extractFencedJSON(in text: String) -> String? {
+        let markers = ["```json", "```JSON", "```"]
+        for marker in markers {
+            guard let start = text.range(of: marker) else { continue }
+            let afterMarker = text[start.upperBound...]
+            guard let newline = afterMarker.firstIndex(of: "\n") else { continue }
+            let contentStart = afterMarker.index(after: newline)
+            if let endFence = text.range(of: "```", range: contentStart..<text.endIndex) {
+                let block = text[contentStart..<endFence.lowerBound]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if block.hasPrefix("{") && block.hasSuffix("}") {
+                    return block
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func extractOutermostJSONObject(in text: String) -> String? {
+        guard let firstBrace = text.firstIndex(of: "{"),
+              let lastBrace = text.lastIndex(of: "}"),
+              firstBrace < lastBrace else {
+            return nil
+        }
+        return String(text[firstBrace...lastBrace])
+    }
+
+    private static func firstString(for keys: [String], in dict: [String: Any]) -> String? {
+        for key in keys {
+            if let str = dict[key] as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return nil
+    }
+
+    private static func firstStringArray(for keys: [String], in dict: [String: Any]) -> [String] {
+        for key in keys {
+            if let arr = dict[key] as? [Any] {
+                return arr.compactMap { item -> String? in
+                    if let s = item as? String {
+                        return cleanListItem(s)
+                    }
+                    return nil
+                }
+            } else if let str = dict[key] as? String, let cleaned = cleanListItem(str) {
+                return [cleaned]
+            }
+        }
+        return []
+    }
+
+    // MARK: - Markdown Heading Strategy
+
+    private enum SectionKind {
+        case tldr
+        case decisions
+        case facts
+        case risks
+    }
+
+    private static func parseMarkdownHeadings(_ text: String) -> DeSlopReport? {
+        let lines = text.components(separatedBy: .newlines)
+        var tldrLines: [String] = []
+        var decisions: [String] = []
+        var facts: [String] = []
+        var risks: [String] = []
+        var currentSection: SectionKind?
+        var matchedCoreHeading = false
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+
+            // Inline **TL;DR:** ... line before or outside headings
+            if currentSection == nil,
+               let range = trimmed.range(of: "^(?:[-*•]\\s*)?\\*{0,2}TL;?DR:?\\*{0,2}:?\\s*", options: [.regularExpression, .caseInsensitive]) {
+                let body = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if !body.isEmpty {
+                    tldrLines.append(body)
+                }
+                continue
+            }
+
+            if let detected = classifyHeading(trimmed) {
+                currentSection = detected
+                if detected != .tldr {
+                    matchedCoreHeading = true
+                }
+                continue
+            }
+
+            // If we hit an unrecognized markdown heading (`# ...`), stop capturing into the previous section
+            if trimmed.hasPrefix("#") {
+                currentSection = nil
+                continue
+            }
+
+            guard let section = currentSection else { continue }
+
+            switch section {
+            case .tldr:
+                if let item = cleanListItem(trimmed) {
+                    tldrLines.append(item)
+                }
+            case .decisions:
+                if let item = cleanListItem(trimmed) {
+                    decisions.append(item)
+                }
+            case .facts:
+                if let item = cleanListItem(trimmed) {
+                    facts.append(item)
+                }
+            case .risks:
+                if let item = cleanListItem(trimmed) {
+                    risks.append(item)
+                }
+            }
+        }
+
+        guard matchedCoreHeading else { return nil }
+        guard !decisions.isEmpty || !facts.isEmpty || !risks.isEmpty else { return nil }
+
+        return DeSlopReport(
+            tldr: tldrLines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
+            decisions: decisions,
+            facts: facts,
+            risks: risks
+        )
+    }
+
+    private static func classifyHeading(_ line: String) -> SectionKind? {
+        let isMarkdownHeading = line.hasPrefix("#")
+        let isBoldHeader = line.hasPrefix("**") && (line.hasSuffix("**") || line.hasSuffix("**:") || line.hasSuffix(":**"))
+        guard isMarkdownHeading || isBoldHeader else { return nil }
+
+        let stripped = line
+            .replacingOccurrences(of: "^#{1,6}\\s*", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\*", with: "", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":")))
+            .lowercased()
+
+        // Guard against long body sentences that happen to start with bold text
+        guard stripped.count <= 60 else { return nil }
+
+        if stripped.contains("tl;dr") || stripped == "tldr" || stripped == "summary" {
+            return .tldr
+        }
+        if stripped.contains("decision") || stripped.contains("decis") {
+            return .decisions
+        }
+        if stripped.contains("fact") || stripped.contains("hard number") || stripped.contains("fato") {
+            return .facts
+        }
+        if stripped.contains("risk") || stripped.contains("blind spot") || stripped.contains("caveat") || stripped.contains("risco") {
+            return .risks
+        }
+        return nil
+    }
+
+    private static func cleanListItem(_ raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = s.range(of: "^(?:[-*•]\\s+|\\d+[.)]\\s+)", options: .regularExpression) {
+            s = String(s[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return s.isEmpty ? nil : s
+    }
+}
+
 public struct PrismExecutionResult: Equatable, Sendable {
     public let rawOutput: String
     public let cleanedMarkdown: String
     public let visualArtifact: PrismVisualArtifact?
+    public let deSlopReport: DeSlopReport?
     public let ttftMs: Int
     public let totalMs: Int
     public let profile: PrismProfile
@@ -251,6 +538,7 @@ public struct PrismExecutionResult: Equatable, Sendable {
         rawOutput: String,
         cleanedMarkdown: String,
         visualArtifact: PrismVisualArtifact?,
+        deSlopReport: DeSlopReport? = nil,
         ttftMs: Int,
         totalMs: Int,
         profile: PrismProfile,
@@ -259,6 +547,7 @@ public struct PrismExecutionResult: Equatable, Sendable {
         self.rawOutput = rawOutput
         self.cleanedMarkdown = cleanedMarkdown
         self.visualArtifact = visualArtifact
+        self.deSlopReport = deSlopReport
         self.ttftMs = ttftMs
         self.totalMs = totalMs
         self.profile = profile

@@ -260,6 +260,7 @@ public struct SnapShotGalleryView: View {
         }
         .contextMenu {
             Button("Copy to Clipboard") { copyItem(item) }
+            Button("Ask Prism") { askPrismItem(item) }
             Button("Annotate Again") { onReannotate(item) }
             Button("Pin to Screen") { pinItem(item) }
             Divider()
@@ -319,6 +320,16 @@ public struct SnapShotGalleryView: View {
                     fullWidth: true
                 ) {
                     copyItem(item)
+                }
+
+                MiniAppActionButton(
+                    "Ask Prism",
+                    symbolName: "sparkles",
+                    variant: .secondary,
+                    size: .compact,
+                    fullWidth: true
+                ) {
+                    askPrismItem(item)
                 }
 
                 HStack(spacing: 8) {
@@ -442,6 +453,37 @@ public struct SnapShotGalleryView: View {
         let visible = screen?.visibleFrame ?? NSRect(x: 100, y: 100, width: 1200, height: 800)
         let rect = NSRect(x: visible.midX - w / 2, y: visible.midY - h / 2, width: w, height: h)
         PinnedImageManager.shared.pin(image: cg, initialScreenRect: rect)
+    }
+
+    private func askPrismItem(_ item: SavedScreenshot) {
+        guard let cg = storage.loadCGImage(for: item),
+              let pngData = AnnotationRenderer.pngData(from: cg) else {
+            ToastHUD.shared.show(
+                title: "Unable to Load Screenshot",
+                subtitle: item.filename,
+                symbolName: "exclamationmark.triangle.fill",
+                accent: MiniBoxTheme.signalAmber,
+                duration: 2.5
+            )
+            return
+        }
+
+        let payload = ImageHandoffPayload(
+            pngData: pngData,
+            pixelWidth: cg.width,
+            pixelHeight: cg.height,
+            sourceName: "SnapShot"
+        )
+        let handled = MiniBoxHandoff.shared.sendImageForAnalysis(payload)
+        if !handled {
+            ToastHUD.shared.show(
+                title: "Prism is not enabled",
+                subtitle: "Enable Prism in MiniBox to analyze screenshots",
+                symbolName: "exclamationmark.triangle.fill",
+                accent: MiniBoxTheme.signalAmber,
+                duration: 2.5
+            )
+        }
     }
 
     private func pickFolder() {

@@ -7,6 +7,29 @@ public struct IngestedText: Equatable, Sendable {
     public let text: String
     public let sourceAppName: String
     public let method: String
+    public let imagePNGData: Data?
+    public let imagePixelSize: CGSize?
+
+    public init(
+        text: String,
+        sourceAppName: String,
+        method: String,
+        imagePNGData: Data? = nil,
+        imagePixelSize: CGSize? = nil
+    ) {
+        self.text = text
+        self.sourceAppName = sourceAppName
+        self.method = method
+        self.imagePNGData = imagePNGData
+        self.imagePixelSize = imagePixelSize
+    }
+
+    public var hasImage: Bool {
+        if let data = imagePNGData, !data.isEmpty {
+            return true
+        }
+        return false
+    }
 
     public var wordCount: Int {
         text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count

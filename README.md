@@ -41,6 +41,20 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
   - **L3 · Agent & MCP** (default: **Codex CLI** `gpt-6-luna` `effort: medium` — also supports **Claude Code CLI**, **Pi CLI**, **OpenAI-Compatible HTTP**, and **Custom CLI** harnesses!)
 - **Built-in Benchmark Lab**: run curated summary & diagram benchmarks across multiple `(Harness, Model, Effort)` profiles inside Prism to compare TTFT, total latency, and structural validity on your own Mac.
 - **URL scheme triggers**: `open minibox://run/prism`, `open minibox://run/prism.clipboard`.
+- **Snap → Ask Prism (Local Vision)**: press `⌘I` on any SnapShot capture (or click **Ask Prism** in the Gallery) to analyze screenshots, dashboards, stack traces, or slides directly on your local Vision-enabled Splash model.
+- **De-Slop Decision Card & Auto-Visual**: 1-click **De-Slop** separates dense AI text into *Decisions Needed × Hard Facts × Hidden Risks*; **Auto-Visual** picks the best mental model (Comparison Matrix, Timeline, Mermaid Diagram, or KPI Card) automatically.
+
+### 3. Digest (Silent Reading Queue & 1-Page Executive Briefing)
+
+- **Zero-interruption drop (`⌘⇧D`)**: drop long PRs, RFCs, Slack threads, or AI reports into a silent background queue without stealing focus.
+- **Local background triage**: processes items locally on Splash (`$0` cost, 1M context) into **Act Today**, **Decide**, and **FYI** cards, and synthesizes a calm **1-Page Executive Briefing** across your whole queue.
+- **URL scheme triggers**: `open minibox://run/digest`, `open minibox://run/digest.briefing`.
+
+### 4. AudioBrief (30-Second Spoken Briefing)
+
+- **Rest your eyes (`⌘⇧L`)**: highlight any wall of text and listen to a natural, colleague-style 25–40s spoken briefing via local Splash + the highest-quality installed macOS voice (automatic `PT-BR` / `EN` language detection).
+- **Floating Mini-Player HUD**: Play/Pause, Restart, Stop, speed toggle (`1.0×` / `1.2×` / `1.4×`), live progress bar, and collapsible script transcript.
+- **URL scheme triggers**: `open minibox://run/audiobrief`, `open minibox://run/audiobrief.toggle`.
 
 ## Requirements
 
@@ -94,9 +108,11 @@ Wire the new module into `Package.swift` and `Sources/MiniBoxCatalog/MiniBoxCata
 
 ```
 Sources/
-├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniAppRegistry, ContractValidator, HotkeyManager, ToastHUD, Permissions
-├── SnapShotTool/     # Mini-app #1: SnapShot capture, renderer, overlay canvas, toolbar, storage & gallery
-├── PrismTool/        # Mini-app #2: Prism selected-text AI card, Mermaid/HTML visual canvas, L1/L2/L3 harness router & Benchmark Lab
+├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniBoxHandoff bus, MiniAppRegistry, ContractValidator, HotkeyManager, ToastHUD, Permissions
+├── SnapShotTool/     # Mini-app #1: SnapShot capture, renderer, overlay canvas, toolbar, storage, gallery & Ask Prism (⌘I)
+├── PrismTool/        # Mini-app #2: Prism selected-text/Vision AI card, De-Slop Decision Card, Auto-Visual canvas, L1/L2/L3 harness router & Benchmark Lab
+├── DigestTool/       # Mini-app #3: Digest silent reading queue (⌘⇧D) & 1-page Executive Briefing
+├── AudioBriefTool/   # Mini-app #4: AudioBrief 30s spoken briefing (⌘⇧L) & floating mini-player HUD
 ├── MiniBoxCatalog/   # Single testable registration catalog for all mini-apps
 └── MiniBoxApp/       # Host shell: Menu Bar item, native sidebar Hub, Settings & Shortcut Recorder
 ```

@@ -1,0 +1,220 @@
+import Foundation
+import Observation
+
+private struct DigestPersistencePayload: Codable, Sendable {
+    var items: [DigestItem]
+    var latestBriefing: ExecutiveBriefing?
+}
+
+@MainActor
+@Observable
+public final class DigestStore {
+    public static let shared = DigestStore()
+
+    public private(set) var items: [DigestItem] = []
+    public private(set) var latestBriefing: ExecutiveBriefing?
+    public var isGeneratingBriefing: Bool = false
+    public var briefingError: String?
+    public var activeTab: DigestTab = .queue
+
+    public let storageURL: URL
+
+    public static var defaultStorageURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("MiniBox", isDirectory: true)
+            .appendingPathComponent("digest-queue.json", isDirectory: false)
+    }
+
+    public init(storageURL: URL = DigestStore.defaultStorageURL) {
+        self.storageURL = storageURL
+        load()
+    }
+
+    // MARK: - Queries
+
+    public var activeItems: [DigestItem] {
+        items
+            .filter { !$0.isArchived }
+            .sorted { lhs, rhs in
+                if lhs.priority.sortOrder != rhs.priority.sortOrder {
+                    return lhs.priority.sortOrder < rhs.priority.sortOrder
+                }
+                return lhs.createdAt > rhs.createdAt
+            }
+    }
+
+    public var archivedItems: [DigestItem] {
+        items
+            .filter(\.isArchived)
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    public var processingCount: Int {
+        items.filter { !$0.isArchived && $0.status == .processing }.count
+    }
+
+    public func item(withID id: UUID) -> DigestItem? {
+        items.first(where: { $0.id == id })
+    }
+
+    public func count(for filter: DigestQueueFilter) -> Int {
+        switch filter {
+        case .all:
+            return items.filter { !$0.isArchived }.count
+        case .actToday:
+            return items.filter { !$0.isArchived && $0.priority == .actToday }.count
+        case .decide:
+            return items.filter { !$0.isArchived && $0.priority == .decide }.count
+        case .fyi:
+            return items.filter { !$0.isArchived && $0.priority == .fyi }.count
+        case .archived:
+            return items.filter(\.isArchived).count
+        }
+    }
+
+    public func filteredItems(for filter: DigestQueueFilter) -> [DigestItem] {
+        switch filter {
+        case .all:
+            return activeItems
+        case .actToday:
+            return activeItems.filter { $0.priority == .actToday }
+        case .decide:
+            return activeItems.filter { $0.priority == .decide }
+        case .fyi:
+            return activeItems.filter { $0.priority == .fyi }
+        case .archived:
+            return archivedItems
+        }
+    }
+
+    // MARK: - Mutations
+
+    @discardableResult
+    public func enqueue(
+        rawText: String,
+        sourceName: String = "Clipboard",
+        status: DigestItemStatus = .queued
+    ) -> DigestItem {
+        let cleaned = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let item = DigestItem(
+            sourceName: sourceName,
+            rawText: cleaned,
+            title: DigestItem.provisionalTitle(from: cleaned),
+            status: status
+        )
+        items.insert(item, at: 0)
+        persist()
+        return item
+    }
+
+    public func update(_ updated: DigestItem) {
+        guard let index = items.firstIndex(where: { $0.id == updated.id }) else { return }
+        items[index] = updated
+        persist()
+    }
+
+    public func updateItem(id: UUID, _ mutate: (inout DigestItem) -> Void) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        var copy = items[index]
+        mutate(&copy)
+        items[index] = copy
+        persist()
+    }
+
+    public func markProcessing(id: UUID) {
+        updateItem(id: id) { item in
+            item.status = .processing
+            item.errorMessage = nil
+        }
+    }
+
+    public func applyAnalysis(_ analysis: DigestAnalysis, to id: UUID) {
+        updateItem(id: id) { item in
+            item.title = analysis.title
+            item.priority = analysis.priority
+            item.tldr = analysis.tldr
+            item.keyPoints = analysis.keyPoints
+            item.actionRequired = analysis.actionRequired
+            item.status = .ready
+            item.errorMessage = nil
+        }
+    }
+
+    public func markFailed(id: UUID, errorMessage: String) {
+        updateItem(id: id) { item in
+            item.status = .failed
+            item.errorMessage = errorMessage
+        }
+    }
+
+    public func archive(id: UUID) {
+        updateItem(id: id) { item in
+            item.isArchived = true
+        }
+    }
+
+    public func unarchive(id: UUID) {
+        updateItem(id: id) { item in
+            item.isArchived = false
+        }
+    }
+
+    public func delete(id: UUID) {
+        items.removeAll(where: { $0.id == id })
+        persist()
+    }
+
+    public func clearArchived() {
+        items.removeAll(where: \.isArchived)
+        persist()
+    }
+
+    public func saveBriefing(_ briefing: ExecutiveBriefing) {
+        latestBriefing = briefing
+        briefingError = nil
+        persist()
+    }
+
+    public func clearBriefing() {
+        latestBriefing = nil
+        briefingError = nil
+        persist()
+    }
+
+    public func reload() {
+        load()
+    }
+
+    // MARK: - Persistence
+
+    private func load() {
+        guard FileManager.default.fileExists(atPath: storageURL.path),
+              let data = try? Data(contentsOf: storageURL) else {
+            items = []
+            latestBriefing = nil
+            return
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let payload = try? decoder.decode(DigestPersistencePayload.self, from: data) {
+            items = payload.items
+            latestBriefing = payload.latestBriefing
+        }
+    }
+
+    private func persist() {
+        let dir = storageURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let payload = DigestPersistencePayload(items: items, latestBriefing: latestBriefing)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+
+        guard let data = try? encoder.encode(payload) else { return }
+        try? data.write(to: storageURL, options: .atomic)
+    }
+}

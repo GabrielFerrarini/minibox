@@ -11,6 +11,8 @@ let package = Package(
         .library(name: "MiniBoxCatalog", targets: ["MiniBoxCatalog"]),
         .library(name: "SnapShotTool", targets: ["SnapShotTool"]),
         .library(name: "PrismTool", targets: ["PrismTool"]),
+        .library(name: "DigestTool", targets: ["DigestTool"]),
+        .library(name: "AudioBriefTool", targets: ["AudioBriefTool"]),
         .executable(name: "MiniBox", targets: ["MiniBoxApp"])
     ],
     targets: [
@@ -49,11 +51,37 @@ let package = Package(
             ]
         ),
         .target(
+            name: "DigestTool",
+            dependencies: ["MiniBoxCore"],
+            path: "Sources/DigestTool",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("ApplicationServices")
+            ]
+        ),
+        .target(
+            name: "AudioBriefTool",
+            dependencies: ["MiniBoxCore"],
+            path: "Sources/AudioBriefTool",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("NaturalLanguage"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("ApplicationServices")
+            ]
+        ),
+        .target(
             name: "MiniBoxCatalog",
             dependencies: [
                 "MiniBoxCore",
                 "SnapShotTool",
-                "PrismTool"
+                "PrismTool",
+                "DigestTool",
+                "AudioBriefTool"
             ],
             path: "Sources/MiniBoxCatalog"
         ),
@@ -63,7 +91,9 @@ let package = Package(
                 "MiniBoxCore",
                 "MiniBoxCatalog",
                 "SnapShotTool",
-                "PrismTool"
+                "PrismTool",
+                "DigestTool",
+                "AudioBriefTool"
             ],
             path: "Sources/MiniBoxApp",
             linkerSettings: [
@@ -78,7 +108,9 @@ let package = Package(
                 "MiniBoxCore",
                 "MiniBoxCatalog",
                 "SnapShotTool",
-                "PrismTool"
+                "PrismTool",
+                "DigestTool",
+                "AudioBriefTool"
             ],
             path: "Tests/MiniBoxTests"
         )

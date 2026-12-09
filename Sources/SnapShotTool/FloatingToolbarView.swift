@@ -24,6 +24,7 @@ public final class CaptureToolbarState {
     public var onCopy: (@MainActor () -> Void)?
     public var onSave: (@MainActor () -> Void)?
     public var onPin: (@MainActor () -> Void)?
+    public var onAskPrism: (@MainActor () -> Void)?
     public var onCancel: (@MainActor () -> Void)?
 
     public init() {}
@@ -91,6 +92,14 @@ struct FloatingToolbarView: View {
                     state.onSave?()
                 }
 
+                HUDActionButton(
+                    symbol: "sparkles",
+                    tooltip: "Ask Prism (⌘I)",
+                    tint: Color(red: 0.64, green: 0.58, blue: 1.0)
+                ) {
+                    state.onAskPrism?()
+                }
+
                 MiniAppActionButton(
                     "Copy",
                     symbolName: "doc.on.doc.fill",
@@ -151,6 +160,7 @@ struct FloatingToolbarView: View {
 
                 HStack(spacing: 8) {
                     hudShortcutHint("↵", label: "Copy")
+                    hudShortcutHint("⌘I", label: "Prism")
                     hudShortcutHint("⌘S", label: "Save")
                     hudShortcutHint("Esc", label: "Cancel")
                 }

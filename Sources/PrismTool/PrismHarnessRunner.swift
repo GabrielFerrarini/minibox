@@ -26,11 +26,47 @@ public enum PrismRunnerError: Error, LocalizedError, Sendable {
     }
 }
 
+public enum PrismMultimodalPayloadBuilder {
+    /// Encodes raw PNG bytes into a standard OpenAI-compatible base64 data URI.
+    public static func pngDataURI(from pngData: Data) -> String {
+        "data:image/png;base64,\(pngData.base64EncodedString())"
+    }
+
+    /// Builds an OpenAI chat `user` message dictionary.
+    /// When `imagePNGData` is non-empty, emits multimodal content parts (`text` + `image_url`).
+    public static func openAIUserMessage(text: String, imagePNGData: Data?) -> [String: Any] {
+        if let imagePNGData, !imagePNGData.isEmpty {
+            let parts: [[String: Any]] = [
+                ["type": "text", "text": text],
+                [
+                    "type": "image_url",
+                    "image_url": ["url": pngDataURI(from: imagePNGData)]
+                ]
+            ]
+            return ["role": "user", "content": parts]
+        }
+        return ["role": "user", "content": text]
+    }
+
+    /// Builds the full `[system, user]` message list for OpenAI-compatible chat completions.
+    public static func openAIChatMessages(
+        system: String,
+        user: String,
+        imagePNGData: Data?
+    ) -> [[String: Any]] {
+        [
+            ["role": "system", "content": system],
+            openAIUserMessage(text: user, imagePNGData: imagePNGData)
+        ]
+    }
+}
+
 public enum PrismPromptBuilder {
     public static func systemPrompt(
         for tier: PrismTier,
         hasUserInstruction: Bool = false,
-        activeModelLabel: String? = nil
+        activeModelLabel: String? = nil,
+        hasImage: Bool = false
     ) -> String {
         let identityLine = activeModelLabel.map {
             "Runtime identity (only mention if the user asks): You are running inside MiniBox Prism via \($0)."
@@ -41,13 +77,24 @@ public enum PrismPromptBuilder {
             You are Prism, a direct, helpful macOS AI assistant inside MiniBox.
             \(identityLine)
             Answer the user's question or request directly, clearly, and concisely in the SAME language as the user's request.
-            Use the selected text as context when relevant; if the user asks a general question (e.g. about your model or something outside the snippet), answer directly without forcing a summary of the snippet.
+            Use the provided \(hasImage ? "screenshot and context" : "selected text") when relevant; if the user asks a general question (e.g. about your model or something outside the snippet), answer directly without forcing a summary of the snippet.
             Use clean Markdown (short paragraphs, bullet points, or code blocks when useful). No filler.
             """
         }
 
         switch tier {
         case .quickSummary:
+            if hasImage {
+                return """
+                You are Prism Vision, a razor-sharp macOS visual analysis assistant inside MiniBox.
+                \(identityLine)
+                Given a captured screenshot (reply in the SAME language as the visible content unless asked otherwise), return a clean, scannable Markdown analysis:
+                - Start with a single bold **TL;DR:** sentence (max 25 words) describing what is shown.
+                - Follow with 3–5 crisp bullet points extracting key text, metrics, UI state, errors, or decisions visible in the image.
+                - If the screenshot shows an error, code, or actionable issue, add a short **Next step:** line.
+                Be direct. No filler, no preamble, no meta-commentary.
+                """
+            }
             return """
             You are Prism, a razor-sharp macOS reading assistant inside MiniBox.
             \(identityLine)
@@ -60,18 +107,18 @@ public enum PrismPromptBuilder {
 
         case .visualCanvas:
             return """
-            You are Prism Visual Studio inside MiniBox. Your job is to turn the user's selected text and request into a clean, immediately renderable visual artifact.
+            You are Prism Visual Studio inside MiniBox. Your job is to turn the user's \(hasImage ? "screenshot, context," : "selected text") and request into a clean, immediately renderable visual artifact.
             \(identityLine)
             Rules:
             - Prefer a single fenced ```mermaid code block for flowcharts, architecture, sequences, state machines, or timelines.
             - In Mermaid, ALWAYS wrap node labels containing parentheses, colons, brackets, or punctuation in double quotes, e.g. A["Client (macOS)"]. Avoid HTML tags in Mermaid labels.
-            - If the user asks for a comparison card, dashboard, chart, or custom visual layout, output a single self-contained ```html code block (dark macOS aesthetic, clean system-ui typography, inline CSS/SVG, zero external JS required).
+            - If the user asks for a comparison card, dashboard, chart, timeline card, or custom visual layout, output a single self-contained ```html code block (dark macOS aesthetic, clean system-ui typography, inline CSS/SVG, zero external JS required).
             - Optionally include a 1–2 line caption above the fenced block. Keep output crisp and syntactically valid.
             """
 
         case .agentAction:
             return """
-            You are a focused AI agent invoked by MiniBox Prism on selected text from the user's screen.
+            You are a focused AI agent invoked by MiniBox Prism on \(hasImage ? "a screenshot" : "selected text") from the user's screen.
             \(identityLine)
             Execute the user's requested action concisely and accurately in the user's language. Use available MCP tools when genuinely needed.
             Return clean Markdown with the result (and if a diagram or visual helps, include a fenced ```mermaid or ```html block).
@@ -82,7 +129,8 @@ public enum PrismPromptBuilder {
     public static func userPrompt(
         selectedText: String,
         instruction: String?,
-        priorTurns: [(question: String, answer: String)] = []
+        priorTurns: [(question: String, answer: String)] = [],
+        hasImage: Bool = false
     ) -> String {
         var historySection = ""
         if !priorTurns.isEmpty {
@@ -96,7 +144,15 @@ public enum PrismPromptBuilder {
             """
         }
 
+        let trimmedText = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+
         if let instruction, !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if hasImage && trimmedText.isEmpty {
+                return """
+                \(historySection)USER REQUEST (referring to the attached screenshot):
+                \(instruction)
+                """
+            }
             return """
             \(historySection)USER REQUEST:
             \(instruction)
@@ -107,6 +163,20 @@ public enum PrismPromptBuilder {
             \"\"\"
             """
         }
+
+        if hasImage {
+            if trimmedText.isEmpty {
+                return "\(historySection)Analyze the attached screenshot and return a crisp summary of the most important information."
+            }
+            return """
+            \(historySection)Analyze the attached screenshot together with this context:
+
+            \"\"\"
+            \(selectedText)
+            \"\"\"
+            """
+        }
+
         return """
         Summarize the following selected text:
 
@@ -130,6 +200,7 @@ public actor PrismHarnessRunner {
         selectedText: String,
         instruction: String? = nil,
         priorTurns: [(question: String, answer: String)] = [],
+        imagePNGData: Data? = nil,
         onStatus: (@Sendable (String) -> Void)? = nil,
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> PrismExecutionResult {
@@ -141,16 +212,19 @@ public actor PrismHarnessRunner {
             }
         }
 
+        let hasImage = !(imagePNGData?.isEmpty ?? true)
         let hasInstruction = !(instruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let system = PrismPromptBuilder.systemPrompt(
             for: tier,
             hasUserInstruction: hasInstruction,
-            activeModelLabel: "\(effectiveProfile.backend.displayName) — model `\(effectiveProfile.model)` (effort: \(effectiveProfile.effort.label))"
+            activeModelLabel: "\(effectiveProfile.backend.displayName) — model `\(effectiveProfile.model)` (effort: \(effectiveProfile.effort.label))",
+            hasImage: hasImage
         )
         let user = PrismPromptBuilder.userPrompt(
             selectedText: selectedText,
             instruction: instruction,
-            priorTurns: priorTurns
+            priorTurns: priorTurns,
+            hasImage: hasImage
         )
         let startTime = ContinuousClock.now
 
@@ -161,6 +235,7 @@ public actor PrismHarnessRunner {
                 profile: effectiveProfile,
                 system: system,
                 user: user,
+                imagePNGData: imagePNGData,
                 startTime: startTime,
                 onStatus: onStatus,
                 onPartial: onPartial
@@ -172,6 +247,7 @@ public actor PrismHarnessRunner {
                 profile: effectiveProfile,
                 system: system,
                 user: user,
+                imagePNGData: imagePNGData,
                 startTime: startTime,
                 onPartial: onPartial
             )
@@ -204,6 +280,7 @@ public actor PrismHarnessRunner {
                 profile: effectiveProfile,
                 system: system,
                 user: user,
+                imagePNGData: imagePNGData,
                 startTime: startTime,
                 onPartial: onPartial
             )
@@ -215,11 +292,13 @@ public actor PrismHarnessRunner {
             throw PrismRunnerError.emptyResponse
         }
         let artifact = PrismOutputParser.extractVisualArtifact(from: cleaned)
+        let deSlopReport = PrismDeSlopParser.parse(cleaned)
 
         return PrismExecutionResult(
             rawOutput: raw,
             cleanedMarkdown: cleaned,
             visualArtifact: artifact,
+            deSlopReport: deSlopReport,
             ttftMs: ttftMs,
             totalMs: totalMs,
             profile: effectiveProfile,
@@ -250,6 +329,7 @@ public actor PrismHarnessRunner {
         profile: PrismProfile,
         system: String,
         user: String,
+        imagePNGData: Data?,
         startTime: ContinuousClock.Instant,
         onStatus: (@Sendable (String) -> Void)?,
         onPartial: (@Sendable (String) -> Void)?
@@ -272,10 +352,11 @@ public actor PrismHarnessRunner {
             "model": resolvedModel,
             "stream": true,
             "temperature": 0.3,
-            "messages": [
-                ["role": "system", "content": system],
-                ["role": "user", "content": user]
-            ]
+            "messages": PrismMultimodalPayloadBuilder.openAIChatMessages(
+                system: system,
+                user: user,
+                imagePNGData: imagePNGData
+            )
         ]
 
         // Effort / thinking control for Splash & OpenAI-compatible servers
@@ -368,6 +449,7 @@ public actor PrismHarnessRunner {
         profile: PrismProfile,
         system: String,
         user: String,
+        imagePNGData: Data?,
         startTime: ContinuousClock.Instant,
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> (String, Int) {
@@ -375,6 +457,19 @@ public actor PrismHarnessRunner {
         let outFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("prism-codex-\(UUID().uuidString).txt")
         defer { try? FileManager.default.removeItem(at: outFile) }
+
+        var tempImageFile: URL?
+        if let imagePNGData, !imagePNGData.isEmpty {
+            let imgURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("prism-codex-img-\(UUID().uuidString).png")
+            try imagePNGData.write(to: imgURL, options: .atomic)
+            tempImageFile = imgURL
+        }
+        defer {
+            if let tempImageFile {
+                try? FileManager.default.removeItem(at: tempImageFile)
+            }
+        }
 
         let effortValue: String
         switch profile.effort {
@@ -391,6 +486,9 @@ public actor PrismHarnessRunner {
             "-o", outFile.path,
             "-c", "model_reasoning_effort=\"\(effortValue)\""
         ]
+        if let tempImageFile {
+            args.append(contentsOf: ["-i", tempImageFile.path])
+        }
         if !profile.model.isEmpty && profile.model != "default" && profile.model != "auto" {
             args.append(contentsOf: ["-m", profile.model])
         }
@@ -499,6 +597,7 @@ public actor PrismHarnessRunner {
         profile: PrismProfile,
         system: String,
         user: String,
+        imagePNGData: Data?,
         startTime: ContinuousClock.Instant,
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> (String, Int) {
@@ -512,11 +611,27 @@ public actor PrismHarnessRunner {
         try fullPrompt.write(to: promptFile, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: promptFile) }
 
-        let envExtra: [String: String] = [
+        var tempImageFile: URL?
+        if let imagePNGData, !imagePNGData.isEmpty {
+            let imgURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("prism-custom-img-\(UUID().uuidString).png")
+            try imagePNGData.write(to: imgURL, options: .atomic)
+            tempImageFile = imgURL
+        }
+        defer {
+            if let tempImageFile {
+                try? FileManager.default.removeItem(at: tempImageFile)
+            }
+        }
+
+        var envExtra: [String: String] = [
             "PRISM_PROMPT_FILE": promptFile.path,
             "PRISM_MODEL": profile.model,
             "PRISM_EFFORT": profile.effort.rawValue
         ]
+        if let tempImageFile {
+            envExtra["PRISM_IMAGE_FILE"] = tempImageFile.path
+        }
 
         let (stdout, stderr, status, firstByteMs) = try await runProcess(
             executablePath: "/bin/zsh",

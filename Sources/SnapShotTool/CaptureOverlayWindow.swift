@@ -279,6 +279,40 @@ public final class CaptureOverlayController: CaptureCanvasDelegate {
         )
     }
 
+    public func canvas(_ canvas: CaptureCanvasView, didRequestAskPrism image: CGImage, pixelSize: CGSize) {
+        _ = SnapShotStorage.shared.autoSaveIfEnabled(image)
+        onCaptureCompleted?(image)
+        let pngData = AnnotationRenderer.pngData(from: image)
+        dismissAll()
+
+        guard let pngData else {
+            ToastHUD.shared.show(
+                title: "Unable to Encode Screenshot",
+                symbolName: "exclamationmark.triangle.fill",
+                accent: MiniBoxTheme.signalAmber,
+                duration: 2.5
+            )
+            return
+        }
+
+        let payload = ImageHandoffPayload(
+            pngData: pngData,
+            pixelWidth: image.width,
+            pixelHeight: image.height,
+            sourceName: "SnapShot"
+        )
+        let handled = MiniBoxHandoff.shared.sendImageForAnalysis(payload)
+        if !handled {
+            ToastHUD.shared.show(
+                title: "Prism is not enabled",
+                subtitle: "Enable Prism in MiniBox to analyze screenshots",
+                symbolName: "exclamationmark.triangle.fill",
+                accent: MiniBoxTheme.signalAmber,
+                duration: 2.5
+            )
+        }
+    }
+
     public func canvasDidCancel(_ canvas: CaptureCanvasView) {
         dismissAll()
     }

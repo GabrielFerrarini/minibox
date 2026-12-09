@@ -1,0 +1,612 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+import Foundation
+import NaturalLanguage
+import Observation
+import SwiftUI
+
+// MARK: - Brand Accent & Scoped Preference Keys (Rule R06)
+
+public enum AudioBriefTheme {
+    /// Warm Amber — AudioBrief's signature accent color.
+    public static let accent = Color(red: 0.96, green: 0.62, blue: 0.12)
+    public static let accentDeep = Color(red: 0.82, green: 0.47, blue: 0.07)
+}
+
+public enum AudioBriefDefaultsKey {
+    public static let endpointURL = "minibox.audiobrief.endpointURL"
+    public static let voiceIdentifier = "minibox.audiobrief.voiceIdentifier"
+    public static let rate = "minibox.audiobrief.rate"
+    public static let targetSeconds = "minibox.audiobrief.targetSeconds"
+    public static let history = "minibox.audiobrief.history"
+}
+
+// MARK: - Presets
+
+public enum AudioBriefLengthPreset: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case quick = 20
+    case standard = 30
+    case detailed = 45
+
+    public var id: Int { rawValue }
+
+    public var label: String {
+        "\(rawValue)s"
+    }
+
+    public var title: String {
+        switch self {
+        case .quick: return "Quick · 20s"
+        case .standard: return "Standard · 30s"
+        case .detailed: return "Detailed · 45s"
+        }
+    }
+
+    public var wordRange: ClosedRange<Int> {
+        switch self {
+        case .quick: return 45...65
+        case .standard: return 60...95
+        case .detailed: return 100...135
+        }
+    }
+
+    public static func nearest(to seconds: Int) -> AudioBriefLengthPreset {
+        if seconds <= 24 { return .quick }
+        if seconds >= 38 { return .detailed }
+        return .standard
+    }
+}
+
+public enum AudioBriefSpeedPreset: Double, CaseIterable, Identifiable, Sendable {
+    case normal = 1.0
+    case brisk = 1.2
+    case fast = 1.4
+
+    public var id: Double { rawValue }
+
+    public var label: String {
+        switch self {
+        case .normal: return "1.0×"
+        case .brisk: return "1.2×"
+        case .fast: return "1.4×"
+        }
+    }
+
+    /// Maps logical playback multiplier to `AVSpeechUtterance.rate` (default natural pace = 0.52).
+    public var speechRate: Float {
+        switch self {
+        case .normal: return 0.52
+        case .brisk: return 0.58
+        case .fast: return 0.64
+        }
+    }
+
+    public var next: AudioBriefSpeedPreset {
+        switch self {
+        case .normal: return .brisk
+        case .brisk: return .fast
+        case .fast: return .normal
+        }
+    }
+
+    public static func nearest(forRate rate: Float) -> AudioBriefSpeedPreset {
+        if rate < 0.55 { return .normal }
+        if rate < 0.61 { return .brisk }
+        return .fast
+    }
+}
+
+// MARK: - Core Data Models
+
+public struct AudioBriefInput: Equatable, Sendable {
+    public let text: String
+    public let sourceAppName: String
+    public let captureMethod: String
+
+    public init(text: String, sourceAppName: String, captureMethod: String) {
+        self.text = text
+        self.sourceAppName = sourceAppName
+        self.captureMethod = captureMethod
+    }
+
+    public var wordCount: Int {
+        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+    }
+
+    public var charCount: Int {
+        text.count
+    }
+}
+
+public struct AudioBriefRecord: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public let createdAt: Date
+    public let sourceAppName: String
+    public let sourcePreview: String
+    public let originalText: String
+    public let script: String
+    public let languageCode: String
+    public let estimatedSeconds: Int
+    public let usedFallback: Bool
+    public let modelLabel: String?
+
+    public init(
+        id: UUID = UUID(),
+        createdAt: Date = Date(),
+        sourceAppName: String,
+        sourcePreview: String? = nil,
+        originalText: String,
+        script: String,
+        languageCode: String,
+        estimatedSeconds: Int,
+        usedFallback: Bool = false,
+        modelLabel: String? = nil
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.sourceAppName = sourceAppName
+        let trimmed = originalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sourcePreview = sourcePreview ?? String(trimmed.prefix(140))
+        self.originalText = originalText
+        self.script = script
+        self.languageCode = languageCode
+        self.estimatedSeconds = estimatedSeconds
+        self.usedFallback = usedFallback
+        self.modelLabel = modelLabel
+    }
+
+    public var languageBadge: String {
+        AudioBriefLanguageDetector.displayBadge(for: languageCode)
+    }
+
+    public var wordCount: Int {
+        script.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+    }
+}
+
+// MARK: - Scoped Persistent Config & History Store
+
+@MainActor
+@Observable
+public final class AudioBriefConfigStore {
+    public static let shared = AudioBriefConfigStore()
+
+    public nonisolated static let defaultEndpointURL = "http://127.0.0.1:8000/v1"
+    public nonisolated static let defaultRate: Float = 0.52
+    public nonisolated static let defaultTargetSeconds: Int = 30
+    public nonisolated static let maxHistoryCount: Int = 10
+
+    public var endpointURL: String {
+        didSet {
+            defaults.set(endpointURL, forKey: AudioBriefDefaultsKey.endpointURL)
+        }
+    }
+
+    public var voiceIdentifier: String {
+        didSet {
+            defaults.set(voiceIdentifier, forKey: AudioBriefDefaultsKey.voiceIdentifier)
+        }
+    }
+
+    public var rate: Float {
+        didSet {
+            let clamped = min(max(rate, 0.35), 0.72)
+            if clamped != rate {
+                rate = clamped
+                return
+            }
+            defaults.set(clamped, forKey: AudioBriefDefaultsKey.rate)
+        }
+    }
+
+    public var targetSeconds: Int {
+        didSet {
+            let clamped = min(max(targetSeconds, 15), 60)
+            if clamped != targetSeconds {
+                targetSeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: AudioBriefDefaultsKey.targetSeconds)
+        }
+    }
+
+    public var history: [AudioBriefRecord] {
+        didSet {
+            saveHistory()
+        }
+    }
+
+    public var lengthPreset: AudioBriefLengthPreset {
+        get { AudioBriefLengthPreset.nearest(to: targetSeconds) }
+        set { targetSeconds = newValue.rawValue }
+    }
+
+    public var speedPreset: AudioBriefSpeedPreset {
+        get { AudioBriefSpeedPreset.nearest(forRate: rate) }
+        set { rate = newValue.speechRate }
+    }
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+
+        let storedEndpoint = defaults.string(forKey: AudioBriefDefaultsKey.endpointURL)
+        self.endpointURL = (storedEndpoint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? storedEndpoint!
+            : Self.defaultEndpointURL
+
+        self.voiceIdentifier = defaults.string(forKey: AudioBriefDefaultsKey.voiceIdentifier) ?? ""
+
+        if defaults.object(forKey: AudioBriefDefaultsKey.rate) != nil {
+            let savedRate = defaults.float(forKey: AudioBriefDefaultsKey.rate)
+            self.rate = savedRate > 0 ? min(max(savedRate, 0.35), 0.72) : Self.defaultRate
+        } else {
+            self.rate = Self.defaultRate
+        }
+
+        if defaults.object(forKey: AudioBriefDefaultsKey.targetSeconds) != nil {
+            let savedSeconds = defaults.integer(forKey: AudioBriefDefaultsKey.targetSeconds)
+            self.targetSeconds = savedSeconds > 0 ? min(max(savedSeconds, 15), 60) : Self.defaultTargetSeconds
+        } else {
+            self.targetSeconds = Self.defaultTargetSeconds
+        }
+
+        if let data = defaults.data(forKey: AudioBriefDefaultsKey.history),
+           let decoded = try? JSONDecoder().decode([AudioBriefRecord].self, from: data) {
+            self.history = Array(decoded.prefix(Self.maxHistoryCount))
+        } else {
+            self.history = []
+        }
+    }
+
+    public func recordBriefing(_ record: AudioBriefRecord) {
+        var updated = history.filter { $0.id != record.id }
+        updated.insert(record, at: 0)
+        if updated.count > Self.maxHistoryCount {
+            updated = Array(updated.prefix(Self.maxHistoryCount))
+        }
+        history = updated
+    }
+
+    public func removeBriefing(id: UUID) {
+        history.removeAll(where: { $0.id == id })
+    }
+
+    public func clearHistory() {
+        history = []
+    }
+
+    public func resetDefaults() {
+        endpointURL = Self.defaultEndpointURL
+        voiceIdentifier = ""
+        rate = Self.defaultRate
+        targetSeconds = Self.defaultTargetSeconds
+    }
+
+    private func saveHistory() {
+        if let encoded = try? JSONEncoder().encode(history) {
+            defaults.set(encoded, forKey: AudioBriefDefaultsKey.history)
+        }
+    }
+}
+
+// MARK: - Pure Speech Sanitizer
+
+public enum AudioBriefSanitizer {
+    /// Removes `<think>...</think>` reasoning blocks emitted by local reasoning models.
+    public static func stripThinkBlocks(_ input: String) -> String {
+        var result = input
+        while let start = result.range(of: "<think>", options: .caseInsensitive),
+              let end = result.range(of: "</think>", options: .caseInsensitive, range: start.upperBound..<result.endIndex) {
+            result.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        if let open = result.range(of: "<think>", options: .caseInsensitive),
+           result.range(of: "</think>", options: .caseInsensitive) == nil {
+            result = String(result[..<open.lowerBound])
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Cleans LLM or raw text into natural spoken prose so macOS TTS never reads markdown symbols,
+    /// `<think>` blocks, URLs, or robotic prefixes aloud.
+    public static func cleanForSpeech(_ text: String) -> String {
+        var s = stripThinkBlocks(text)
+        guard !s.isEmpty else { return "" }
+
+        // 1. Remove fenced code blocks (keep nothing or collapse markers cleanly)
+        s = replaceRegex(in: s, pattern: #"```[a-zA-Z0-9_-]*\n?[\s\S]*?```"#, with: " ")
+        s = s.replacingOccurrences(of: "```", with: "")
+
+        // 2. Replace markdown images ![alt](url) with alt text, and links [label](url) with label
+        s = replaceRegex(in: s, pattern: #"!\[([^\]]*)\]\([^)]+\)"#, with: "$1")
+        s = replaceRegex(in: s, pattern: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1")
+
+        // 3. Remove bare URLs (http://, https://, www.)
+        s = replaceRegex(in: s, pattern: #"https?://[^\s\)\]>\"']+"#, with: "")
+        s = replaceRegex(in: s, pattern: #"\bwww\.[^\s\)\]>\"']+"#, with: "")
+
+        // 4. Strip inline code backticks while preserving the spoken word inside
+        s = replaceRegex(in: s, pattern: #"`([^`]+)`"#, with: "$1")
+        s = s.replacingOccurrences(of: "`", with: "")
+
+        // 5. Strip bold, italic, and strikethrough markers while keeping the text
+        s = replaceRegex(in: s, pattern: #"\*\*([^*]+)\*\*"#, with: "$1")
+        s = replaceRegex(in: s, pattern: #"__([^_]+)__"#, with: "$1")
+        s = replaceRegex(in: s, pattern: #"~~([^~]+)~~"#, with: "$1")
+        s = replaceRegex(in: s, pattern: #"(?<!\w)\*([^*\n]+)\*(?!\w)"#, with: "$1")
+        s = replaceRegex(in: s, pattern: #"(?<!\w)_([^_\n]+)_(?!\w)"#, with: "$1")
+
+        // 6. Clean line-level markdown structures (headings, blockquotes, list bullets, dividers)
+        let rawLines = s.components(separatedBy: .newlines)
+        var spokenLines: [String] = []
+        for rawLine in rawLines {
+            var line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+
+            // Skip horizontal rules like --- or ***
+            if line.range(of: #"^[-*_]{3,}$"#, options: .regularExpression) != nil {
+                continue
+            }
+
+            // Strip leading markdown headers, blockquotes, bullets, and numbered list markers
+            line = replaceRegex(in: line, pattern: #"^#{1,6}\s*"#, with: "")
+            line = replaceRegex(in: line, pattern: #"^>+\s*"#, with: "")
+            line = replaceRegex(in: line, pattern: #"^[-*•▪︎◦]\s+"#, with: "")
+            line = replaceRegex(in: line, pattern: #"^\d{1,3}[\.\)]\s+"#, with: "")
+
+            // Remove stray markdown characters
+            line = line.replacingOccurrences(of: "**", with: "")
+            line = line.replacingOccurrences(of: "##", with: "")
+            line = line.replacingOccurrences(of: "#", with: "")
+            line = line.replacingOccurrences(of: "*", with: "")
+            line = line.replacingOccurrences(of: "|", with: " ")
+
+            // Strip empty brackets/parens left over after URL removal
+            line = replaceRegex(in: line, pattern: #"\(\s*\)"#, with: "")
+            line = replaceRegex(in: line, pattern: #"\[\s*\]"#, with: "")
+            line = replaceRegex(in: line, pattern: #"\s{2,}"#, with: " ")
+                .trimmingCharacters(in: .whitespaces)
+
+            if !line.isEmpty {
+                spokenLines.append(line)
+            }
+        }
+
+        // Join lines cleanly, inserting a period between lines that lack terminal punctuation
+        // so TTS pauses naturally between former bullets or headings.
+        var joined = ""
+        for (idx, line) in spokenLines.enumerated() {
+            if idx > 0 {
+                if let lastChar = joined.last, ".!?…:;".contains(lastChar) {
+                    joined += " "
+                } else {
+                    joined += ". "
+                }
+            }
+            joined += line
+        }
+
+        // 7. Strip robotic summary prefixes at the very beginning
+        joined = replaceRegex(
+            in: joined,
+            pattern: #"^(?:TL;?DR|Summary|Briefing|Resumo|Em resumo)\s*[:\-–—]\s*"#,
+            with: "",
+            caseInsensitive: true
+        )
+
+        // 8. Normalize punctuation spacing and excess whitespace
+        joined = replaceRegex(in: joined, pattern: #"\s+([,.;!?])"#, with: "$1")
+        joined = replaceRegex(in: joined, pattern: #"\.{2,}"#, with: ".")
+        joined = replaceRegex(in: joined, pattern: #"\s+"#, with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return joined
+    }
+
+    /// Produces a clean, speakable trimmed excerpt when local Splash is unavailable.
+    public static func fallbackExcerpt(from text: String, maxWords: Int = 90) -> String {
+        let cleaned = cleanForSpeech(text)
+        let words = cleaned.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+        guard words.count > maxWords else { return cleaned }
+
+        let prefix = words.prefix(maxWords).joined(separator: " ")
+        // Prefer cutting cleanly at the last sentence boundary if it keeps at least 60% of the excerpt.
+        let minBoundary = Int(Double(prefix.count) * 0.6)
+        if let lastSentenceEnd = prefix.lastIndex(where: { ".!?".contains($0) }),
+           prefix.distance(from: prefix.startIndex, to: lastSentenceEnd) >= minBoundary {
+            return String(prefix[...lastSentenceEnd])
+        }
+        return prefix.trimmingCharacters(in: CharacterSet(charactersIn: ",;:")) + "."
+    }
+
+    /// Estimates spoken duration in seconds for a given speech rate (baseline ~155 wpm at rate 0.52).
+    public static func estimateDurationSeconds(for text: String, rate: Float = AudioBriefConfigStore.defaultRate) -> Int {
+        let wordCount = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+        guard wordCount > 0 else { return 0 }
+        let speedMultiplier = max(0.65, Double(rate) / Double(AudioBriefConfigStore.defaultRate))
+        let wordsPerSecond = (155.0 / 60.0) * speedMultiplier
+        return max(3, Int((Double(wordCount) / wordsPerSecond).rounded()))
+    }
+
+    private static func replaceRegex(
+        in input: String,
+        pattern: String,
+        with template: String,
+        caseInsensitive: Bool = false
+    ) -> String {
+        var options: NSRegularExpression.Options = []
+        if caseInsensitive {
+            options.insert(.caseInsensitive)
+        }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else {
+            return input
+        }
+        let range = NSRange(input.startIndex..<input.endIndex, in: input)
+        return regex.stringByReplacingMatches(in: input, options: [], range: range, withTemplate: template)
+    }
+}
+
+// MARK: - Pure Language Detector (NaturalLanguage)
+
+public enum AudioBriefLanguageDetector {
+    /// Detects the dominant spoken language code (e.g. `"pt-BR"` for Portuguese, `"en-US"` for English)
+    /// using Apple's `NaturalLanguage.NLLanguageRecognizer`.
+    public static func detectLanguageCode(for text: String) -> String {
+        let cleaned = AudioBriefSanitizer.cleanForSpeech(text)
+        let sample = cleaned.isEmpty ? text.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !sample.isEmpty else { return "en-US" }
+
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(sample)
+
+        if let dominant = recognizer.dominantLanguage {
+            let hypotheses = recognizer.languageHypotheses(withMaximum: 3)
+            let confidence = hypotheses[dominant] ?? 0
+            if confidence >= 0.45, let mapped = mapToSpeechLocale(dominant) {
+                return mapped
+            }
+        }
+
+        // Lightweight tiebreaker for very short Portuguese/English phrases
+        if looksLikePortuguese(sample) {
+            return "pt-BR"
+        }
+
+        if let dominant = recognizer.dominantLanguage, let mapped = mapToSpeechLocale(dominant) {
+            return mapped
+        }
+
+        return "en-US"
+    }
+
+    public static func displayBadge(for languageCode: String) -> String {
+        let lower = languageCode.lowercased()
+        if lower.hasPrefix("pt") { return "PT-BR" }
+        if lower.hasPrefix("en") { return "EN" }
+        if lower.hasPrefix("es") { return "ES" }
+        if lower.hasPrefix("fr") { return "FR" }
+        if lower.hasPrefix("de") { return "DE" }
+        if lower.hasPrefix("it") { return "IT" }
+        if lower.hasPrefix("ja") { return "JA" }
+        if lower.hasPrefix("ko") { return "KO" }
+        if lower.hasPrefix("zh") { return "ZH" }
+        return languageCode.uppercased()
+    }
+
+    private static func mapToSpeechLocale(_ language: NLLanguage) -> String? {
+        switch language {
+        case .portuguese: return "pt-BR"
+        case .english: return "en-US"
+        case .spanish: return "es-ES"
+        case .french: return "fr-FR"
+        case .german: return "de-DE"
+        case .italian: return "it-IT"
+        case .japanese: return "ja-JP"
+        case .korean: return "ko-KR"
+        case .simplifiedChinese: return "zh-CN"
+        case .traditionalChinese: return "zh-TW"
+        default: return nil
+        }
+    }
+
+    private static func looksLikePortuguese(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let ptMarkers = ["ção", "ções", "não", "você", "também", "está", "então", "para", "como", "isso", "pelo", "pela", "sobre", "aqui"]
+        var hits = 0
+        for marker in ptMarkers where lower.contains(marker) {
+            hits += 1
+        }
+        return hits >= 2
+    }
+}
+
+// MARK: - Self-Contained Text Selection & Clipboard Capture (Rule R01)
+
+@MainActor
+public enum AudioBriefTextIngestor {
+    /// Captures selected text from the frontmost macOS application via Accessibility (`AXSelectedText`)
+    /// with a clipboard-preserving temporary copy fallback for Electron/web surfaces.
+    public static func captureSelectedText() async -> AudioBriefInput? {
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let appName = frontApp?.localizedName ?? "Active App"
+
+        if let axText = readViaAccessibility(),
+           !axText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return AudioBriefInput(text: axText, sourceAppName: appName, captureMethod: "Accessibility")
+        }
+
+        if let copyText = await readViaTemporaryCopy(),
+           !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return AudioBriefInput(text: copyText, sourceAppName: appName, captureMethod: "Selection Copy")
+        }
+
+        return nil
+    }
+
+    /// Reads current plain text from the macOS pasteboard.
+    public static func captureClipboardText() -> AudioBriefInput? {
+        guard let str = NSPasteboard.general.string(forType: .string),
+              !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return AudioBriefInput(text: str, sourceAppName: "Clipboard", captureMethod: "Clipboard")
+    }
+
+    private static func readViaAccessibility() -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        let focusStatus = AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedUIElementAttribute as CFString,
+            &focusedRef
+        )
+        guard focusStatus == .success, let focused = focusedRef else { return nil }
+
+        var selectedRef: CFTypeRef?
+        let selStatus = AXUIElementCopyAttributeValue(
+            focused as! AXUIElement,
+            kAXSelectedTextAttribute as CFString,
+            &selectedRef
+        )
+        guard selStatus == .success, let text = selectedRef as? String else { return nil }
+        return text
+    }
+
+    private static func readViaTemporaryCopy() async -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let pasteboard = NSPasteboard.general
+        let priorChangeCount = pasteboard.changeCount
+        let priorString = pasteboard.string(forType: .string)
+
+        try? await Task.sleep(for: .milliseconds(70))
+        postSyntheticCopy()
+        try? await Task.sleep(for: .milliseconds(120))
+
+        guard pasteboard.changeCount != priorChangeCount else {
+            return nil
+        }
+        let captured = pasteboard.string(forType: .string)
+
+        if let priorString {
+            pasteboard.clearContents()
+            pasteboard.setString(priorString, forType: .string)
+        }
+        return captured
+    }
+
+    private static func postSyntheticCopy() {
+        let source = CGEventSource(stateID: .privateState)
+        let keyCode = CGKeyCode(kVK_ANSI_C)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return
+        }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+    }
+}
