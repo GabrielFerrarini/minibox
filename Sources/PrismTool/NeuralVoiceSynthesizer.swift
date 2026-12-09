@@ -40,12 +40,35 @@ public struct EdgeTTSInvocation: Equatable, Sendable {
 public actor NeuralVoiceSynthesizer {
     public static let shared = NeuralVoiceSynthesizer()
 
+    private var isWarmingEdgeVenv = false
+
     public init() {}
 
-    /// Discovers a runnable `edge-tts` binary directly or via `uv run --no-project --with edge-tts edge-tts`.
+    /// Persistent warm venv path for fast `edge-tts` launches without cold `uv run --with` resolution.
+    public nonisolated static var warmEdgeVenvDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cache/minibox/edge-tts-venv", isDirectory: true)
+    }
+
+    public nonisolated static var warmEdgeBinaryPath: String {
+        warmEdgeVenvDirectory.appendingPathComponent("bin/edge-tts").path
+    }
+
+    /// Discovers a runnable `edge-tts` binary (warm cache venv first, direct CLI second, `uv run` fallback third).
     public nonisolated static func discoverEdgeTTS() -> EdgeTTSInvocation? {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
+
+        // 0. Fastest path: persistent warm MiniBox venv (~150ms launch vs ~1.5s cold `uv run`)
+        let warmBin = warmEdgeBinaryPath
+        if fm.isExecutableFile(atPath: warmBin) {
+            return EdgeTTSInvocation(
+                executablePath: warmBin,
+                baseArguments: [],
+                displayLabel: "edge-tts (warm cache)"
+            )
+        }
+
         let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
         let pathDirs = envPath.split(separator: ":").map(String.init)
 
@@ -73,7 +96,7 @@ public actor NeuralVoiceSynthesizer {
             }
         }
 
-        // 2. Use `uv run --no-project --with edge-tts edge-tts` (same zero-setup path as animated-tour)
+        // 2. Use `uv run --no-project --with edge-tts edge-tts` (zero-setup fallback)
         for dir in searchDirs {
             let candidate = "\(dir)/uv"
             if fm.isExecutableFile(atPath: candidate) {
@@ -86,6 +109,55 @@ public actor NeuralVoiceSynthesizer {
         }
 
         return nil
+    }
+
+    /// Quietly prepares `~/.cache/minibox/edge-tts-venv` in the background when running through `uv`,
+    /// so subsequent Audio Briefs launch `edge-tts` directly without `uv` resolution overhead.
+    private func warmEdgeVenvInBackgroundIfNeeded(uvPath: String) {
+        guard !isWarmingEdgeVenv else { return }
+        guard !FileManager.default.isExecutableFile(atPath: Self.warmEdgeBinaryPath) else { return }
+        isWarmingEdgeVenv = true
+        let venvDir = Self.warmEdgeVenvDirectory
+        let pythonPath = venvDir.appendingPathComponent("bin/python").path
+
+        Task.detached(priority: .utility) { [weak self] in
+            let fm = FileManager.default
+            try? fm.createDirectory(at: venvDir.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+            let venvResult = try? await Self.runDetachedProcess(
+                executablePath: uvPath,
+                arguments: ["venv", "--quiet", venvDir.path]
+            )
+            if venvResult?.exitCode == 0 {
+                _ = try? await Self.runDetachedProcess(
+                    executablePath: uvPath,
+                    arguments: ["pip", "install", "--quiet", "--python", pythonPath, "edge-tts"]
+                )
+            }
+            if let synthesizer = self {
+                await synthesizer.finishWarmingEdgeVenv()
+            }
+        }
+    }
+
+    private func finishWarmingEdgeVenv() {
+        isWarmingEdgeVenv = false
+    }
+
+    private nonisolated static func runDetachedProcess(
+        executablePath: String,
+        arguments: [String]
+    ) async throws -> (exitCode: Int32, stderr: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
+        process.standardOutput = Pipe()
+        let errPipe = Pipe()
+        process.standardError = errPipe
+        try process.run()
+        process.waitUntilExit()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        return (process.terminationStatus, String(data: errData, encoding: .utf8) ?? "")
     }
 
     /// Synthesizes MP3 audio using Microsoft Edge Neural voices (free, no account required).
@@ -125,6 +197,10 @@ public actor NeuralVoiceSynthesizer {
 
         guard let data = try? Data(contentsOf: tempFile), !data.isEmpty else {
             throw NeuralVoiceError.emptyAudio
+        }
+
+        if invocation.displayLabel == "uv + edge-tts" {
+            warmEdgeVenvInBackgroundIfNeeded(uvPath: invocation.executablePath)
         }
 
         return data

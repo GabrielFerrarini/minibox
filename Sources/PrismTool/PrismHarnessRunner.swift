@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 public enum PrismRunnerError: Error, LocalizedError, Sendable {
     case executableNotFound(String)
@@ -26,21 +29,115 @@ public enum PrismRunnerError: Error, LocalizedError, Sendable {
     }
 }
 
+public enum PrismContextBudget {
+    /// Default character budget for local Splash/MLX models (~12k tokens).
+    public static let localMaxCharacters = 48_000
+    /// Default character budget for cloud / CLI harnesses (~40k tokens).
+    public static let remoteMaxCharacters = 160_000
+
+    /// Returns `text` unchanged when within `maxCharacters`, or preserves 70% head + 30% tail
+    /// with an explicit omission marker so accidental huge selections never overflow context limits.
+    public static func windowedText(_ text: String, maxCharacters: Int) -> (text: String, wasTruncated: Bool) {
+        guard maxCharacters > 512, text.count > maxCharacters else {
+            return (text, false)
+        }
+        let headCount = Int(Double(maxCharacters) * 0.70)
+        let tailCount = max(128, maxCharacters - headCount - 96)
+        let omitted = max(0, text.count - headCount - tailCount)
+        let head = text.prefix(headCount)
+        let tail = text.suffix(tailCount)
+        let combined = "\(head)\n\n[... \(omitted) middle characters omitted to fit model context window ...]\n\n\(tail)"
+        return (combined, true)
+    }
+}
+
 public enum PrismMultimodalPayloadBuilder {
+    /// Maximum long-edge pixels sent to Vision models (higher resolutions add latency without improving OCR/comprehension).
+    public static let maxVisionLongEdge: Int = 1568
+    /// Threshold above which PNG screenshots are transcoded to high-quality JPEG for faster API payloads.
+    public static let pngDirectMaxBytes: Int = 250_000
+
     /// Encodes raw PNG bytes into a standard OpenAI-compatible base64 data URI.
     public static func pngDataURI(from pngData: Data) -> String {
         "data:image/png;base64,\(pngData.base64EncodedString())"
     }
 
+    /// Downscales oversized Retina screenshots (preserving aspect ratio up to `maxLongEdge`) and
+    /// compresses large captures to high-quality JPEG for 3-5x faster Vision prefill.
+    /// Small PNGs already within bounds pass through untouched.
+    public static func optimizeImageForVision(
+        _ pngData: Data,
+        maxLongEdge: Int = maxVisionLongEdge,
+        jpegQuality: CGFloat = 0.88
+    ) -> (data: Data, mimeType: String) {
+        guard !pngData.isEmpty,
+              let source = CGImageSourceCreateWithData(pngData as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let pixelWidth = props[kCGImagePropertyPixelWidth] as? Int,
+              let pixelHeight = props[kCGImagePropertyPixelHeight] as? Int,
+              pixelWidth > 0, pixelHeight > 0 else {
+            return (pngData, "image/png")
+        }
+
+        let longEdge = max(pixelWidth, pixelHeight)
+        if longEdge <= maxLongEdge && pngData.count <= pngDirectMaxBytes {
+            return (pngData, "image/png")
+        }
+
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(longEdge, maxLongEdge)
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            return (pngData, "image/png")
+        }
+
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            mutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return (pngData, "image/png")
+        }
+        let destOptions: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: jpegQuality
+        ]
+        CGImageDestinationAddImage(dest, cgImage, destOptions as CFDictionary)
+        guard CGImageDestinationFinalize(dest), mutableData.length > 0 else {
+            return (pngData, "image/png")
+        }
+
+        let optimized = mutableData as Data
+        if optimized.count < pngData.count || longEdge > maxLongEdge {
+            return (optimized, "image/jpeg")
+        }
+        return (pngData, "image/png")
+    }
+
+    /// Encodes an image into a data URI, optionally downscaling/compressing for Vision models.
+    public static func optimizedImageDataURI(from pngData: Data) -> String {
+        let (data, mime) = optimizeImageForVision(pngData)
+        return "data:\(mime);base64,\(data.base64EncodedString())"
+    }
+
     /// Builds an OpenAI chat `user` message dictionary.
     /// When `imagePNGData` is non-empty, emits multimodal content parts (`text` + `image_url`).
-    public static func openAIUserMessage(text: String, imagePNGData: Data?) -> [String: Any] {
+    public static func openAIUserMessage(
+        text: String,
+        imagePNGData: Data?,
+        optimizeForVision: Bool = false
+    ) -> [String: Any] {
         if let imagePNGData, !imagePNGData.isEmpty {
+            let uri = optimizeForVision ? optimizedImageDataURI(from: imagePNGData) : pngDataURI(from: imagePNGData)
             let parts: [[String: Any]] = [
                 ["type": "text", "text": text],
                 [
                     "type": "image_url",
-                    "image_url": ["url": pngDataURI(from: imagePNGData)]
+                    "image_url": ["url": uri]
                 ]
             ]
             return ["role": "user", "content": parts]
@@ -58,6 +155,84 @@ public enum PrismMultimodalPayloadBuilder {
             ["role": "system", "content": system],
             openAIUserMessage(text: user, imagePNGData: imagePNGData)
         ]
+    }
+
+    /// Builds a KV-cache / prompt-cache optimal multi-turn OpenAI message sequence.
+    /// Places the large `selectedText` (and/or Vision image) in Turn 0 so its token prefix stays
+    /// byte-identical across every follow-up turn, giving Splash/MLX & cloud APIs ~95% prefix cache hits.
+    public static func openAIMultiTurnMessages(
+        system: String,
+        selectedText: String,
+        instruction: String?,
+        priorTurns: [(question: String, answer: String)],
+        imagePNGData: Data?,
+        itemMemoryBlock: String? = nil,
+        optimizeForVision: Bool = true
+    ) -> [[String: Any]] {
+        var messages: [[String: Any]] = [
+            ["role": "system", "content": system]
+        ]
+
+        let trimmedSource = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasImage = !(imagePNGData?.isEmpty ?? true)
+        let trimmedMemory = itemMemoryBlock?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedInstruction = instruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        // Turn 0 (no prior turns yet)
+        if priorTurns.isEmpty {
+            var userText = PrismPromptBuilder.initialSourceUserTurn(
+                selectedText: selectedText,
+                instruction: trimmedInstruction.isEmpty ? nil : trimmedInstruction,
+                hasImage: hasImage
+            )
+            if !trimmedMemory.isEmpty {
+                userText += "\n\nPERSISTENT MEMORY FOR THIS ITEM:\n\(trimmedMemory)"
+            }
+            messages.append(
+                openAIUserMessage(
+                    text: userText,
+                    imagePNGData: imagePNGData,
+                    optimizeForVision: optimizeForVision
+                )
+            )
+            return messages
+        }
+
+        // Multi-turn: Turn 0 holds the immutable source document / screenshot prefix
+        let firstTurn = priorTurns[0]
+        let initialInstruction: String? = (firstTurn.question == "Summarize the selected text." || firstTurn.question == "Analyze the screenshot.")
+            ? nil
+            : firstTurn.question
+        let turn0UserText = PrismPromptBuilder.initialSourceUserTurn(
+            selectedText: trimmedSource,
+            instruction: initialInstruction,
+            hasImage: hasImage
+        )
+        messages.append(
+            openAIUserMessage(
+                text: turn0UserText,
+                imagePNGData: imagePNGData,
+                optimizeForVision: optimizeForVision
+            )
+        )
+        messages.append(["role": "assistant", "content": firstTurn.answer])
+
+        // Keep up to the most recent 5 intermediate follow-up turns in chronological order
+        let remainingPrior = priorTurns.dropFirst().suffix(5)
+        for turn in remainingPrior {
+            messages.append(["role": "user", "content": turn.question])
+            messages.append(["role": "assistant", "content": turn.answer])
+        }
+
+        // Latest user message at the tail (with any updated Item Memory appended here so prefix cache stays hot)
+        var latestUser = trimmedInstruction.isEmpty
+            ? (hasImage ? "Analyze the attached screenshot." : "Summarize the selected text.")
+            : trimmedInstruction
+        if !trimmedMemory.isEmpty {
+            latestUser += "\n\nPERSISTENT MEMORY FOR THIS ITEM:\n\(trimmedMemory)"
+        }
+        messages.append(["role": "user", "content": latestUser])
+        return messages
     }
 }
 
@@ -145,6 +320,57 @@ public enum PrismPromptBuilder {
         return basePrompt + loadedSystemBlock
     }
 
+    /// Immutable Turn-0 prompt containing the source text (and/or screenshot reference) plus the initial request.
+    /// Used as the stable prefix for KV-cache-optimal multi-turn chat messages.
+    public static func initialSourceUserTurn(
+        selectedText: String,
+        instruction: String?,
+        hasImage: Bool
+    ) -> String {
+        let trimmedText = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedInstruction = instruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if hasImage && trimmedText.isEmpty {
+            return trimmedInstruction.isEmpty
+                ? "Analyze the attached screenshot and return a crisp summary of the most important information."
+                : "USER REQUEST (referring to the attached screenshot):\n\(trimmedInstruction)"
+        }
+
+        if hasImage {
+            let req = trimmedInstruction.isEmpty
+                ? "Analyze the attached screenshot together with this context:"
+                : "USER REQUEST:\n\(trimmedInstruction)\n\nCONTEXT:"
+            return """
+            \(req)
+
+            \"\"\"
+            \(trimmedText)
+            \"\"\"
+            """
+        }
+
+        if trimmedInstruction.isEmpty {
+            return """
+            SELECTED TEXT (CONTEXT):
+            \"\"\"
+            \(trimmedText)
+            \"\"\"
+
+            Summarize the selected text above.
+            """
+        }
+
+        return """
+        SELECTED TEXT (CONTEXT):
+        \"\"\"
+        \(trimmedText)
+        \"\"\"
+
+        USER REQUEST:
+        \(trimmedInstruction)
+        """
+    }
+
     public static func userPrompt(
         selectedText: String,
         instruction: String?,
@@ -219,7 +445,20 @@ public enum PrismPromptBuilder {
 public actor PrismHarnessRunner {
     public static let shared = PrismHarnessRunner()
 
+    private struct CachedModel {
+        let modelID: String
+        let fetchedAt: ContinuousClock.Instant
+    }
+
+    private var modelProbeCache: [String: CachedModel] = [:]
+    private let modelProbeTTL: Duration = .seconds(60)
+
     public init() {}
+
+    public func invalidateModelCache(for endpointURL: String) {
+        let key = endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        modelProbeCache.removeValue(forKey: key)
+    }
 
     /// Executes a request against any configured `PrismProfile`, streaming partial text via `onPartial`
     /// and measuring real TTFT + total latency in milliseconds.
@@ -245,15 +484,24 @@ public actor PrismHarnessRunner {
 
         let hasImage = !(imagePNGData?.isEmpty ?? true)
         let hasInstruction = !(instruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let isLocalEndpoint = effectiveProfile.backend == .splashLocal
+        let budgetLimit = isLocalEndpoint ? PrismContextBudget.localMaxCharacters : PrismContextBudget.remoteMaxCharacters
+        let budgeted = PrismContextBudget.windowedText(selectedText, maxCharacters: budgetLimit)
+        if budgeted.wasTruncated {
+            onStatus?("Large input trimmed to fit context window…")
+        }
+
+        // Keep system prompt stable across multi-turn chats on the same tier so prefix KV-cache stays hot.
+        let useConversationalSystem = hasInstruction && tier == .quickSummary && priorTurns.isEmpty
         let system = PrismPromptBuilder.systemPrompt(
             for: tier,
-            hasUserInstruction: hasInstruction,
+            hasUserInstruction: useConversationalSystem,
             activeModelLabel: "\(effectiveProfile.backend.displayName) — model `\(effectiveProfile.model)` (effort: \(effectiveProfile.effort.label))",
             hasImage: hasImage,
             customSystemContext: customSystemContext
         )
         let user = PrismPromptBuilder.userPrompt(
-            selectedText: selectedText,
+            selectedText: budgeted.text,
             instruction: instruction,
             priorTurns: priorTurns,
             hasImage: hasImage,
@@ -264,11 +512,18 @@ public actor PrismHarnessRunner {
         let (raw, ttftMs): (String, Int)
         switch effectiveProfile.backend {
         case .splashLocal, .openAICompatible:
+            let messages = PrismMultimodalPayloadBuilder.openAIMultiTurnMessages(
+                system: system,
+                selectedText: budgeted.text,
+                instruction: instruction,
+                priorTurns: priorTurns,
+                imagePNGData: imagePNGData,
+                itemMemoryBlock: itemMemoryBlock,
+                optimizeForVision: true
+            )
             (raw, ttftMs) = try await runOpenAICompatibleStream(
                 profile: effectiveProfile,
-                system: system,
-                user: user,
-                imagePNGData: imagePNGData,
+                messages: messages,
                 startTime: startTime,
                 onStatus: onStatus,
                 onPartial: onPartial
@@ -341,8 +596,18 @@ public actor PrismHarnessRunner {
 
     // MARK: - Splash / OpenAI-Compatible SSE Streaming
 
-    public func probeSplashModel(endpointURL: String = "http://127.0.0.1:8000/v1") async -> String? {
-        guard let url = URL(string: "\(endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/models") else {
+    public func probeSplashModel(
+        endpointURL: String = "http://127.0.0.1:8000/v1",
+        bypassCache: Bool = false
+    ) async -> String? {
+        let base = endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !bypassCache,
+           let cached = modelProbeCache[base],
+           ContinuousClock.now - cached.fetchedAt < modelProbeTTL {
+            return cached.modelID
+        }
+
+        guard let url = URL(string: "\(base)/models") else {
             return nil
         }
         var req = URLRequest(url: url)
@@ -352,17 +617,18 @@ public actor PrismHarnessRunner {
               http.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = json["data"] as? [[String: Any]],
-              let firstID = list.first?["id"] as? String else {
+              let firstID = list.first?["id"] as? String,
+              !firstID.isEmpty else {
+            modelProbeCache.removeValue(forKey: base)
             return nil
         }
+        modelProbeCache[base] = CachedModel(modelID: firstID, fetchedAt: ContinuousClock.now)
         return firstID
     }
 
     private func runOpenAICompatibleStream(
         profile: PrismProfile,
-        system: String,
-        user: String,
-        imagePNGData: Data?,
+        messages: [[String: Any]],
         startTime: ContinuousClock.Instant,
         onStatus: (@Sendable (String) -> Void)?,
         onPartial: (@Sendable (String) -> Void)?
@@ -385,11 +651,7 @@ public actor PrismHarnessRunner {
             "model": resolvedModel,
             "stream": true,
             "temperature": 0.3,
-            "messages": PrismMultimodalPayloadBuilder.openAIChatMessages(
-                system: system,
-                user: user,
-                imagePNGData: imagePNGData
-            )
+            "messages": messages
         ]
 
         // Effort / thinking control for Splash & OpenAI-compatible servers
@@ -423,14 +685,17 @@ public actor PrismHarnessRunner {
         do {
             (bytes, response) = try await URLSession.shared.bytes(for: request)
         } catch {
+            invalidateModelCache(for: base)
             throw PrismRunnerError.serverUnreachable(base)
         }
 
         guard let http = response as? HTTPURLResponse else {
+            invalidateModelCache(for: base)
             throw PrismRunnerError.serverUnreachable(base)
         }
 
         if http.statusCode != 200 {
+            invalidateModelCache(for: base)
             var errBody = ""
             for try await line in bytes.lines {
                 errBody += line
@@ -442,6 +707,9 @@ public actor PrismHarnessRunner {
         var accumulated = ""
         var ttftMs: Int?
         var notifiedThinking = false
+        let uiFlushInterval: Duration = .milliseconds(50)
+        var lastPartialFlush: ContinuousClock.Instant?
+        var hasUnflushedDelta = false
 
         for try await line in bytes.lines {
             try Task.checkCancellation()
@@ -465,11 +733,24 @@ public actor PrismHarnessRunner {
                 continue
             }
 
+            let now = ContinuousClock.now
             if ttftMs == nil {
                 ttftMs = Self.elapsedMs(since: startTime)
                 onStatus?("")
             }
             accumulated += content
+            hasUnflushedDelta = true
+
+            // Flush immediately on the first visible token, then throttle to ~20 Hz (every 50ms)
+            // so fast local streaming doesn't rebuild NSAttributedString 100x/sec on the main thread.
+            if lastPartialFlush == nil || (now - lastPartialFlush!) >= uiFlushInterval {
+                onPartial?(PrismOutputParser.stripThinkBlocks(accumulated))
+                lastPartialFlush = now
+                hasUnflushedDelta = false
+            }
+        }
+
+        if hasUnflushedDelta {
             onPartial?(PrismOutputParser.stripThinkBlocks(accumulated))
         }
 

@@ -102,11 +102,28 @@ public enum AudioBriefPromptBuilder {
 public actor AudioBriefGenerator {
     public static let shared = AudioBriefGenerator()
 
+    private struct CachedModel {
+        let modelID: String
+        let fetchedAt: ContinuousClock.Instant
+    }
+
+    private var modelCache: [String: CachedModel] = [:]
+    private let modelCacheTTL: Duration = .seconds(60)
+
     public init() {}
 
-    /// Probes `<endpointURL>/models` and returns the first advertised local model ID.
-    public func probeModel(endpointURL: String = AudioBriefConfigStore.defaultEndpointURL) async -> String? {
+    /// Probes `<endpointURL>/models` and returns the first advertised local model ID (cached for 60s).
+    public func probeModel(
+        endpointURL: String = AudioBriefConfigStore.defaultEndpointURL,
+        bypassCache: Bool = false
+    ) async -> String? {
         let base = normalizedBaseURL(endpointURL)
+        if !bypassCache,
+           let cached = modelCache[base],
+           ContinuousClock.now - cached.fetchedAt < modelCacheTTL {
+            return cached.modelID
+        }
+
         guard let url = URL(string: "\(base)/models") else { return nil }
 
         var req = URLRequest(url: url)
@@ -119,8 +136,10 @@ public actor AudioBriefGenerator {
               let list = json["data"] as? [[String: Any]],
               let firstID = list.first?["id"] as? String,
               !firstID.isEmpty else {
+            modelCache.removeValue(forKey: base)
             return nil
         }
+        modelCache[base] = CachedModel(modelID: firstID, fetchedAt: ContinuousClock.now)
         return firstID
     }
 
@@ -156,13 +175,16 @@ public actor AudioBriefGenerator {
             languageCode: targetLanguage,
             languageMode: languageMode
         )
-        let userPrompt = AudioBriefPromptBuilder.userPrompt(for: trimmed)
+        let budgeted = PrismContextBudget.windowedText(trimmed, maxCharacters: 28_000)
+        let userPrompt = AudioBriefPromptBuilder.userPrompt(for: budgeted.text)
 
+        // Disable chain-of-thought thinking for fast spoken condensation (cuts Audio Brief latency in half on local Splash).
         let payload: [String: Any] = [
             "model": modelID,
             "stream": true,
             "temperature": 0.35,
             "reasoning_effort": "low",
+            "chat_template_kwargs": ["enable_thinking": false],
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userPrompt]
@@ -185,14 +207,17 @@ public actor AudioBriefGenerator {
         } catch is CancellationError {
             throw AudioBriefGeneratorError.cancelled
         } catch {
+            modelCache.removeValue(forKey: base)
             throw AudioBriefGeneratorError.serverUnreachable(base)
         }
 
         guard let http = response as? HTTPURLResponse else {
+            modelCache.removeValue(forKey: base)
             throw AudioBriefGeneratorError.serverUnreachable(base)
         }
 
         if http.statusCode != 200 {
+            modelCache.removeValue(forKey: base)
             var errorBody = ""
             for try await line in bytes.lines {
                 errorBody += line

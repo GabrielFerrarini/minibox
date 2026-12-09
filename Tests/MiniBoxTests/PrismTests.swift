@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import ImageIO
 import MiniBoxCore
 import PrismTool
 import Testing
@@ -141,5 +143,97 @@ struct PrismTests {
         ]
         #expect(!imageOnlySession.hasOriginalSourceText)
         #expect(imageOnlySession.fullSourceHandoffText == "Vision analysis of the architecture diagram.")
+    }
+
+    @Test("openAIMultiTurnMessages keeps system + Turn-0 source prefix byte-identical for KV-cache hits")
+    func multiTurnMessagesPreserveKVCachePrefix() {
+        let system = "You are Prism."
+        let bigDoc = String(repeating: "Architecture latency report p99=12ms. ", count: 80)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let turn1 = PrismMultimodalPayloadBuilder.openAIMultiTurnMessages(
+            system: system,
+            selectedText: bigDoc,
+            instruction: "Explain bullet 2",
+            priorTurns: [
+                (question: "Summarize the selected text.", answer: "TL;DR: p99 is 12ms.")
+            ],
+            imagePNGData: nil,
+            itemMemoryBlock: nil
+        )
+
+        let turn2 = PrismMultimodalPayloadBuilder.openAIMultiTurnMessages(
+            system: system,
+            selectedText: bigDoc,
+            instruction: "Draw a Mermaid diagram",
+            priorTurns: [
+                (question: "Summarize the selected text.", answer: "TL;DR: p99 is 12ms."),
+                (question: "Explain bullet 2", answer: "Bullet 2 covers pool tuning.")
+            ],
+            imagePNGData: nil,
+            itemMemoryBlock: "- Decision: keep max_idle=64"
+        )
+
+        // Prefix [0] (system), [1] (Turn 0 with bigDoc), and [2] (Turn 0 assistant summary) MUST match byte-for-byte
+        #expect(turn1.count == 4)
+        #expect(turn2.count == 6)
+        #expect((turn1[0]["content"] as? String) == (turn2[0]["content"] as? String))
+        #expect((turn1[1]["content"] as? String) == (turn2[1]["content"] as? String))
+        #expect((turn1[2]["content"] as? String) == (turn2[2]["content"] as? String))
+        #expect((turn1[1]["content"] as? String)?.contains(bigDoc) == true)
+        // Newly added Item Memory is appended to the tail user turn, NOT ahead of Turn 0
+        #expect((turn2[5]["content"] as? String)?.contains("keep max_idle=64") == true)
+    }
+
+    @Test("PrismMultimodalPayloadBuilder downscales oversized Retina PNGs to <= 1568px JPEG")
+    func visionImageOptimizerDownscalesLargeRetinaCaptures() throws {
+        // Synthesize a 2400x1600 Retina PNG
+        let width = 2400
+        let height = 1600
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.14, green: 0.22, blue: 0.45, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let cg = try #require(ctx.makeImage())
+
+        let rep = NSBitmapImageRep(cgImage: cg)
+        let bigPNG = try #require(rep.representation(using: .png, properties: [:]))
+
+        let optimized = PrismMultimodalPayloadBuilder.optimizeImageForVision(bigPNG)
+        #expect(optimized.mimeType == "image/jpeg")
+
+        let source = try #require(CGImageSourceCreateWithData(optimized.data as CFData, nil))
+        let props = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        let outW = try #require(props[kCGImagePropertyPixelWidth] as? Int)
+        let outH = try #require(props[kCGImagePropertyPixelHeight] as? Int)
+        #expect(max(outW, outH) <= PrismMultimodalPayloadBuilder.maxVisionLongEdge)
+        #expect(outW == 1568)
+        #expect(outH > 1000 && outH < 1060)
+    }
+
+    @Test("PrismContextBudget passes normal text untouched and windows giant selections cleanly")
+    func contextBudgetWindowing() {
+        let short = "Concise release notes."
+        let shortRes = PrismContextBudget.windowedText(short, maxCharacters: 48_000)
+        #expect(!shortRes.wasTruncated)
+        #expect(shortRes.text == short)
+
+        let headMarker = "HEAD_ANCHOR_START "
+        let tailMarker = " TAIL_ANCHOR_END"
+        let giant = headMarker + String(repeating: "x", count: 70_000) + tailMarker
+        let giantRes = PrismContextBudget.windowedText(giant, maxCharacters: 20_000)
+        #expect(giantRes.wasTruncated)
+        #expect(giantRes.text.hasPrefix(headMarker))
+        #expect(giantRes.text.hasSuffix(tailMarker))
+        #expect(giantRes.text.contains("middle characters omitted"))
+        #expect(giantRes.text.count <= 20_200)
     }
 }

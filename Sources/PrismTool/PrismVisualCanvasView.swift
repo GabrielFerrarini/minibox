@@ -6,11 +6,19 @@ import WebKit
 /// Renders Mermaid diagrams, inline SVG, or self-contained HTML inside a clean macOS WebKit canvas.
 public struct PrismVisualCanvasView: View {
     public let artifact: PrismVisualArtifact
+    public let isHealing: Bool
+    public let onMermaidError: (@MainActor (String) -> Void)?
 
     @State private var webViewRef = WeakWebViewBox()
 
-    public init(artifact: PrismVisualArtifact) {
+    public init(
+        artifact: PrismVisualArtifact,
+        isHealing: Bool = false,
+        onMermaidError: (@MainActor (String) -> Void)? = nil
+    ) {
         self.artifact = artifact
+        self.isHealing = isHealing
+        self.onMermaidError = onMermaidError
     }
 
     public var body: some View {
@@ -22,6 +30,16 @@ public struct PrismVisualCanvasView: View {
                         .foregroundStyle(MiniBoxTheme.vermilion)
                     Text(artifact.kindLabel)
                         .font(.system(size: 11.5, weight: .semibold))
+                    if isHealing {
+                        HStack(spacing: 4) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("Auto-fixing syntax…")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.leading, 6)
+                    }
                 }
 
                 Spacer()
@@ -50,7 +68,11 @@ public struct PrismVisualCanvasView: View {
 
             Rectangle().fill(MiniBoxTheme.hairline).frame(height: 1)
 
-            PrismWebCanvasRepresentable(html: wrappedHTML, box: webViewRef)
+            PrismWebCanvasRepresentable(
+                html: wrappedHTML,
+                box: webViewRef,
+                onMermaidError: onMermaidError
+            )
                 .frame(minHeight: 240, maxHeight: .infinity)
         }
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -161,6 +183,11 @@ public struct PrismVisualCanvasView: View {
                 document.querySelector('.mermaid').style.display = 'none';
                 const fb = document.querySelector('pre.fallback');
                 fb.style.display = 'block';
+                try {
+                  window.webkit?.messageHandlers?.miniboxMermaidError?.postMessage(
+                    String((err && err.message) ? err.message : err)
+                  );
+                } catch (_) {}
               }
             </script>
             </head>
@@ -217,28 +244,60 @@ private final class WeakWebViewBox {
 private struct PrismWebCanvasRepresentable: NSViewRepresentable {
     let html: String
     let box: WeakWebViewBox
+    let onMermaidError: (@MainActor (String) -> Void)?
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        let bridge = MermaidErrorBridge(coordinator: context.coordinator)
+        config.userContentController.add(bridge, name: "miniboxMermaidError")
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         box.webView = webView
+        context.coordinator.onMermaidError = onMermaidError
+        context.coordinator.lastHTML = html
         webView.loadHTMLString(html, baseURL: nil)
         return webView
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
         box.webView = nsView
+        context.coordinator.onMermaidError = onMermaidError
         if context.coordinator.lastHTML != html {
             context.coordinator.lastHTML = html
             nsView.loadHTMLString(html, baseURL: nil)
         }
     }
 
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "miniboxMermaidError")
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    @MainActor
     final class Coordinator {
         var lastHTML: String = ""
+        var onMermaidError: (@MainActor (String) -> Void)?
+
+        func handleMermaidError(_ message: String) {
+            onMermaidError?(message)
+        }
+    }
+
+    private final class MermaidErrorBridge: NSObject, WKScriptMessageHandler {
+        weak var coordinator: Coordinator?
+
+        init(coordinator: Coordinator) {
+            self.coordinator = coordinator
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            let errText = (message.body as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Mermaid syntax error"
+            guard !errText.isEmpty else { return }
+            Task { @MainActor [weak coordinator] in
+                coordinator?.handleMermaidError(errText)
+            }
+        }
     }
 }

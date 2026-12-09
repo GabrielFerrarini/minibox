@@ -151,6 +151,7 @@ public final class PrismCardSession {
     public var systemContext: PrismSystemContext?
     public var audioFilePath: String?
     public var isDistillingMemory: Bool = false
+    public var isHealingMermaid: Bool = false
     public var isTranslucent: Bool {
         didSet {
             UserDefaults.standard.set(isTranslucent, forKey: Self.glassModeDefaultsKey)
@@ -181,6 +182,8 @@ public final class PrismCardSession {
 
     private var activeTask: Task<Void, Never>?
     private var distillTask: Task<Void, Never>?
+    private var mermaidHealTask: Task<Void, Never>?
+    private var healedMermaidSources: Set<String> = []
     private var hasDerivedAnswerTitle: Bool = false
 
     public init(ingested: IngestedText) {
@@ -402,6 +405,57 @@ public final class PrismCardSession {
                     turn.isRunning = false
                 }
                 strongSelf.persistToStore()
+            }
+        }
+    }
+
+    /// Automatically repairs a broken Mermaid diagram at most once using the exact parser error from WKWebView.
+    public func healMermaidIfNeeded(brokenSource: String, errorMessage: String) {
+        let normalized = brokenSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty,
+              !isHealingMermaid,
+              !healedMermaidSources.contains(normalized) else { return }
+
+        healedMermaidSources.insert(normalized)
+        isHealingMermaid = true
+        let profile = PrismConfigStore.shared.routing[.visualCanvas]
+
+        let repairInstruction = """
+        The Mermaid diagram below failed to parse in Mermaid v11 with this exact error:
+        \(errorMessage)
+
+        Broken Mermaid code:
+        ```mermaid
+        \(normalized)
+        ```
+
+        Fix ONLY the syntax error(s) (wrap labels with parentheses, colons, brackets, or punctuation in double quotes; avoid HTML tags; keep valid Mermaid v11 syntax) and return ONLY ONE fenced ```mermaid block. Zero explanation.
+        """
+
+        mermaidHealTask?.cancel()
+        mermaidHealTask = Task { @MainActor [weak self] in
+            guard let strongSelf = self else { return }
+            defer { strongSelf.isHealingMermaid = false }
+            do {
+                let result = try await PrismHarnessRunner.shared.run(
+                    tier: .visualCanvas,
+                    profile: profile,
+                    selectedText: "",
+                    instruction: repairInstruction,
+                    priorTurns: [],
+                    imagePNGData: nil,
+                    itemMemoryBlock: nil,
+                    customSystemContext: nil
+                )
+                guard !Task.isCancelled, let repaired = result.visualArtifact else { return }
+                strongSelf.healedMermaidSources.insert(repaired.rawSource.trimmingCharacters(in: .whitespacesAndNewlines))
+                strongSelf.activeVisualArtifact = repaired
+                if let lastIdx = strongSelf.turns.lastIndex(where: { $0.visualArtifact != nil }) {
+                    strongSelf.turns[lastIdx].visualArtifact = repaired
+                }
+                strongSelf.persistToStore()
+            } catch {
+                // Silent fallback: keep showing the raw Mermaid source in the canvas fallback view
             }
         }
     }
@@ -1820,8 +1874,16 @@ private struct PrismFloatingCardView: View {
     @ViewBuilder
     private var contentArea: some View {
         if session.showVisualTab, let artifact = session.activeVisualArtifact {
-            PrismVisualCanvasView(artifact: artifact)
-                .padding(14)
+            PrismVisualCanvasView(
+                artifact: artifact,
+                isHealing: session.isHealingMermaid,
+                onMermaidError: { errorMsg in
+                    if case .mermaid(let brokenCode) = artifact {
+                        session.healMermaidIfNeeded(brokenSource: brokenCode, errorMessage: errorMsg)
+                    }
+                }
+            )
+            .padding(14)
         } else if session.turns.isEmpty && !session.isRunning {
             emptySessionArea
         } else {
