@@ -66,11 +66,26 @@ public enum PrismPromptBuilder {
         for tier: PrismTier,
         hasUserInstruction: Bool = false,
         activeModelLabel: String? = nil,
-        hasImage: Bool = false
+        hasImage: Bool = false,
+        customSystemContext: String? = nil
     ) -> String {
         let identityLine = activeModelLabel.map {
             "Runtime identity (only mention if the user asks): You are running inside MiniBox Prism via \($0)."
         } ?? ""
+
+        let loadedSystemBlock: String
+        if let customSystemContext,
+           !customSystemContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            loadedSystemBlock = """
+
+            LOADED SYSTEM CONTEXT (apply these instructions and background context carefully):
+            \"\"\"
+            \(customSystemContext.trimmingCharacters(in: .whitespacesAndNewlines))
+            \"\"\"
+            """
+        } else {
+            loadedSystemBlock = ""
+        }
 
         if hasUserInstruction && tier == .quickSummary {
             return """
@@ -78,14 +93,15 @@ public enum PrismPromptBuilder {
             \(identityLine)
             Answer the user's question or request directly, clearly, and concisely in the SAME language as the user's request.
             Use the provided \(hasImage ? "screenshot and context" : "selected text") when relevant; if the user asks a general question (e.g. about your model or something outside the snippet), answer directly without forcing a summary of the snippet.
-            Use clean Markdown (short paragraphs, bullet points, or code blocks when useful). No filler.
+            Use clean Markdown (short paragraphs, bullet points, or code blocks when useful). No filler.\(loadedSystemBlock)
             """
         }
 
+        let basePrompt: String
         switch tier {
         case .quickSummary:
             if hasImage {
-                return """
+                basePrompt = """
                 You are Prism Vision, a razor-sharp macOS visual analysis assistant inside MiniBox.
                 \(identityLine)
                 Given a captured screenshot (reply in the SAME language as the visible content unless asked otherwise), return a clean, scannable Markdown analysis:
@@ -94,19 +110,20 @@ public enum PrismPromptBuilder {
                 - If the screenshot shows an error, code, or actionable issue, add a short **Next step:** line.
                 Be direct. No filler, no preamble, no meta-commentary.
                 """
+            } else {
+                basePrompt = """
+                You are Prism, a razor-sharp macOS reading assistant inside MiniBox.
+                \(identityLine)
+                Given selected text (in English or Portuguese — reply in the SAME language as the input unless asked otherwise), return a clean, scannable Markdown summary:
+                - Start with a single bold **TL;DR:** sentence (max 25 words).
+                - Follow with 3–5 crisp bullet points capturing key facts, decisions, numbers, or root causes.
+                - If the text contains an error/code/actionable task, add a short **Next step:** line.
+                Be direct. No filler, no preamble, no meta-commentary.
+                """
             }
-            return """
-            You are Prism, a razor-sharp macOS reading assistant inside MiniBox.
-            \(identityLine)
-            Given selected text (in English or Portuguese — reply in the SAME language as the input unless asked otherwise), return a clean, scannable Markdown summary:
-            - Start with a single bold **TL;DR:** sentence (max 25 words).
-            - Follow with 3–5 crisp bullet points capturing key facts, decisions, numbers, or root causes.
-            - If the text contains an error/code/actionable task, add a short **Next step:** line.
-            Be direct. No filler, no preamble, no meta-commentary.
-            """
 
         case .visualCanvas:
-            return """
+            basePrompt = """
             You are Prism Visual Studio inside MiniBox. Your job is to turn the user's \(hasImage ? "screenshot, context," : "selected text") and request into a clean, immediately renderable visual artifact.
             \(identityLine)
             Rules:
@@ -117,27 +134,39 @@ public enum PrismPromptBuilder {
             """
 
         case .agentAction:
-            return """
+            basePrompt = """
             You are a focused AI agent invoked by MiniBox Prism on \(hasImage ? "a screenshot" : "selected text") from the user's screen.
             \(identityLine)
             Execute the user's requested action concisely and accurately in the user's language. Use available MCP tools when genuinely needed.
             Return clean Markdown with the result (and if a diagram or visual helps, include a fenced ```mermaid or ```html block).
             """
         }
+
+        return basePrompt + loadedSystemBlock
     }
 
     public static func userPrompt(
         selectedText: String,
         instruction: String?,
         priorTurns: [(question: String, answer: String)] = [],
-        hasImage: Bool = false
+        hasImage: Bool = false,
+        itemMemoryBlock: String? = nil
     ) -> String {
-        var historySection = ""
+        var preamble = ""
+        if let itemMemoryBlock,
+           !itemMemoryBlock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            preamble += """
+            PERSISTENT MEMORY FOR THIS ITEM:
+            \(itemMemoryBlock.trimmingCharacters(in: .whitespacesAndNewlines))
+
+            """
+        }
+
         if !priorTurns.isEmpty {
             let formatted = priorTurns.suffix(4).map { turn in
                 "User: \(turn.question)\nAssistant: \(turn.answer)"
             }.joined(separator: "\n\n")
-            historySection = """
+            preamble += """
             PRIOR CONVERSATION:
             \(formatted)
 
@@ -149,12 +178,12 @@ public enum PrismPromptBuilder {
         if let instruction, !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if hasImage && trimmedText.isEmpty {
                 return """
-                \(historySection)USER REQUEST (referring to the attached screenshot):
+                \(preamble)USER REQUEST (referring to the attached screenshot):
                 \(instruction)
                 """
             }
             return """
-            \(historySection)USER REQUEST:
+            \(preamble)USER REQUEST:
             \(instruction)
 
             SELECTED TEXT (CONTEXT):
@@ -166,10 +195,10 @@ public enum PrismPromptBuilder {
 
         if hasImage {
             if trimmedText.isEmpty {
-                return "\(historySection)Analyze the attached screenshot and return a crisp summary of the most important information."
+                return "\(preamble)Analyze the attached screenshot and return a crisp summary of the most important information."
             }
             return """
-            \(historySection)Analyze the attached screenshot together with this context:
+            \(preamble)Analyze the attached screenshot together with this context:
 
             \"\"\"
             \(selectedText)
@@ -178,7 +207,7 @@ public enum PrismPromptBuilder {
         }
 
         return """
-        Summarize the following selected text:
+        \(preamble)Summarize the following selected text:
 
         \"\"\"
         \(selectedText)
@@ -201,6 +230,8 @@ public actor PrismHarnessRunner {
         instruction: String? = nil,
         priorTurns: [(question: String, answer: String)] = [],
         imagePNGData: Data? = nil,
+        itemMemoryBlock: String? = nil,
+        customSystemContext: String? = nil,
         onStatus: (@Sendable (String) -> Void)? = nil,
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> PrismExecutionResult {
@@ -218,13 +249,15 @@ public actor PrismHarnessRunner {
             for: tier,
             hasUserInstruction: hasInstruction,
             activeModelLabel: "\(effectiveProfile.backend.displayName) — model `\(effectiveProfile.model)` (effort: \(effectiveProfile.effort.label))",
-            hasImage: hasImage
+            hasImage: hasImage,
+            customSystemContext: customSystemContext
         )
         let user = PrismPromptBuilder.userPrompt(
             selectedText: selectedText,
             instruction: instruction,
             priorTurns: priorTurns,
-            hasImage: hasImage
+            hasImage: hasImage,
+            itemMemoryBlock: itemMemoryBlock
         )
         let startTime = ContinuousClock.now
 

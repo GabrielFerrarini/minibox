@@ -1,0 +1,617 @@
+import AppKit
+import Foundation
+import Observation
+
+// MARK: - Lightweight Per-Item Memory & Reusable System Contexts
+
+/// Persistent lightweight memory attached to a single Prism session/item.
+/// Automatically injected into follow-up prompts so returning to an item days later preserves continuity.
+public struct PrismItemMemory: Codable, Equatable, Sendable {
+    public var summary: String
+    public var notes: [String]
+    public var updatedAt: Date
+
+    public init(summary: String = "", notes: [String] = [], updatedAt: Date = Date()) {
+        self.summary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.notes = notes
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        self.updatedAt = updatedAt
+    }
+
+    public var isEmpty: Bool {
+        summary.isEmpty && notes.isEmpty
+    }
+
+    public var noteCount: Int {
+        notes.count + (summary.isEmpty ? 0 : 1)
+    }
+
+    /// Formats a compact, token-efficient memory block for prompt injection.
+    public func promptBlock() -> String? {
+        guard !isEmpty else { return nil }
+        var lines: [String] = []
+        if !summary.isEmpty {
+            lines.append("Summary: \(summary)")
+        }
+        if !notes.isEmpty {
+            lines.append("Remembered facts & decisions:")
+            for note in notes.prefix(12) {
+                lines.append("- \(note)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Lightweight loadable system context ("Carregar Sistema") — can be a curated preset,
+/// custom inline instructions, or a local file (`CLAUDE.md`, `README.md`, spec, persona).
+public struct PrismSystemContext: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public var name: String
+    public var instructions: String
+    public var sourceFilePath: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        instructions: String,
+        sourceFilePath: String? = nil
+    ) {
+        self.id = id
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.instructions = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sourceFilePath = sourceFilePath
+    }
+
+    public var isFileBacked: Bool {
+        sourceFilePath != nil
+    }
+
+    public var shortLabel: String {
+        if let path = sourceFilePath {
+            return URL(fileURLWithPath: path).lastPathComponent
+        }
+        return name
+    }
+
+    public static let maxLoadedFileCharacters = 16_000
+
+    /// Loads a local text/markdown/spec file safely (capped at 16KB to keep prompts fast & lightweight).
+    public static func loadFromFile(url: URL) throws -> PrismSystemContext {
+        let raw = try String(contentsOf: url, encoding: .utf8)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let capped: String
+        if trimmed.count > maxLoadedFileCharacters {
+            capped = String(trimmed.prefix(maxLoadedFileCharacters)) + "\n\n[truncated for lightweight context]"
+        } else {
+            capped = trimmed
+        }
+        return PrismSystemContext(
+            id: "file:\(url.path)",
+            name: url.lastPathComponent,
+            instructions: capped,
+            sourceFilePath: url.path
+        )
+    }
+
+    /// Built-in crisp system presets ready to load in 1 click.
+    public static let builtInPresets: [PrismSystemContext] = [
+        PrismSystemContext(
+            id: "preset.staff-engineer",
+            name: "Staff Engineer",
+            instructions: """
+            Act as a pragmatic Staff Software Engineer. Focus on architecture trade-offs, failure modes, performance bottlenecks, edge cases, and crisp concrete diffs or next steps. Skip generic textbook advice.
+            """
+        ),
+        PrismSystemContext(
+            id: "preset.exec-deslop",
+            name: "Executive De-Slop",
+            instructions: """
+            Strip all filler and corporate phrasing. Surface only: (1) decisions requiring my call, (2) hard numbers/facts/dates, and (3) hidden risks or missing assumptions. Keep responses tight and scannable.
+            """
+        ),
+        PrismSystemContext(
+            id: "preset.ptbr-clear",
+            name: "PT-BR Claro",
+            instructions: """
+            Responda sempre em português brasileiro natural, direto e cristalino — mesmo que o texto de entrada esteja em inglês. Use frases curtas, analogias simples quando ajudar e destaque o que realmente importa.
+            """
+        ),
+        PrismSystemContext(
+            id: "preset.product-strategy",
+            name: "Product & Strategy",
+            instructions: """
+            Analyze from a sharp product builder perspective: user pain, highest-leverage 20% slice, scope cuts, positioning, and clear risks. Be opinionated and concrete.
+            """
+        )
+    ]
+}
+
+// MARK: - Serializable Turn & Session Records
+
+public struct PrismStoredTurn: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public let prompt: String?
+    public let displayPrompt: String?
+    public var markdown: String
+    public var visualKind: PrismVisualKind?
+    public var visualSource: String?
+    public var visualCaption: String?
+    public var deSlopReport: DeSlopReport?
+    public var metrics: String?
+    public var error: String?
+    public let tier: PrismTier
+
+    public init(
+        id: UUID = UUID(),
+        prompt: String?,
+        displayPrompt: String? = nil,
+        markdown: String,
+        visualKind: PrismVisualKind? = nil,
+        visualSource: String? = nil,
+        visualCaption: String? = nil,
+        deSlopReport: DeSlopReport? = nil,
+        metrics: String? = nil,
+        error: String? = nil,
+        tier: PrismTier
+    ) {
+        self.id = id
+        self.prompt = prompt
+        self.displayPrompt = displayPrompt
+        self.markdown = markdown
+        self.visualKind = visualKind
+        self.visualSource = visualSource
+        self.visualCaption = visualCaption
+        self.deSlopReport = deSlopReport
+        self.metrics = metrics
+        self.error = error
+        self.tier = tier
+    }
+
+    public var visualArtifact: PrismVisualArtifact? {
+        guard let visualKind, let visualSource, !visualSource.isEmpty else { return nil }
+        return PrismVisualArtifact.make(kind: visualKind, source: visualSource)
+    }
+}
+
+/// Tiny index entry kept in `index.json` so listing/searching hundreds of sessions stays < 2ms.
+public struct PrismSessionSummary: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var sourceAppName: String
+    public var preview: String
+    public let createdAt: Date
+    public var updatedAt: Date
+    public var turnCount: Int
+    public var hasImage: Bool
+    public var hasVisual: Bool
+    public var audioFilePath: String?
+    public var memorySummary: String
+    public var memoryNoteCount: Int
+    public var systemContextName: String?
+    public var isPinned: Bool
+
+    public init(
+        id: UUID,
+        title: String,
+        sourceAppName: String,
+        preview: String,
+        createdAt: Date,
+        updatedAt: Date,
+        turnCount: Int,
+        hasImage: Bool,
+        hasVisual: Bool,
+        audioFilePath: String? = nil,
+        memorySummary: String = "",
+        memoryNoteCount: Int = 0,
+        systemContextName: String? = nil,
+        isPinned: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.sourceAppName = sourceAppName
+        self.preview = preview
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.turnCount = turnCount
+        self.hasImage = hasImage
+        self.hasVisual = hasVisual
+        self.audioFilePath = audioFilePath
+        self.memorySummary = memorySummary
+        self.memoryNoteCount = memoryNoteCount
+        self.systemContextName = systemContextName
+        self.isPinned = isPinned
+    }
+
+    public var audioFileURL: URL? {
+        guard let audioFilePath, !audioFilePath.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: audioFilePath)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    public var shortAgeLabel: String {
+        let secs = max(0, Int(Date().timeIntervalSince(updatedAt)))
+        if secs < 60 { return "now" }
+        let mins = secs / 60
+        if mins < 60 { return "\(mins)m" }
+        let hrs = mins / 60
+        if hrs < 24 { return "\(hrs)h" }
+        return "\(hrs / 24)d"
+    }
+}
+
+/// Full session document stored lazily in `sessions/<id>.json`.
+public struct PrismSessionRecord: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var sourceAppName: String
+    public var captureMethod: String
+    public var sourceText: String
+    public var imageFileName: String?
+    public var imagePixelWidth: Double?
+    public var imagePixelHeight: Double?
+    public var turns: [PrismStoredTurn]
+    public var memory: PrismItemMemory
+    public var systemContext: PrismSystemContext?
+    public var audioFilePath: String?
+    public var selectedTier: PrismTier
+    public let createdAt: Date
+    public var updatedAt: Date
+    public var isPinned: Bool
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        sourceAppName: String,
+        captureMethod: String,
+        sourceText: String,
+        imageFileName: String? = nil,
+        imagePixelWidth: Double? = nil,
+        imagePixelHeight: Double? = nil,
+        turns: [PrismStoredTurn] = [],
+        memory: PrismItemMemory = PrismItemMemory(),
+        systemContext: PrismSystemContext? = nil,
+        audioFilePath: String? = nil,
+        selectedTier: PrismTier = .quickSummary,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        isPinned: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.sourceAppName = sourceAppName
+        self.captureMethod = captureMethod
+        self.sourceText = sourceText
+        self.imageFileName = imageFileName
+        self.imagePixelWidth = imagePixelWidth
+        self.imagePixelHeight = imagePixelHeight
+        self.turns = turns
+        self.memory = memory
+        self.systemContext = systemContext
+        self.audioFilePath = audioFilePath
+        self.selectedTier = selectedTier
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.isPinned = isPinned
+    }
+
+    public func makeSummary() -> PrismSessionSummary {
+        let firstAnswer = turns.first(where: { !$0.markdown.isEmpty })?.markdown ?? ""
+        let previewSource = !memory.summary.isEmpty
+            ? memory.summary
+            : (!firstAnswer.isEmpty ? firstAnswer : sourceText)
+        let compactPreview = previewSource
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return PrismSessionSummary(
+            id: id,
+            title: title,
+            sourceAppName: sourceAppName,
+            preview: String(compactPreview.prefix(150)),
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            turnCount: turns.count,
+            hasImage: imageFileName != nil,
+            hasVisual: turns.contains(where: { $0.visualArtifact != nil }),
+            audioFilePath: audioFilePath,
+            memorySummary: memory.summary,
+            memoryNoteCount: memory.noteCount,
+            systemContextName: systemContext?.shortLabel,
+            isPinned: isPinned
+        )
+    }
+
+    public static func deriveTitle(
+        sourceText: String,
+        firstMarkdown: String = "",
+        sourceAppName: String,
+        hasImage: Bool
+    ) -> String {
+        // Try first clean TL;DR or non-empty line
+        let candidate = !firstMarkdown.isEmpty ? firstMarkdown : sourceText
+        let lines = candidate.components(separatedBy: .newlines)
+        for rawLine in lines {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            line = line.replacingOccurrences(of: "**TL;DR:**", with: "")
+            line = line.replacingOccurrences(of: "TL;DR:", with: "")
+            line = line.replacingOccurrences(of: "**", with: "")
+            line = line.replacingOccurrences(of: "## ", with: "")
+            line = line.replacingOccurrences(of: "# ", with: "")
+            line = line.trimmingCharacters(in: CharacterSet(charactersIn: " -•*"))
+            if line.count >= 4 {
+                if line.count > 58 {
+                    return String(line.prefix(56)).trimmingCharacters(in: .whitespaces) + "…"
+                }
+                return line
+            }
+        }
+        return hasImage ? "Vision Capture · \(sourceAppName)" : "Prism Note · \(sourceAppName)"
+    }
+}
+
+// MARK: - Scalable 2-Tier Disk Store (`index.json` + lazy `sessions/<id>.json` + `images/<id>.png`)
+
+@MainActor
+@Observable
+public final class PrismSessionStore {
+    public static let shared = PrismSessionStore()
+
+    public nonisolated static let maxIndexedSessions = 250
+    public nonisolated static let maxRecentSystemContexts = 8
+    private static let recentSystemsKey = "minibox.prism.recentSystemContexts"
+
+    public private(set) var index: [PrismSessionSummary] = []
+    public private(set) var recentSystemContexts: [PrismSystemContext] = []
+
+    public let rootDirectory: URL
+    private let defaults: UserDefaults
+
+    public static var defaultRootDirectory: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("MiniBox", isDirectory: true)
+            .appendingPathComponent("Prism", isDirectory: true)
+    }
+
+    private var indexURL: URL { rootDirectory.appendingPathComponent("index.json", isDirectory: false) }
+    private var sessionsDirectory: URL { rootDirectory.appendingPathComponent("sessions", isDirectory: true) }
+    private var imagesDirectory: URL { rootDirectory.appendingPathComponent("images", isDirectory: true) }
+
+    public init(
+        rootDirectory: URL = PrismSessionStore.defaultRootDirectory,
+        defaults: UserDefaults = .standard
+    ) {
+        self.rootDirectory = rootDirectory
+        self.defaults = defaults
+        loadIndex()
+        loadRecentSystemContexts()
+    }
+
+    public var sortedIndex: [PrismSessionSummary] {
+        index.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+    }
+
+    public func filteredIndex(query: String) -> [PrismSessionSummary] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return sortedIndex }
+        return sortedIndex.filter { item in
+            item.title.lowercased().contains(q)
+                || item.preview.lowercased().contains(q)
+                || item.sourceAppName.lowercased().contains(q)
+                || item.memorySummary.lowercased().contains(q)
+                || (item.systemContextName?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    /// Saves a session document lazily to `sessions/<id>.json` (and PNG image to `images/<id>.png`)
+    /// and updates the lightweight `index.json`.
+    public func saveSession(_ record: PrismSessionRecord, imagePNGData: Data? = nil) {
+        ensureDirectories()
+
+        var recordToSave = record
+        if let png = imagePNGData, !png.isEmpty {
+            let fileName = "\(record.id.uuidString).png"
+            let imageURL = imagesDirectory.appendingPathComponent(fileName, isDirectory: false)
+            if !FileManager.default.fileExists(atPath: imageURL.path) {
+                try? png.write(to: imageURL, options: .atomic)
+            }
+            recordToSave.imageFileName = fileName
+        }
+
+        let sessionURL = sessionsDirectory.appendingPathComponent("\(recordToSave.id.uuidString).json", isDirectory: false)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(recordToSave) {
+            try? data.write(to: sessionURL, options: .atomic)
+        }
+
+        let summary = recordToSave.makeSummary()
+        if let idx = index.firstIndex(where: { $0.id == recordToSave.id }) {
+            index[idx] = summary
+        } else {
+            index.insert(summary, at: 0)
+        }
+
+        // Prune oldest non-pinned sessions cleanly if we ever exceed cap
+        if index.count > Self.maxIndexedSessions {
+            let overflow = sortedIndex.filter { !$0.isPinned }.dropFirst(Self.maxIndexedSessions - index.filter(\.isPinned).count)
+            for old in overflow {
+                deleteSessionFilesOnly(id: old.id)
+                index.removeAll(where: { $0.id == old.id })
+            }
+        }
+
+        persistIndex()
+    }
+
+    /// Lazy-loads the full session record and optional screenshot PNG only when selected.
+    public func loadSession(id: UUID) -> (record: PrismSessionRecord, imagePNGData: Data?)? {
+        let sessionURL = sessionsDirectory.appendingPathComponent("\(id.uuidString).json", isDirectory: false)
+        guard let data = try? Data(contentsOf: sessionURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let record = try? decoder.decode(PrismSessionRecord.self, from: data) else {
+            return nil
+        }
+
+        var pngData: Data? = nil
+        if let imageFileName = record.imageFileName {
+            let imgURL = imagesDirectory.appendingPathComponent(imageFileName, isDirectory: false)
+            pngData = try? Data(contentsOf: imgURL)
+        }
+        return (record, pngData)
+    }
+
+    public func togglePin(id: UUID) {
+        if let loaded = loadSession(id: id) {
+            var updated = loaded.record
+            updated.isPinned.toggle()
+            saveSession(updated)
+            return
+        }
+        if let idx = index.firstIndex(where: { $0.id == id }) {
+            index[idx].isPinned.toggle()
+            persistIndex()
+        }
+    }
+
+    public func deleteSession(id: UUID) {
+        deleteSessionFilesOnly(id: id)
+        index.removeAll(where: { $0.id == id })
+        persistIndex()
+    }
+
+    public func clearUnpinned() {
+        let toRemove = index.filter { !$0.isPinned }
+        for item in toRemove {
+            deleteSessionFilesOnly(id: item.id)
+        }
+        index.removeAll(where: { !$0.isPinned })
+        persistIndex()
+    }
+
+    /// Remembers a recently loaded system file or custom system context for 1-click reuse across items.
+    public func rememberSystemContext(_ context: PrismSystemContext) {
+        var updated = recentSystemContexts.filter { $0.id != context.id }
+        updated.insert(context, at: 0)
+        if updated.count > Self.maxRecentSystemContexts {
+            updated = Array(updated.prefix(Self.maxRecentSystemContexts))
+        }
+        recentSystemContexts = updated
+        if let encoded = try? JSONEncoder().encode(recentSystemContexts) {
+            defaults.set(encoded, forKey: Self.recentSystemsKey)
+        }
+    }
+
+    public func removeRecentSystemContext(id: String) {
+        recentSystemContexts.removeAll(where: { $0.id == id })
+        if let encoded = try? JSONEncoder().encode(recentSystemContexts) {
+            defaults.set(encoded, forKey: Self.recentSystemsKey)
+        }
+    }
+
+    /// Records a standalone AudioBrief (e.g. from `⌘⇧L`) into unified Prism session history
+    /// so the user can later open it in Prism to inspect, ask questions, or draw diagrams!
+    @discardableResult
+    public func recordAudioBriefSession(
+        originalText: String,
+        sourceAppName: String,
+        spokenScript: String,
+        audioFilePath: String?,
+        languageBadge: String
+    ) -> PrismSessionRecord {
+        let title = PrismSessionRecord.deriveTitle(
+            sourceText: originalText,
+            firstMarkdown: spokenScript,
+            sourceAppName: sourceAppName,
+            hasImage: false
+        )
+        let turn = PrismStoredTurn(
+            prompt: "Audio Brief (\(languageBadge))",
+            displayPrompt: "Audio Brief · \(languageBadge)",
+            markdown: spokenScript,
+            metrics: "AudioBrief · \(languageBadge)",
+            tier: .quickSummary
+        )
+        let memory = PrismItemMemory(summary: spokenScript, notes: [])
+        let record = PrismSessionRecord(
+            title: title,
+            sourceAppName: sourceAppName,
+            captureMethod: "Audio Brief",
+            sourceText: originalText,
+            turns: [turn],
+            memory: memory,
+            audioFilePath: audioFilePath,
+            selectedTier: .quickSummary
+        )
+        saveSession(record)
+        return record
+    }
+
+    public func attachAudioFile(_ url: URL, toSessionID id: UUID) {
+        if let loaded = loadSession(id: id) {
+            var updated = loaded.record
+            updated.audioFilePath = url.path
+            updated.updatedAt = Date()
+            saveSession(updated)
+        }
+    }
+
+    // MARK: - Persistence Internals
+
+    private func ensureDirectories() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
+    }
+
+    private func deleteSessionFilesOnly(id: UUID) {
+        let sessionURL = sessionsDirectory.appendingPathComponent("\(id.uuidString).json", isDirectory: false)
+        let imageURL = imagesDirectory.appendingPathComponent("\(id.uuidString).png", isDirectory: false)
+        try? FileManager.default.removeItem(at: sessionURL)
+        try? FileManager.default.removeItem(at: imageURL)
+    }
+
+    private func loadIndex() {
+        guard let data = try? Data(contentsOf: indexURL) else {
+            index = []
+            return
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let decoded = try? decoder.decode([PrismSessionSummary].self, from: data) {
+            index = decoded
+        } else {
+            index = []
+        }
+    }
+
+    private func persistIndex() {
+        ensureDirectories()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(index) {
+            try? data.write(to: indexURL, options: .atomic)
+        }
+    }
+
+    private func loadRecentSystemContexts() {
+        guard let data = defaults.data(forKey: Self.recentSystemsKey),
+              let decoded = try? JSONDecoder().decode([PrismSystemContext].self, from: data) else {
+            recentSystemContexts = []
+            return
+        }
+        recentSystemContexts = decoded
+    }
+}

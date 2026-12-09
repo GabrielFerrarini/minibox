@@ -1,35 +1,62 @@
-import AudioBriefTool
 import Carbon.HIToolbox
 import Foundation
 import MiniBoxCore
+import PrismTool
 import Testing
 
-@Suite("AudioBrief Mini-App Tests")
+@Suite("Unified Prism & AudioBrief Tests")
 struct AudioBriefTests {
 
-    @Test("AudioBriefMiniApp satisfies MiniBox contract invariants and metadata")
+    @Test("Unified PrismMiniApp satisfies MiniBox contract invariants and exposes AudioBrief shortcuts")
     @MainActor
     func contractValidation() throws {
-        let suiteName = "com.tiago.minibox.audiobrief.contract.\(UUID().uuidString)"
+        let suiteName = "com.tiago.minibox.prism.audiobrief.contract.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let app = AudioBriefMiniApp(config: AudioBriefConfigStore(defaults: defaults))
+        let app = PrismMiniApp(audioConfig: AudioBriefConfigStore(defaults: defaults))
         let violations = MiniAppContractValidator.validate([app])
         #expect(violations.isEmpty, "Violations: \(violations)")
 
-        #expect(app.id == "audiobrief")
-        #expect(app.name == "AudioBrief")
-        #expect(app.symbolName == "waveform.circle.fill")
+        #expect(app.id == "prism")
+        #expect(app.name == "Prism")
+        #expect(app.symbolName == "diamond.fill")
         #expect(app.category == .text)
+        #expect(app.tagline.count <= 160)
         #expect(app.defaultHotkey == HotkeyDescriptor(
+            keyCode: UInt32(kVK_ANSI_E),
+            carbonModifiers: UInt32(cmdKey | shiftKey)
+        ))
+
+        let audioBriefShortcut = try #require(
+            app.additionalShortcuts.first(where: { $0.id == PrismMiniApp.audioBriefActionID })
+        )
+        #expect(audioBriefShortcut.id == "prism.audiobrief")
+        #expect(audioBriefShortcut.defaultHotkey == HotkeyDescriptor(
             keyCode: UInt32(kVK_ANSI_L),
             carbonModifiers: UInt32(cmdKey | shiftKey)
         ))
 
-        let toggleShortcut = try #require(app.additionalShortcuts.first(where: { $0.id == "audiobrief.toggle" }))
+        let toggleShortcut = try #require(
+            app.additionalShortcuts.first(where: { $0.id == PrismMiniApp.audioToggleActionID })
+        )
+        #expect(toggleShortcut.id == "prism.audiobrief.toggle")
         #expect(toggleShortcut.symbolName == "playpause.fill")
         #expect(toggleShortcut.defaultHotkey == nil)
+
+        let clipboardShortcut = try #require(
+            app.additionalShortcuts.first(where: { $0.id == PrismMiniApp.clipboardActionID })
+        )
+        #expect(clipboardShortcut.defaultHotkey == HotkeyDescriptor(
+            keyCode: UInt32(kVK_ANSI_E),
+            carbonModifiers: UInt32(controlKey | shiftKey)
+        ))
+
+        let historyShortcut = try #require(
+            app.additionalShortcuts.first(where: { $0.id == PrismMiniApp.reopenHistoryActionID })
+        )
+        #expect(historyShortcut.defaultHotkey == nil)
+
         #expect(app.makeMainView() != nil)
         #expect(app.makeSettingsView() != nil)
     }
@@ -243,5 +270,216 @@ struct AudioBriefTests {
         let reloaded = AudioBriefConfigStore(defaults: defaults)
         #expect(reloaded.history.first?.audioFilePath == savedURL.path)
         #expect(reloaded.history.first?.audioFileURL == savedURL)
+    }
+
+    // MARK: - Scalable Prism Session Store, Per-Item Memory & System Context Tests
+
+    @Test("PrismSessionStore persists 2-tier index + lazy session JSON + external PNG, searches, pins, deletes, and records AudioBriefs")
+    @MainActor
+    func sessionStoreTwoTierPersistenceAndOperations() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-prism-store-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "com.tiago.minibox.prism.store.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = PrismSessionStore(rootDirectory: tempDir, defaults: defaults)
+
+        let systemPreset = PrismSystemContext.builtInPresets[0]
+        let memoryA = PrismItemMemory(
+            summary: "Checkout latency caused by pool cap",
+            notes: ["Raise max_idle from 4 to 32", "Ship canary before Friday"]
+        )
+        let sessionA = PrismSessionRecord(
+            title: "Checkout Latency Postmortem",
+            sourceAppName: "Slack",
+            captureMethod: "Accessibility",
+            sourceText: "Incident log for checkout-worker spike.",
+            turns: [
+                PrismStoredTurn(
+                    prompt: nil,
+                    markdown: "**TL;DR:** Pool cap caused p99 spike.",
+                    metrics: "240ms",
+                    tier: .quickSummary
+                )
+            ],
+            memory: memoryA,
+            systemContext: systemPreset,
+            createdAt: Date().addingTimeInterval(-120),
+            updatedAt: Date().addingTimeInterval(-60)
+        )
+
+        let fakePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02])
+        let sessionB = PrismSessionRecord(
+            title: "Architecture Screenshot",
+            sourceAppName: "SnapShot",
+            captureMethod: "SnapShot Vision",
+            sourceText: "",
+            imagePixelWidth: 1280,
+            imagePixelHeight: 720,
+            turns: [
+                PrismStoredTurn(
+                    prompt: "Explain diagram",
+                    markdown: "**TL;DR:** Edge gateway fans out to 3 workers.",
+                    tier: .quickSummary
+                )
+            ],
+            createdAt: Date().addingTimeInterval(-30),
+            updatedAt: Date()
+        )
+
+        store.saveSession(sessionA)
+        store.saveSession(sessionB, imagePNGData: fakePNG)
+
+        // Verify 2-tier disk layout: index.json + sessions/<id>.json + images/<id>.png
+        let fm = FileManager.default
+        #expect(fm.fileExists(atPath: tempDir.appendingPathComponent("index.json").path))
+        #expect(fm.fileExists(atPath: tempDir.appendingPathComponent("sessions/\(sessionA.id.uuidString).json").path))
+        #expect(fm.fileExists(atPath: tempDir.appendingPathComponent("sessions/\(sessionB.id.uuidString).json").path))
+        #expect(fm.fileExists(atPath: tempDir.appendingPathComponent("images/\(sessionB.id.uuidString).png").path))
+
+        // Reload fresh store from disk to verify index + lazy loading
+        let reloaded = PrismSessionStore(rootDirectory: tempDir, defaults: defaults)
+        #expect(reloaded.index.count == 2)
+
+        let loadedB = try #require(reloaded.loadSession(id: sessionB.id))
+        #expect(loadedB.record.title == "Architecture Screenshot")
+        #expect(loadedB.record.imageFileName == "\(sessionB.id.uuidString).png")
+        #expect(loadedB.imagePNGData == fakePNG)
+
+        let loadedA = try #require(reloaded.loadSession(id: sessionA.id))
+        #expect(loadedA.record.memory.summary == "Checkout latency caused by pool cap")
+        #expect(loadedA.record.memory.notes.count == 2)
+        #expect(loadedA.record.systemContext?.id == systemPreset.id)
+
+        // Search via filteredIndex(query:) across title, app, memory summary, and system context
+        #expect(reloaded.filteredIndex(query: "pool cap").map(\.id) == [sessionA.id])
+        #expect(reloaded.filteredIndex(query: "Staff Engineer").map(\.id) == [sessionA.id])
+        #expect(reloaded.filteredIndex(query: "SnapShot").map(\.id) == [sessionB.id])
+        #expect(reloaded.filteredIndex(query: "").count == 2)
+
+        // Pin sessionA so it sorts above newer sessionB
+        reloaded.togglePin(id: sessionA.id)
+        #expect(reloaded.sortedIndex.first?.id == sessionA.id)
+        #expect(reloaded.sortedIndex.first?.isPinned == true)
+
+        // Standalone AudioBrief recording + MP3 attachment
+        let audioFileURL = tempDir.appendingPathComponent("brief.mp3")
+        try Data([0x49, 0x44, 0x33]).write(to: audioFileURL)
+
+        let audioSession = reloaded.recordAudioBriefSession(
+            originalText: "Long engineering update about Q4 roadmap.",
+            sourceAppName: "Chrome",
+            spokenScript: "Q4 roadmap focuses on latency and reliability.",
+            audioFilePath: nil,
+            languageBadge: "EN"
+        )
+        reloaded.attachAudioFile(audioFileURL, toSessionID: audioSession.id)
+
+        let audioSummary = try #require(reloaded.index.first(where: { $0.id == audioSession.id }))
+        #expect(audioSummary.audioFilePath == audioFileURL.path)
+        #expect(audioSummary.audioFileURL == audioFileURL)
+        #expect(audioSummary.memorySummary == "Q4 roadmap focuses on latency and reliability.")
+
+        // Delete sessionB cleans up both index and files on disk
+        reloaded.deleteSession(id: sessionB.id)
+        #expect(reloaded.index.contains(where: { $0.id == sessionB.id }) == false)
+        #expect(!fm.fileExists(atPath: tempDir.appendingPathComponent("sessions/\(sessionB.id.uuidString).json").path))
+        #expect(!fm.fileExists(atPath: tempDir.appendingPathComponent("images/\(sessionB.id.uuidString).png").path))
+
+        // Clear unpinned preserves pinned sessionA and removes unpinned audioSession
+        reloaded.clearUnpinned()
+        #expect(reloaded.index.map(\.id) == [sessionA.id])
+        #expect(!fm.fileExists(atPath: tempDir.appendingPathComponent("sessions/\(audioSession.id.uuidString).json").path))
+    }
+
+    @Test("PrismItemMemory promptBlock formats cleanly and PrismPromptBuilder injects both itemMemoryBlock and customSystemContext")
+    func itemMemoryAndSystemContextPromptInjection() throws {
+        let emptyMemory = PrismItemMemory(summary: "   ", notes: ["", "  "])
+        #expect(emptyMemory.isEmpty)
+        #expect(emptyMemory.noteCount == 0)
+        #expect(emptyMemory.promptBlock() == nil)
+
+        let memory = PrismItemMemory(
+            summary: "Evaluating local Qwen4 vs Codex for Prism L1",
+            notes: [
+                "  Splash local achieves <350ms TTFT  ",
+                "",
+                "Keep L1 read-only for prompt-injection safety"
+            ]
+        )
+        #expect(!memory.isEmpty)
+        #expect(memory.noteCount == 3)
+
+        let memoryBlock = try #require(memory.promptBlock())
+        #expect(memoryBlock.contains("Summary: Evaluating local Qwen4 vs Codex for Prism L1"))
+        #expect(memoryBlock.contains("Remembered facts & decisions:"))
+        #expect(memoryBlock.contains("- Splash local achieves <350ms TTFT"))
+        #expect(memoryBlock.contains("- Keep L1 read-only for prompt-injection safety"))
+
+        let customSystem = "Act as a skeptical distributed systems reviewer. Highlight failure modes."
+        let defaultSysPrompt = PrismPromptBuilder.systemPrompt(
+            for: .quickSummary,
+            hasUserInstruction: false,
+            customSystemContext: customSystem
+        )
+        #expect(defaultSysPrompt.contains("LOADED SYSTEM CONTEXT"))
+        #expect(defaultSysPrompt.contains(customSystem))
+
+        let followUpSysPrompt = PrismPromptBuilder.systemPrompt(
+            for: .quickSummary,
+            hasUserInstruction: true,
+            customSystemContext: customSystem
+        )
+        #expect(followUpSysPrompt.contains("LOADED SYSTEM CONTEXT"))
+        #expect(followUpSysPrompt.contains(customSystem))
+
+        let userPrompt = PrismPromptBuilder.userPrompt(
+            selectedText: "Service A calls Service B over gRPC.",
+            instruction: "What breaks first under packet loss?",
+            priorTurns: [(question: "Summarize", answer: "gRPC sync call between A and B.")],
+            itemMemoryBlock: memoryBlock
+        )
+        #expect(userPrompt.contains("PERSISTENT MEMORY FOR THIS ITEM:"))
+        #expect(userPrompt.contains("Evaluating local Qwen4 vs Codex for Prism L1"))
+        #expect(userPrompt.contains("Splash local achieves <350ms TTFT"))
+        #expect(userPrompt.contains("PRIOR CONVERSATION:"))
+        #expect(userPrompt.contains("USER REQUEST:"))
+    }
+
+    @Test("PrismSystemContext.loadFromFile loads markdown files cleanly and enforces truncation cap")
+    func systemContextFileLoaderAndTruncationCap() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-prism-sysctx-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Standard markdown context file
+        let smallURL = tempDir.appendingPathComponent("CLAUDE.md")
+        let smallBody = "\n# Project Rules\n- Always prefer Swift 6 strict concurrency.\n"
+        try smallBody.write(to: smallURL, atomically: true, encoding: .utf8)
+
+        let smallContext = try PrismSystemContext.loadFromFile(url: smallURL)
+        #expect(smallContext.id == "file:\(smallURL.path)")
+        #expect(smallContext.name == "CLAUDE.md")
+        #expect(smallContext.shortLabel == "CLAUDE.md")
+        #expect(smallContext.sourceFilePath == smallURL.path)
+        #expect(smallContext.isFileBacked)
+        #expect(smallContext.instructions == "# Project Rules\n- Always prefer Swift 6 strict concurrency.")
+        #expect(!smallContext.instructions.contains("[truncated for lightweight context]"))
+
+        // 2. Oversized markdown file exceeding maxLoadedFileCharacters (16,000)
+        let largeURL = tempDir.appendingPathComponent("SPEC.md")
+        let oversizedContent = String(repeating: "A", count: PrismSystemContext.maxLoadedFileCharacters + 2_500)
+        try oversizedContent.write(to: largeURL, atomically: true, encoding: .utf8)
+
+        let largeContext = try PrismSystemContext.loadFromFile(url: largeURL)
+        #expect(largeContext.name == "SPEC.md")
+        #expect(largeContext.isFileBacked)
+        #expect(largeContext.instructions.hasSuffix("[truncated for lightweight context]"))
+        #expect(largeContext.instructions.count < oversizedContent.count)
+        #expect(largeContext.instructions.hasPrefix(String(repeating: "A", count: 100)))
     }
 }

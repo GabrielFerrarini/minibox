@@ -26,6 +26,8 @@ public final class AudioBriefHUDState {
 public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
     public let speechEngine: SpeechEngine
     public let hudState = AudioBriefHUDState()
+    public var onBriefRecorded: (@MainActor (AudioBriefRecord) -> Void)?
+    public var onBriefAudioSaved: (@MainActor (AudioBriefRecord, URL) -> Void)?
 
     private let config: AudioBriefConfigStore
     private var panel: AudioBriefHUDPanel?
@@ -46,6 +48,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
             record.audioFilePath = url.path
             self.hudState.record = record
             self.config.attachAudioFile(url, toRecordID: record.id)
+            self.onBriefAudioSaved?(record, url)
         }
     }
 
@@ -108,6 +111,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
                     modelLabel: result.modelID
                 )
                 self.config.recordBriefing(record)
+                self.onBriefRecorded?(record)
                 self.hudState.record = record
                 self.hudState.detectedLanguageCode = result.languageCode
                 self.hudState.latencyMs = result.latencyMs

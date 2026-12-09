@@ -1,12 +1,72 @@
 import MiniBoxCore
 import SwiftUI
 
-struct PrismSettingsView: View {
+private enum PrismSettingsSection: String, CaseIterable, Identifiable {
+    case general = "General & Harnesses"
+    case voiceAudio = "Voice & Audio Brief"
+
+    var id: String { rawValue }
+}
+
+@MainActor
+public struct PrismSettingsView: View {
     @Bindable private var config = PrismConfigStore.shared
+    private let audioConfig: AudioBriefConfigStore
+    private let speechEngine: SpeechEngine
+
+    @State private var activeSection: PrismSettingsSection = .general
     @State private var hasAccessibility = Permissions.hasAccessibilityPermission
     @State private var splashModel: String?
 
-    var body: some View {
+    public init(
+        audioConfig: AudioBriefConfigStore = .shared,
+        speechEngine: SpeechEngine = SpeechEngine()
+    ) {
+        self.audioConfig = audioConfig
+        self.speechEngine = speechEngine
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("", selection: $activeSection) {
+                    ForEach(PrismSettingsSection.allCases) { section in
+                        Text(section.rawValue).tag(section)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 320)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(MiniBoxTheme.canvasBackground)
+
+            Rectangle()
+                .fill(MiniBoxTheme.hairline)
+                .frame(height: 1)
+
+            Group {
+                switch activeSection {
+                case .general:
+                    generalAndHarnessesForm
+                case .voiceAudio:
+                    AudioBriefSettingsView(
+                        config: audioConfig,
+                        speechEngine: speechEngine
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .task {
+            hasAccessibility = Permissions.hasAccessibilityPermission
+            splashModel = await PrismHarnessRunner.shared.probeSplashModel()
+        }
+    }
+
+    private var generalAndHarnessesForm: some View {
         Form {
             Section("Local Splash Engine") {
                 HStack {
@@ -35,7 +95,7 @@ struct PrismSettingsView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(hasAccessibility ? "Accessibility granted (instant selection read)" : "Accessibility needed to read selected text from any app")
                         if !hasAccessibility {
-                            Text("Enable MiniBox in Privacy & Security → Accessibility so ⌘⇧E reads your selection.")
+                            Text("Enable MiniBox in Privacy & Security → Accessibility so ⌘⇧E and ⌘⇧L read your selection.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -56,11 +116,22 @@ struct PrismSettingsView: View {
                     config.resetDefaults()
                 }
             }
+
+            Section("Audio Brief Quick Summary") {
+                LabeledContent("Voice Engine", value: audioConfig.voiceProvider.displayName)
+                LabeledContent("Language Mode", value: audioConfig.languageMode.displayName)
+                LabeledContent("Playback Speed", value: audioConfig.speedPreset.label)
+                HStack {
+                    Button("Configure Voices & Audio…") {
+                        activeSection = .voiceAudio
+                    }
+                    Spacer()
+                    Button("Open Audio Folder") {
+                        AudioBriefStorage.openAudioFolder()
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
-        .task {
-            hasAccessibility = Permissions.hasAccessibilityPermission
-            splashModel = await PrismHarnessRunner.shared.probeSplashModel()
-        }
     }
 }

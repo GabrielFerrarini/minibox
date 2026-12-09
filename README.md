@@ -30,19 +30,14 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
   - `⌃⇧G` — Open SnapShot Gallery (browse all saved screenshots)
 - **URL scheme triggers**: `open minibox://run/snapshot`, `open minibox://run/snapshot.paste-last`, `open minibox://run/snapshot.gallery`.
 
-### 2. Prism (Selected-Text AI Card, Visual Diagrams & Multi-Harness MCP Router)
+### 2. Prism (Unified AI Card, Audio Briefs, Vision, History & Per-Item Memory)
 
-- **Zero-friction text ingestion**: highlight text in any macOS app and press `⌘⇧E` (reads via macOS Accessibility without touching your clipboard, with clean copy/restore fallback; or analyze clipboard directly via `⌃⇧E`).
-- **Floating macOS glass card**: streams an instant structured summary (`TL;DR` + crisp bullets), lets you click quick chips (*Diagram*, *Visual Card*, *Explain Simply*, *Action Items*, *PT ↔ EN*) or type any follow-up command.
-- **Live Visual Canvas (`WKWebView`)**: generates and renders interactive **Mermaid diagrams, SVG graphics, and HTML visual cards** directly inside the card, with 1-click Copy Image & Copy Source.
-- **Configurable Per-Tier Routing (`L1` / `L2` / `L3`)**: assign any backend, model, and effort level independently per action tier:
-  - **L1 · Quick Summary** (default: local **Splash** `Qwen4-35B-A3B` at `127.0.0.1:8000/v1`, `effort: low` — ~330ms TTFT, `$0`, read-only / safe from prompt injection)
-  - **L2 · Visual & Diagram** (default: local **Splash** `effort: low` — ~1.7s for valid Mermaid diagrams)
-  - **L3 · Agent & MCP** (default: **Codex CLI** `gpt-6-luna` `effort: medium` — also supports **Claude Code CLI**, **Pi CLI**, **OpenAI-Compatible HTTP**, and **Custom CLI** harnesses!)
-- **Built-in Benchmark Lab**: run curated summary & diagram benchmarks across multiple `(Harness, Model, Effort)` profiles inside Prism to compare TTFT, total latency, and structural validity on your own Mac.
-- **URL scheme triggers**: `open minibox://run/prism`, `open minibox://run/prism.clipboard`.
-- **Snap → Ask Prism (Local Vision)**: press `⌘I` on any SnapShot capture (or click **Ask Prism** in the Gallery) to analyze screenshots, dashboards, stack traces, or slides directly on your local Vision-enabled Splash model.
-- **De-Slop Decision Card & Auto-Visual**: 1-click **De-Slop** separates dense AI text into *Decisions Needed × Hard Facts × Hidden Risks*; **Auto-Visual** picks the best mental model (Comparison Matrix, Timeline, Mermaid Diagram, or KPI Card) automatically.
+- **Zero-friction text & Vision ingestion**: highlight text anywhere and press `⌘⇧E` for an interactive glass card (`⌃⇧E` for clipboard), press **`⌘⇧L`** for an instant 30-second neural **Audio Brief**, or press **`⌘I`** inside SnapShot for local Vision analysis.
+- **Scalable Session History & Per-Item Memory**: 2-tier lightweight disk store (`index.json` + lazy-loaded per-session JSON) with instant search, Back/Forward (`←` / `→`) item switching, collapsible History Rail inside the floating card, editable per-item memory notes & **Distill Memory**, and **Load System Context** (built-in personas or load any `.md`/`.txt` file like `CLAUDE.md` directly into an item).
+- **Neural Audio Briefs & MP3 Clipboard Export**: built-in **Edge Neural** (free Microsoft neural voices: `Thalita` for PT-BR, `Andrew` for EN), **OpenAI TTS** (`marin`, `nova`, `cedar`…), and **macOS Offline** voices, with independent `Auto / PT-BR / EN` language & per-language voice pickers, auto-saved `.mp3` files (`~/Music/MiniBox/AudioBrief/`), and 1-click **Copy MP3** (`⌘V` into Slack, WhatsApp, or Finder).
+- **De-Slop, Auto-Visual & Live Visual Canvas (`WKWebView`)**: 1-click **De-Slop** (*Decisions × Hard Facts × Hidden Risks*), **Auto-Visual**, and live interactive Mermaid/HTML/SVG cards.
+- **Configurable Per-Tier Routing (`L1` / `L2` / `L3`) & Benchmark Lab**: route summaries, visuals, and MCP agent actions independently across local **Splash**, **Codex CLI**, **Claude Code CLI**, **Pi CLI**, **OpenAI-Compatible HTTP**, or custom CLIs.
+- **URL scheme triggers**: `open minibox://run/prism`, `open minibox://run/prism.audiobrief`, `open minibox://run/prism.clipboard`, `open minibox://run/prism.history`.
 
 ### 3. Digest (Silent Reading Queue & 1-Page Executive Briefing)
 
@@ -50,18 +45,14 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
 - **Local background triage**: processes items locally on Splash (`$0` cost, 1M context) into **Act Today**, **Decide**, and **FYI** cards, and synthesizes a calm **1-Page Executive Briefing** across your whole queue.
 - **URL scheme triggers**: `open minibox://run/digest`, `open minibox://run/digest.briefing`.
 
-### 4. AudioBrief (30-Second Spoken Briefing)
+### 4. Ticker (Live 120Hz Scrolling Desktop News HUD, RSS/Atom Feeds & MCP v2 Board)
 
-- **Rest your eyes (`⌘⇧L`)**: highlight any wall of text and listen to a natural, colleague-style 25–40s spoken briefing via local Splash + **Edge Neural** (free Microsoft neural voices: `Thalita` for PT-BR, `Andrew` for EN), **OpenAI TTS** (`marin`, `nova`, `cedar`…), or **macOS Offline** voices.
-- **Language & Per-Language Voice Selection**: switch between `Auto`, `Português (BR)`, and `English (US)` with independent voice pickers and instant previews for each language.
-- **Floating Mini-Player HUD**: Play/Pause, Restart, Stop, live speed toggle (`1.0×` / `1.2×` / `1.4×`), interactive language switcher, live progress bar, and collapsible script transcript.
-- **URL scheme triggers**: `open minibox://run/audiobrief`, `open minibox://run/audiobrief.toggle`.
-
-### 5. Ticker (Live Scrolling Desktop News HUD & MCP Board)
-
-- **Broadcast-style right-to-left scrolling HUD (`⌘⇧T`)**: non-activating floating translucent news ribbon docked at the **Top**, **Bottom**, or **Floating** anywhere on screen — pauses smoothly on hover, highlights `BREAKING` / `ALERT` items, and opens links or copies headlines on click.
-- **Embedded Streamable HTTP MCP Server (`http://127.0.0.1:4789/mcp`)**: zero external dependencies (Apple `Network.framework`). Any AI agent (Claude Code, Codex, Cursor, T3 Code, Antigravity, or external agents with optional `0.0.0.0` bind + Bearer token auth) can call `ticker_post`, `ticker_list`, `ticker_dismiss`, `ticker_clear`, `ticker_set_visible`, and `ticker_status` — or push via REST `POST /api/items`.
+- **Apple-glass right-to-left scrolling HUD (`⌘⇧T`)**: 5 studio themes (*Obsidian Glass*, *Frosted Light*, *Adaptive macOS*, *Notch Ribbon*, *Amber Studio*), 120Hz smooth marquee or **Calm Fade** mode, freely draggable & resizable across displays, auto-pause on hover, inline 1-click `×` dismiss on any headline, and rich click-to-inspect popover with Digest handoff.
+- **Native RSS/Atom Feed Subscriptions & Channels**: built-in XML feed poller (Hacker News, GitHub Status, Lobsters, Swift.org, or any custom feed) with channel mute/unmute controls.
+- **Embedded Streamable HTTP MCP v2 Server (`http://127.0.0.1:4789/mcp`)**: 9 MCP tools (`ticker_post` with `dedupe_key` in-place updates & `details`, `ticker_update`, `ticker_list`, `ticker_dismiss`, `ticker_clear`, `ticker_channels`, `ticker_subscribe_feed`, `ticker_set_visible`, `ticker_status`) + REST endpoints + optional `0.0.0.0` LAN bind with Bearer token auth.
 - **URL scheme triggers**: `open minibox://run/ticker`, `open minibox://run/ticker.post`.
+
+> **Global Hub Shortcut:** Press `⌘⇧M` anywhere on macOS to open or hide the MiniBox Hub (customizable in Preferences → Shortcuts & Apps).
 
 ## Requirements
 

@@ -218,10 +218,24 @@ public final class PrismConfigStore {
     }
 }
 
+public enum PrismVisualKind: String, Codable, Equatable, Sendable {
+    case mermaid
+    case html
+    case svg
+}
+
 public enum PrismVisualArtifact: Equatable, Sendable {
     case mermaid(String)
     case html(String)
     case svg(String)
+
+    public var kind: PrismVisualKind {
+        switch self {
+        case .mermaid: return .mermaid
+        case .html: return .html
+        case .svg: return .svg
+        }
+    }
 
     public var kindLabel: String {
         switch self {
@@ -236,9 +250,17 @@ public enum PrismVisualArtifact: Equatable, Sendable {
         case .mermaid(let s), .html(let s), .svg(let s): return s
         }
     }
+
+    public static func make(kind: PrismVisualKind, source: String) -> PrismVisualArtifact {
+        switch kind {
+        case .mermaid: return .mermaid(source)
+        case .html: return .html(source)
+        case .svg: return .svg(source)
+        }
+    }
 }
 
-public struct DeSlopReport: Equatable, Sendable {
+public struct DeSlopReport: Codable, Equatable, Sendable {
     public let tldr: String
     public let decisions: [String]
     public let facts: [String]

@@ -1,4 +1,3 @@
-import AudioBriefTool
 import DigestTool
 import MiniBoxCore
 import PrismTool
@@ -19,7 +18,6 @@ public enum MiniBoxCatalog {
         registry.register(SnapShotMiniApp())
         registry.register(PrismMiniApp())
         registry.register(DigestMiniApp())
-        registry.register(AudioBriefMiniApp())
         registry.register(TickerMiniApp())
     }
 }

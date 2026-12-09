@@ -14,10 +14,9 @@ Its architecture separates the host shell from pluggable mini-apps:
 Sources/
 ├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniBoxHandoff bus, MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
 ├── SnapShotTool/     # Mini-app #1: Flameshot-style capture + annotations + auto-save gallery + Ask Prism (⌘I)
-├── PrismTool/        # Mini-app #2: Selected-text/Vision AI card + De-Slop Decision Card + Auto-Visual canvas + L1/L2/L3 harness router + Benchmark Lab
+├── PrismTool/        # Mini-app #2: Unified AI Comprehension & Audio Brief Studio (⌘⇧E card, ⌃⇧E clipboard, ⌘⇧L 30s neural AudioBrief + MP3 export, Vision, De-Slop, Auto-Visual, scalable History + Per-Item Memory + System Context loader, L1/L2/L3 harness router, Benchmark Lab)
 ├── DigestTool/       # Mini-app #3: Silent reading queue (⌘⇧D) + background local Splash triage + 1-page Executive Briefing
-├── AudioBriefTool/   # Mini-app #4: 30-second spoken briefing (⌘⇧L) + Edge Neural / OpenAI / macOS voices + PT-BR/EN language & per-language voice selection
-├── TickerTool/       # Mini-app #5: Live right-to-left scrolling desktop news HUD (⌘⇧T) + embedded Streamable HTTP MCP server (`127.0.0.1:4789/mcp`) & REST board
+├── TickerTool/       # Mini-app #4: Live 120Hz Apple-glass scrolling desktop news HUD (⌘⇧T) + RSS/Atom feeds + embedded Streamable HTTP MCP v2 server (`127.0.0.1:4789/mcp`)
 ├── <YourName>Tool/   # Every community/AI mini-app lives in its own isolated module here
 ├── MiniBoxCatalog/   # Single testable registration point for ALL mini-apps
 └── MiniBoxApp/       # Host shell: top Menu Bar item, native sidebar Hub, Settings, Shortcut Recorder

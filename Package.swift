@@ -12,7 +12,6 @@ let package = Package(
         .library(name: "SnapShotTool", targets: ["SnapShotTool"]),
         .library(name: "PrismTool", targets: ["PrismTool"]),
         .library(name: "DigestTool", targets: ["DigestTool"]),
-        .library(name: "AudioBriefTool", targets: ["AudioBriefTool"]),
         .library(name: "TickerTool", targets: ["TickerTool"]),
         .executable(name: "MiniBox", targets: ["MiniBoxApp"])
     ],
@@ -47,6 +46,8 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("WebKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("NaturalLanguage"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("ApplicationServices")
             ]
@@ -58,19 +59,6 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
-                .linkedFramework("Carbon"),
-                .linkedFramework("ApplicationServices")
-            ]
-        ),
-        .target(
-            name: "AudioBriefTool",
-            dependencies: ["MiniBoxCore"],
-            path: "Sources/AudioBriefTool",
-            linkerSettings: [
-                .linkedFramework("AppKit"),
-                .linkedFramework("SwiftUI"),
-                .linkedFramework("AVFoundation"),
-                .linkedFramework("NaturalLanguage"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("ApplicationServices")
             ]
@@ -93,7 +81,6 @@ let package = Package(
                 "SnapShotTool",
                 "PrismTool",
                 "DigestTool",
-                "AudioBriefTool",
                 "TickerTool"
             ],
             path: "Sources/MiniBoxCatalog"
@@ -106,7 +93,6 @@ let package = Package(
                 "SnapShotTool",
                 "PrismTool",
                 "DigestTool",
-                "AudioBriefTool",
                 "TickerTool"
             ],
             path: "Sources/MiniBoxApp",
@@ -124,7 +110,6 @@ let package = Package(
                 "SnapShotTool",
                 "PrismTool",
                 "DigestTool",
-                "AudioBriefTool",
                 "TickerTool"
             ],
             path: "Tests/MiniBoxTests"
