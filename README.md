@@ -52,9 +52,16 @@ An open-source, modular native macOS menu-bar utility suite built with Swift, Ap
 
 ### 4. AudioBrief (30-Second Spoken Briefing)
 
-- **Rest your eyes (`⌘⇧L`)**: highlight any wall of text and listen to a natural, colleague-style 25–40s spoken briefing via local Splash + the highest-quality installed macOS voice (automatic `PT-BR` / `EN` language detection).
-- **Floating Mini-Player HUD**: Play/Pause, Restart, Stop, speed toggle (`1.0×` / `1.2×` / `1.4×`), live progress bar, and collapsible script transcript.
+- **Rest your eyes (`⌘⇧L`)**: highlight any wall of text and listen to a natural, colleague-style 25–40s spoken briefing via local Splash + **Edge Neural** (free Microsoft neural voices: `Thalita` for PT-BR, `Andrew` for EN), **OpenAI TTS** (`marin`, `nova`, `cedar`…), or **macOS Offline** voices.
+- **Language & Per-Language Voice Selection**: switch between `Auto`, `Português (BR)`, and `English (US)` with independent voice pickers and instant previews for each language.
+- **Floating Mini-Player HUD**: Play/Pause, Restart, Stop, live speed toggle (`1.0×` / `1.2×` / `1.4×`), interactive language switcher, live progress bar, and collapsible script transcript.
 - **URL scheme triggers**: `open minibox://run/audiobrief`, `open minibox://run/audiobrief.toggle`.
+
+### 5. Ticker (Live Scrolling Desktop News HUD & MCP Board)
+
+- **Broadcast-style right-to-left scrolling HUD (`⌘⇧T`)**: non-activating floating translucent news ribbon docked at the **Top**, **Bottom**, or **Floating** anywhere on screen — pauses smoothly on hover, highlights `BREAKING` / `ALERT` items, and opens links or copies headlines on click.
+- **Embedded Streamable HTTP MCP Server (`http://127.0.0.1:4789/mcp`)**: zero external dependencies (Apple `Network.framework`). Any AI agent (Claude Code, Codex, Cursor, T3 Code, Antigravity, or external agents with optional `0.0.0.0` bind + Bearer token auth) can call `ticker_post`, `ticker_list`, `ticker_dismiss`, `ticker_clear`, `ticker_set_visible`, and `ticker_status` — or push via REST `POST /api/items`.
+- **URL scheme triggers**: `open minibox://run/ticker`, `open minibox://run/ticker.post`.
 
 ## Requirements
 

@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "PrismTool", targets: ["PrismTool"]),
         .library(name: "DigestTool", targets: ["DigestTool"]),
         .library(name: "AudioBriefTool", targets: ["AudioBriefTool"]),
+        .library(name: "TickerTool", targets: ["TickerTool"]),
         .executable(name: "MiniBox", targets: ["MiniBoxApp"])
     ],
     targets: [
@@ -75,13 +76,25 @@ let package = Package(
             ]
         ),
         .target(
+            name: "TickerTool",
+            dependencies: ["MiniBoxCore"],
+            path: "Sources/TickerTool",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("Network")
+            ]
+        ),
+        .target(
             name: "MiniBoxCatalog",
             dependencies: [
                 "MiniBoxCore",
                 "SnapShotTool",
                 "PrismTool",
                 "DigestTool",
-                "AudioBriefTool"
+                "AudioBriefTool",
+                "TickerTool"
             ],
             path: "Sources/MiniBoxCatalog"
         ),
@@ -93,7 +106,8 @@ let package = Package(
                 "SnapShotTool",
                 "PrismTool",
                 "DigestTool",
-                "AudioBriefTool"
+                "AudioBriefTool",
+                "TickerTool"
             ],
             path: "Sources/MiniBoxApp",
             linkerSettings: [
@@ -110,7 +124,8 @@ let package = Package(
                 "SnapShotTool",
                 "PrismTool",
                 "DigestTool",
-                "AudioBriefTool"
+                "AudioBriefTool",
+                "TickerTool"
             ],
             path: "Tests/MiniBoxTests"
         )

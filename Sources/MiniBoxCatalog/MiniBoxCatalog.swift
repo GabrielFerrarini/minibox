@@ -3,6 +3,7 @@ import DigestTool
 import MiniBoxCore
 import PrismTool
 import SnapShotTool
+import TickerTool
 
 /// Single registration point for all built-in and community mini-apps hosted inside MiniBox.
 ///
@@ -19,5 +20,6 @@ public enum MiniBoxCatalog {
         registry.register(PrismMiniApp())
         registry.register(DigestMiniApp())
         registry.register(AudioBriefMiniApp())
+        registry.register(TickerMiniApp())
     }
 }
