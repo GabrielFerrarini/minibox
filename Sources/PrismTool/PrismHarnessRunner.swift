@@ -27,11 +27,30 @@ public enum PrismRunnerError: Error, LocalizedError, Sendable {
 }
 
 public enum PrismPromptBuilder {
-    public static func systemPrompt(for tier: PrismTier) -> String {
+    public static func systemPrompt(
+        for tier: PrismTier,
+        hasUserInstruction: Bool = false,
+        activeModelLabel: String? = nil
+    ) -> String {
+        let identityLine = activeModelLabel.map {
+            "Runtime identity (only mention if the user asks): You are running inside MiniBox Prism via \($0)."
+        } ?? ""
+
+        if hasUserInstruction && tier == .quickSummary {
+            return """
+            You are Prism, a direct, helpful macOS AI assistant inside MiniBox.
+            \(identityLine)
+            Answer the user's question or request directly, clearly, and concisely in the SAME language as the user's request.
+            Use the selected text as context when relevant; if the user asks a general question (e.g. about your model or something outside the snippet), answer directly without forcing a summary of the snippet.
+            Use clean Markdown (short paragraphs, bullet points, or code blocks when useful). No filler.
+            """
+        }
+
         switch tier {
         case .quickSummary:
             return """
             You are Prism, a razor-sharp macOS reading assistant inside MiniBox.
+            \(identityLine)
             Given selected text (in English or Portuguese — reply in the SAME language as the input unless asked otherwise), return a clean, scannable Markdown summary:
             - Start with a single bold **TL;DR:** sentence (max 25 words).
             - Follow with 3–5 crisp bullet points capturing key facts, decisions, numbers, or root causes.
@@ -42,6 +61,7 @@ public enum PrismPromptBuilder {
         case .visualCanvas:
             return """
             You are Prism Visual Studio inside MiniBox. Your job is to turn the user's selected text and request into a clean, immediately renderable visual artifact.
+            \(identityLine)
             Rules:
             - Prefer a single fenced ```mermaid code block for flowcharts, architecture, sequences, state machines, or timelines.
             - In Mermaid, ALWAYS wrap node labels containing parentheses, colons, brackets, or punctuation in double quotes, e.g. A["Client (macOS)"]. Avoid HTML tags in Mermaid labels.
@@ -52,7 +72,8 @@ public enum PrismPromptBuilder {
         case .agentAction:
             return """
             You are a focused AI agent invoked by MiniBox Prism on selected text from the user's screen.
-            Execute the user's requested action concisely and accurately. Use available MCP tools when genuinely needed.
+            \(identityLine)
+            Execute the user's requested action concisely and accurately in the user's language. Use available MCP tools when genuinely needed.
             Return clean Markdown with the result (and if a diagram or visual helps, include a fenced ```mermaid or ```html block).
             """
         }
@@ -85,33 +106,49 @@ public actor PrismHarnessRunner {
 
     public init() {}
 
-    /// Executes a request against any configured `PrismProfile`, streaming partial text via `onToken`
+    /// Executes a request against any configured `PrismProfile`, streaming partial text via `onPartial`
     /// and measuring real TTFT + total latency in milliseconds.
     public func run(
         tier: PrismTier,
         profile: PrismProfile,
         selectedText: String,
         instruction: String? = nil,
+        onStatus: (@Sendable (String) -> Void)? = nil,
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> PrismExecutionResult {
-        let system = PrismPromptBuilder.systemPrompt(for: tier)
+        var effectiveProfile = profile
+        if (profile.backend == .splashLocal || profile.backend == .openAICompatible)
+            && (profile.model.isEmpty || profile.model == "auto") {
+            if let detected = await probeSplashModel(endpointURL: profile.endpointURL) {
+                effectiveProfile.model = detected
+            }
+        }
+
+        let hasInstruction = !(instruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let system = PrismPromptBuilder.systemPrompt(
+            for: tier,
+            hasUserInstruction: hasInstruction,
+            activeModelLabel: "\(effectiveProfile.backend.displayName) — model `\(effectiveProfile.model)` (effort: \(effectiveProfile.effort.label))"
+        )
         let user = PrismPromptBuilder.userPrompt(selectedText: selectedText, instruction: instruction)
         let startTime = ContinuousClock.now
 
         let (raw, ttftMs): (String, Int)
-        switch profile.backend {
+        switch effectiveProfile.backend {
         case .splashLocal, .openAICompatible:
             (raw, ttftMs) = try await runOpenAICompatibleStream(
-                profile: profile,
+                profile: effectiveProfile,
                 system: system,
                 user: user,
                 startTime: startTime,
+                onStatus: onStatus,
                 onPartial: onPartial
             )
 
         case .codexCLI:
+            onStatus?("Running Codex CLI (\(effectiveProfile.model))…")
             (raw, ttftMs) = try await runCodexCLI(
-                profile: profile,
+                profile: effectiveProfile,
                 system: system,
                 user: user,
                 startTime: startTime,
@@ -119,9 +156,10 @@ public actor PrismHarnessRunner {
             )
 
         case .claudeCLI:
+            onStatus?("Running Claude CLI (\(effectiveProfile.model))…")
             (raw, ttftMs) = try await runClaudeCLI(
                 tier: tier,
-                profile: profile,
+                profile: effectiveProfile,
                 system: system,
                 user: user,
                 startTime: startTime,
@@ -129,9 +167,10 @@ public actor PrismHarnessRunner {
             )
 
         case .piCLI:
+            onStatus?("Running Pi CLI…")
             (raw, ttftMs) = try await runPiCLI(
                 tier: tier,
-                profile: profile,
+                profile: effectiveProfile,
                 system: system,
                 user: user,
                 startTime: startTime,
@@ -139,8 +178,9 @@ public actor PrismHarnessRunner {
             )
 
         case .customCLI:
+            onStatus?("Running custom harness…")
             (raw, ttftMs) = try await runCustomCLI(
-                profile: profile,
+                profile: effectiveProfile,
                 system: system,
                 user: user,
                 startTime: startTime,
@@ -161,7 +201,7 @@ public actor PrismHarnessRunner {
             visualArtifact: artifact,
             ttftMs: ttftMs,
             totalMs: totalMs,
-            profile: profile,
+            profile: effectiveProfile,
             tier: tier
         )
     }
@@ -190,6 +230,7 @@ public actor PrismHarnessRunner {
         system: String,
         user: String,
         startTime: ContinuousClock.Instant,
+        onStatus: (@Sendable (String) -> Void)?,
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> (String, Int) {
         let base = profile.endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -265,6 +306,7 @@ public actor PrismHarnessRunner {
 
         var accumulated = ""
         var ttftMs: Int?
+        var notifiedThinking = false
 
         for try await line in bytes.lines {
             try Task.checkCancellation()
@@ -275,14 +317,22 @@ public actor PrismHarnessRunner {
             guard let data = jsonPart.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let choices = obj["choices"] as? [[String: Any]],
-                  let delta = choices.first?["delta"] as? [String: Any],
-                  let content = delta["content"] as? String,
-                  !content.isEmpty else {
+                  let delta = choices.first?["delta"] as? [String: Any] else {
+                continue
+            }
+
+            if let reasoning = delta["reasoning_content"] as? String, !reasoning.isEmpty, accumulated.isEmpty, !notifiedThinking {
+                notifiedThinking = true
+                onStatus?("Thinking (\(profile.badgeLabel))…")
+            }
+
+            guard let content = delta["content"] as? String, !content.isEmpty else {
                 continue
             }
 
             if ttftMs == nil {
                 ttftMs = Self.elapsedMs(since: startTime)
+                onStatus?("")
             }
             accumulated += content
             onPartial?(PrismOutputParser.stripThinkBlocks(accumulated))
