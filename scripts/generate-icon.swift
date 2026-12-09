@@ -27,94 +27,144 @@ func renderIcon(size: Int) -> CGImage {
     ctx.setAllowsAntialiasing(true)
     ctx.setShouldAntialias(true)
 
-    // macOS app icon outer padding (~9.5%)
-    let inset = s * 0.095
+    // macOS standard icon outer margin (~9.8%)
+    let inset = s * 0.098
     let cardRect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
     let cornerRadius = cardRect.width * 0.225
     let cardPath = CGPath(roundedRect: cardRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 
-    // Soft drop shadow
+    // Soft grounded shadow
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.018), blur: s * 0.035, color: CGColor(gray: 0, alpha: 0.35))
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.016), blur: s * 0.032, color: CGColor(gray: 0, alpha: 0.40))
     ctx.addPath(cardPath)
-    ctx.setFillColor(CGColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 1))
+    ctx.setFillColor(CGColor(red: 0.09, green: 0.095, blue: 0.11, alpha: 1))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Rich dark carbon background with subtle warm top-left glow
+    // Anodized dark graphite housing
     ctx.saveGState()
     ctx.addPath(cardPath)
     ctx.clip()
 
-    let bgColors = [
-        CGColor(red: 0.16, green: 0.17, blue: 0.21, alpha: 1),
-        CGColor(red: 0.09, green: 0.10, blue: 0.13, alpha: 1)
+    let bodyColors = [
+        CGColor(red: 0.175, green: 0.18, blue: 0.20, alpha: 1),
+        CGColor(red: 0.095, green: 0.10, blue: 0.115, alpha: 1)
     ] as CFArray
-    let bgGrad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0, 1])!
+    let bodyGrad = CGGradient(colorsSpace: cs, colors: bodyColors, locations: [0, 1])!
     ctx.drawLinearGradient(
-        bgGrad,
-        start: CGPoint(x: cardRect.minX, y: cardRect.maxY),
-        end: CGPoint(x: cardRect.maxX, y: cardRect.minY),
+        bodyGrad,
+        start: CGPoint(x: cardRect.midX, y: cardRect.maxY),
+        end: CGPoint(x: cardRect.midX, y: cardRect.minY),
         options: []
     )
 
-    // 2x2 modular mini-app tiles inside MiniBox
-    let gridInset = cardRect.width * 0.16
-    let gap = cardRect.width * 0.07
-    let tileSize = (cardRect.width - gridInset * 2 - gap) / 2
-    let tileRadius = tileSize * 0.26
+    // Subtle machined inner tray
+    let trayInset = cardRect.width * 0.11
+    let trayRect = cardRect.insetBy(dx: trayInset, dy: trayInset)
+    let trayRadius = trayRect.width * 0.18
+    let trayPath = CGPath(roundedRect: trayRect, cornerWidth: trayRadius, cornerHeight: trayRadius, transform: nil)
+    ctx.addPath(trayPath)
+    ctx.setFillColor(CGColor(red: 0.055, green: 0.06, blue: 0.072, alpha: 0.85))
+    ctx.fillPath()
 
-    let baseX = cardRect.minX + gridInset
-    let baseY = cardRect.minY + gridInset
+    ctx.addPath(trayPath)
+    ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.07))
+    ctx.setLineWidth(max(1, s * 0.005))
+    ctx.strokePath()
 
-    // Top-left hero tile (SnapShot coral-orange gradient)
-    let tlRect = CGRect(x: baseX, y: baseY + tileSize + gap, width: tileSize, height: tileSize)
+    // Precision 2x2 modular grid inside tray
+    let pad = trayRect.width * 0.105
+    let gap = trayRect.width * 0.075
+    let tileSize = (trayRect.width - pad * 2 - gap) / 2
+    let tileRadius = tileSize * 0.22
+
+    let x0 = trayRect.minX + pad
+    let y0 = trayRect.minY + pad
+    let x1 = x0 + tileSize + gap
+    let y1 = y0 + tileSize + gap
+
+    // Top-left signature module: Signal Vermilion (#E8452C -> #C9331E)
+    let tlRect = CGRect(x: x0, y: y1, width: tileSize, height: tileSize)
     let tlPath = CGPath(roundedRect: tlRect, cornerWidth: tileRadius, cornerHeight: tileRadius, transform: nil)
+
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.006), blur: s * 0.025, color: CGColor(red: 0.91, green: 0.27, blue: 0.17, alpha: 0.45))
+    ctx.addPath(tlPath)
+    ctx.setFillColor(CGColor(red: 0.91, green: 0.27, blue: 0.17, alpha: 1))
+    ctx.fillPath()
+    ctx.restoreGState()
+
     ctx.saveGState()
     ctx.addPath(tlPath)
     ctx.clip()
-    let heroColors = [
-        CGColor(red: 1.00, green: 0.32, blue: 0.24, alpha: 1),
-        CGColor(red: 1.00, green: 0.62, blue: 0.16, alpha: 1)
-    ] as CFArray
-    let heroGrad = CGGradient(colorsSpace: cs, colors: heroColors, locations: [0, 1])!
+    let vermilionGrad = CGGradient(
+        colorsSpace: cs,
+        colors: [
+            CGColor(red: 0.95, green: 0.33, blue: 0.22, alpha: 1),
+            CGColor(red: 0.80, green: 0.20, blue: 0.12, alpha: 1)
+        ] as CFArray,
+        locations: [0, 1]
+    )!
     ctx.drawLinearGradient(
-        heroGrad,
-        start: CGPoint(x: tlRect.minX, y: tlRect.maxY),
-        end: CGPoint(x: tlRect.maxX, y: tlRect.minY),
+        vermilionGrad,
+        start: CGPoint(x: tlRect.midX, y: tlRect.maxY),
+        end: CGPoint(x: tlRect.midX, y: tlRect.minY),
         options: []
     )
+    // Crisp top specular highlight on vermilion keycap
+    ctx.addPath(tlPath)
+    ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.28))
+    ctx.setLineWidth(max(1, s * 0.006))
+    ctx.strokePath()
     ctx.restoreGState()
 
-    // Other 3 modular tiles
-    let otherTiles: [(CGRect, CGColor)] = [
-        (CGRect(x: baseX + tileSize + gap, y: baseY + tileSize + gap, width: tileSize, height: tileSize),
-         CGColor(red: 0.16, green: 0.56, blue: 1.00, alpha: 0.92)),
-        (CGRect(x: baseX, y: baseY, width: tileSize, height: tileSize),
-         CGColor(red: 0.20, green: 0.80, blue: 0.45, alpha: 0.90)),
-        (CGRect(x: baseX + tileSize + gap, y: baseY, width: tileSize, height: tileSize),
-         CGColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.14))
+    // Subtle precision dot in center of vermilion tile (Braun / camera shutter cue)
+    let dotRadius = tileSize * 0.13
+    ctx.setFillColor(CGColor(gray: 1, alpha: 0.92))
+    ctx.fillEllipse(in: CGRect(
+        x: tlRect.midX - dotRadius,
+        y: tlRect.midY - dotRadius,
+        width: dotRadius * 2,
+        height: dotRadius * 2
+    ))
+
+    // Three disciplined matte-anodized neutral modules (tonal hierarchy, zero rainbow clutter)
+    let neutralTiles: [(CGRect, CGFloat, CGFloat)] = [
+        (CGRect(x: x1, y: y1, width: tileSize, height: tileSize), 0.28, 0.14), // Top-right: medium steel
+        (CGRect(x: x0, y: y0, width: tileSize, height: tileSize), 0.22, 0.10), // Bottom-left: brushed slate
+        (CGRect(x: x1, y: y0, width: tileSize, height: tileSize), 0.15, 0.07)  // Bottom-right: subtle dark cell
     ]
 
-    for (rect, color) in otherTiles {
+    for (rect, fillGray, strokeAlpha) in neutralTiles {
         let p = CGPath(roundedRect: rect, cornerWidth: tileRadius, cornerHeight: tileRadius, transform: nil)
+        ctx.saveGState()
         ctx.addPath(p)
-        ctx.setFillColor(color)
-        ctx.fillPath()
+        ctx.clip()
+        let grad = CGGradient(
+            colorsSpace: cs,
+            colors: [
+                CGColor(red: fillGray + 0.04, green: fillGray + 0.045, blue: fillGray + 0.06, alpha: 1),
+                CGColor(red: fillGray - 0.03, green: fillGray - 0.025, blue: fillGray - 0.01, alpha: 1)
+            ] as CFArray,
+            locations: [0, 1]
+        )!
+        ctx.drawLinearGradient(
+            grad,
+            start: CGPoint(x: rect.midX, y: rect.maxY),
+            end: CGPoint(x: rect.midX, y: rect.minY),
+            options: []
+        )
+        ctx.addPath(p)
+        ctx.setStrokeColor(CGColor(gray: 1, alpha: strokeAlpha))
+        ctx.setLineWidth(max(1, s * 0.005))
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 
-    // Crisp plus glyph inside bottom-right "extensible" tile
-    let brRect = otherTiles[2].0
-    let plusLen = tileSize * 0.36
-    let plusThick = max(2, tileSize * 0.095)
-    ctx.setFillColor(CGColor(gray: 1, alpha: 0.85))
-    ctx.fill(CGRect(x: brRect.midX - plusLen / 2, y: brRect.midY - plusThick / 2, width: plusLen, height: plusThick))
-    ctx.fill(CGRect(x: brRect.midX - plusThick / 2, y: brRect.midY - plusLen / 2, width: plusThick, height: plusLen))
-
-    // Subtle glass rim
+    // Crisp outer rim bevel
     ctx.addPath(cardPath)
     ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.16))
-    ctx.setLineWidth(max(1.5, s * 0.008))
+    ctx.setLineWidth(max(1.2, s * 0.008))
     ctx.strokePath()
     ctx.restoreGState()
 

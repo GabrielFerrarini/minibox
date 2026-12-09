@@ -165,6 +165,16 @@ public final class SnapShotMiniApp: MiniApp {
         }
     }
 
+    public func annotateExisting(_ item: SavedScreenshot) {
+        guard let cg = SnapShotStorage.shared.loadCGImage(for: item) else { return }
+        galleryWindow?.orderOut(nil)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            self?.syncOverlaySettings()
+            self?.overlayController.beginAnnotating(existingImage: cg)
+        }
+    }
+
     public func openGallery() {
         SnapShotStorage.shared.reload()
         if let existing = galleryWindow {

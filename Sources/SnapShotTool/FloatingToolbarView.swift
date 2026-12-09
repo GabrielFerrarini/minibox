@@ -1,3 +1,4 @@
+import MiniBoxCore
 import Observation
 import SwiftUI
 
@@ -83,31 +84,22 @@ struct FloatingToolbarView: View {
                     state.onSave?()
                 }
 
-                // Primary Copy CTA (Flameshot hero action)
+                // Primary Copy CTA (precision vermilion/signal studio finish)
                 Button {
                     state.onCopy?()
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "doc.on.doc.fill")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                         Text("Copy")
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.14, green: 0.72, blue: 0.36),
-                                        Color(red: 0.08, green: 0.58, blue: 0.28)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
+                            .fill(MiniBoxTheme.accentGradient)
                     )
                 }
                 .buttonStyle(.plain)
@@ -207,12 +199,12 @@ struct FloatingToolbarView: View {
         .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.94))
+                .fill(MiniBoxTheme.hudFill.opacity(0.95))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                        .strokeBorder(MiniBoxTheme.hudHairline, lineWidth: 0.8)
                 )
-                .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                .shadow(color: .black.opacity(0.48), radius: 16, y: 8)
         )
         .fixedSize()
     }
@@ -229,7 +221,7 @@ struct FloatingToolbarView: View {
                 .frame(width: 28, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isActive ? Color(red: 1.0, green: 0.34, blue: 0.25) : Color.white.opacity(0.06))
+                        .fill(isActive ? MiniBoxTheme.vermilion : MiniBoxTheme.hudSurface)
                 )
         }
         .buttonStyle(.plain)

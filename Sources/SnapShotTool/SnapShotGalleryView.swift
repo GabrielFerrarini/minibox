@@ -4,6 +4,7 @@ import SwiftUI
 
 public struct SnapShotGalleryView: View {
     @Bindable var storage: SnapShotStorage
+    let embedded: Bool
     let onNewCapture: () -> Void
     let onReannotate: (SavedScreenshot) -> Void
 
@@ -18,15 +19,17 @@ public struct SnapShotGalleryView: View {
     }
 
     private let columns = [
-        GridItem(.adaptive(minimum: 185, maximum: 240), spacing: 14)
+        GridItem(.adaptive(minimum: 170, maximum: 220), spacing: 12)
     ]
 
     public init(
         storage: SnapShotStorage = .shared,
+        embedded: Bool = false,
         onNewCapture: @escaping () -> Void,
         onReannotate: @escaping (SavedScreenshot) -> Void
     ) {
         self.storage = storage
+        self.embedded = embedded
         self.onNewCapture = onNewCapture
         self.onReannotate = onReannotate
     }
@@ -34,26 +37,26 @@ public struct SnapShotGalleryView: View {
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
-            Divider()
+            Rectangle().fill(MiniBoxTheme.hairline).frame(height: 1)
 
             if storage.items.isEmpty {
                 emptyState
             } else {
                 HSplitView {
                     gridPane
-                        .frame(minWidth: 420, idealWidth: 520)
+                        .frame(minWidth: 320, idealWidth: 440)
 
                     if let selected = selectedItem ?? filteredItems.first {
                         inspectorPane(for: selected)
-                            .frame(minWidth: 300, idealWidth: 340, maxWidth: 440)
+                            .frame(minWidth: 260, idealWidth: 300, maxWidth: 380)
                     }
                 }
             }
 
-            Divider()
+            Rectangle().fill(MiniBoxTheme.hairline).frame(height: 1)
             footerBar
         }
-        .frame(minWidth: 780, minHeight: 520)
+        .frame(minWidth: embedded ? 520 : 780, minHeight: embedded ? 460 : 520)
         .onAppear {
             storage.reload()
             if selectedItem == nil {
@@ -70,18 +73,14 @@ public struct SnapShotGalleryView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "photo.stack.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color(red: 1.0, green: 0.34, blue: 0.25))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("SnapShot Gallery")
-                        .font(.system(size: 15, weight: .bold))
-                    Text("\(storage.items.count) screenshot\(storage.items.count == 1 ? "" : "s") saved")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Screenshots")
+                    .font(.system(size: embedded ? 18 : 15, weight: .bold))
+                    .tracking(-0.3)
+                Text("\(storage.items.count) capture\(storage.items.count == 1 ? "" : "s")")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
             }
 
             Spacer()
@@ -89,70 +88,91 @@ public struct SnapShotGalleryView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                    .font(.system(size: 12))
-                TextField("Filter filename…", text: $searchText)
+                    .font(.system(size: 11))
+                TextField("Filter…", text: $searchText)
                     .textFieldStyle(.plain)
-                    .frame(width: 150)
+                    .font(.system(size: 12))
+                    .frame(width: 130)
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .font(.system(size: 11))
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.secondary.opacity(0.12)))
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(MiniBoxTheme.subtleFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+            )
 
             Button {
                 storage.reload()
                 thumbnails.removeAll()
             } label: {
                 Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 28, height: 26)
+                    .background(RoundedRectangle(cornerRadius: 6.5).fill(MiniBoxTheme.subtleFill))
+                    .overlay(RoundedRectangle(cornerRadius: 6.5).strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.plain)
             .help("Refresh folder")
 
             Button {
-                storage.openFolderInFinder()
-            } label: {
-                Label("Open Folder", systemImage: "folder")
-            }
-            .buttonStyle(.bordered)
-
-            Button {
                 onNewCapture()
             } label: {
-                Label("New Capture", systemImage: "camera.viewfinder")
+                HStack(spacing: 5) {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("Capture")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(MiniBoxTheme.accentGradient)
+                )
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(red: 1.0, green: 0.34, blue: 0.25))
+            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 20)
+        .padding(.top, embedded ? 26 : 12)
+        .padding(.bottom, 12)
     }
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 44))
+            Image(systemName: "photo.stack")
+                .font(.system(size: 32, weight: .light))
                 .foregroundStyle(.secondary)
             Text("No screenshots yet")
-                .font(.title3.weight(.semibold))
-            Text("Every capture you copy or pin is automatically saved to:\n\(storage.folderURL.path)")
-                .font(.callout)
+                .font(.system(size: 15, weight: .semibold))
+            Text("Every capture you copy or pin is automatically saved to your library.")
+                .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
             Button {
                 onNewCapture()
             } label: {
-                Label("Take First Screenshot", systemImage: "camera.viewfinder")
+                Text("Take First Screenshot")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(MiniBoxTheme.accentGradient))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(red: 1.0, green: 0.34, blue: 0.25))
+            .buttonStyle(.plain)
+            .padding(.top, 4)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -160,7 +180,7 @@ public struct SnapShotGalleryView: View {
 
     private var gridPane: some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: 14) {
+            LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(filteredItems) { item in
                     thumbnailCard(item)
                 }
@@ -172,48 +192,49 @@ public struct SnapShotGalleryView: View {
     private func thumbnailCard(_ item: SavedScreenshot) -> some View {
         let isSelected = (selectedItem?.id == item.id) || (selectedItem == nil && filteredItems.first?.id == item.id)
 
-        return VStack(alignment: .leading, spacing: 7) {
+        return VStack(alignment: .leading, spacing: 6) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.black.opacity(0.28))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.black.opacity(0.22))
 
                 if let thumb = thumbnail(for: item) {
                     Image(nsImage: thumb)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         .padding(4)
                 } else {
                     Image(systemName: "photo")
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(height: 122)
+            .frame(height: 110)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.filename)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack {
                     Text(item.dimensionsLabel)
+                        .font(.system(size: 10, design: .monospaced))
                     Spacer()
                     Text(item.createdAt, style: .relative)
+                        .font(.system(size: 10))
                 }
-                .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 3)
         }
-        .padding(8)
+        .padding(7)
         .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(isSelected ? MiniBoxTheme.vermilion.opacity(0.08) : MiniBoxTheme.subtleFill)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(
-                            isSelected ? Color(red: 1.0, green: 0.34, blue: 0.25) : Color.secondary.opacity(0.18),
-                            lineWidth: isSelected ? 2 : 1
+                            isSelected ? MiniBoxTheme.vermilion : MiniBoxTheme.hairline,
+                            lineWidth: isSelected ? 1.5 : 0.8
                         )
                 )
         )
@@ -236,89 +257,118 @@ public struct SnapShotGalleryView: View {
     private func inspectorPane(for item: SavedScreenshot) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.black.opacity(0.24))
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.black.opacity(0.22))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+                    )
 
                 if let full = NSImage(contentsOf: item.url) {
                     Image(nsImage: full)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .padding(8)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: 280)
+            .frame(maxWidth: .infinity, maxHeight: 260)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.filename)
-                    .font(.system(size: 13.5, weight: .bold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .textSelection(.enabled)
-                Text("\(item.dimensionsLabel) px  •  \(item.fileSizeLabel)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 8) {
+                    Text(item.dimensionsLabel)
+                    Text("·")
+                    Text(item.fileSizeLabel)
+                }
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
                 Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
             }
 
             VStack(spacing: 8) {
                 Button {
                     copyItem(item)
                 } label: {
-                    Label("Copy to Clipboard", systemImage: "doc.on.doc.fill")
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.on.doc.fill")
+                            .font(.system(size: 11.5))
+                        Text("Copy to Clipboard")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                            .fill(MiniBoxTheme.accentGradient)
+                    )
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .controlSize(.large)
+                .buttonStyle(.plain)
 
                 HStack(spacing: 8) {
-                    Button {
+                    inspectorSecondaryButton("Annotate", symbol: "pencil") {
                         onReannotate(item)
-                    } label: {
-                        Label("Annotate", systemImage: "pencil.tip.crop.circle")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-
-                    Button {
+                    inspectorSecondaryButton("Pin", symbol: "pin") {
                         pinItem(item)
-                    } label: {
-                        Label("Pin", systemImage: "pin.fill")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
                 }
 
                 HStack(spacing: 8) {
-                    Button {
+                    inspectorSecondaryButton("Finder", symbol: "folder") {
                         storage.revealInFinder(item)
-                    } label: {
-                        Label("Finder", systemImage: "folder")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-
-                    Button(role: .destructive) {
+                    inspectorSecondaryButton("Trash", symbol: "trash", destructive: true) {
                         storage.delete(item)
-                    } label: {
-                        Label("Trash", systemImage: "trash")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
                 }
             }
 
             Spacer()
         }
         .padding(16)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(MiniBoxTheme.canvasBackground)
+    }
+
+    private func inspectorSecondaryButton(
+        _ title: String,
+        symbol: String,
+        destructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(destructive ? Color.red.opacity(0.9) : Color.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(MiniBoxTheme.subtleFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var footerBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "folder.fill")
-                .font(.caption)
+            Image(systemName: "folder")
+                .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Text(storage.folderURL.path)
                 .font(.system(size: 11, design: .monospaced))
@@ -326,14 +376,27 @@ public struct SnapShotGalleryView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            Button("Change Folder…") {
+            Button("Change…") {
                 pickFolder()
             }
-            .buttonStyle(.borderless)
-            .font(.caption)
+            .buttonStyle(.plain)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+
+            Button {
+                storage.openFolderInFinder()
+            } label: {
+                HStack(spacing: 4) {
+                    Text("Open in Finder")
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
     }
 
     private func thumbnail(for item: SavedScreenshot) -> NSImage? {
@@ -356,7 +419,7 @@ public struct SnapShotGalleryView: View {
             title: "Copied to Clipboard",
             subtitle: item.filename,
             symbolName: "doc.on.clipboard.fill",
-            accent: .green
+            accent: MiniBoxTheme.signalGreen
         )
     }
 

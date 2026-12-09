@@ -214,18 +214,20 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
 
         let view = LauncherHubView(
             registry: registry,
-            onOpenSettings: { [weak self] in self?.showSettingsWindow() }
+            onOpenSettings: { [weak self] in self?.showSettingsWindow() },
+            onPopOutTool: { [weak self] app in self?.openStandaloneWindow(for: app) }
         )
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 560),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "MiniBox"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.center()
         window.contentView = NSHostingView(rootView: view)

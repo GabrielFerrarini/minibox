@@ -14,8 +14,8 @@ public final class ToastHUD {
         title: String,
         subtitle: String? = nil,
         symbolName: String = "checkmark.circle.fill",
-        accent: Color = .green,
-        duration: TimeInterval = 1.6
+        accent: Color = MiniBoxTheme.signalGreen,
+        duration: TimeInterval = 1.7
     ) {
         dismissTask?.cancel()
         panel?.orderOut(nil)
@@ -35,7 +35,7 @@ public final class ToastHUD {
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let origin = NSPoint(
             x: visibleFrame.midX - size.width / 2,
-            y: visibleFrame.minY + 72
+            y: visibleFrame.minY + 64
         )
 
         let hudPanel = NSPanel(
@@ -55,7 +55,7 @@ public final class ToastHUD {
         hudPanel.orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = 0.14
             hudPanel.animator().alphaValue = 1
         }
 
@@ -88,31 +88,41 @@ private struct ToastHUDView: View {
     let accent: Color
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbolName)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(accent)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
+        HStack(spacing: 11) {
+            ZStack {
+                Circle()
+                    .fill(accent.opacity(0.18))
+                    .frame(width: 26, height: 26)
+                Image(systemName: symbolName)
                     .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.white)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.system(size: 11, weight: .regular, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 12)
+        .padding(.trailing, 18)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(.black.opacity(0.84))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(.white.opacity(0.14), lineWidth: 1)
-                )
+            ZStack {
+                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+                MiniBoxTheme.hudFill.opacity(0.68)
+            }
+            .clipShape(Capsule(style: .continuous))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
         )
     }
 }

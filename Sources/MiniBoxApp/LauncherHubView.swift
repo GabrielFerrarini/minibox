@@ -1,66 +1,38 @@
+import AppKit
 import MiniBoxCore
 import SnapShotTool
 import SwiftUI
 
+private enum HubDestination: Hashable {
+    case tool(String)
+    case screenshotsLibrary
+}
+
 struct LauncherHubView: View {
     let registry: MiniAppRegistry
     let onOpenSettings: () -> Void
+    let onPopOutTool: (any MiniApp) -> Void
 
     @Bindable private var snapShotStorage = SnapShotStorage.shared
-    @State private var searchText = ""
-    @State private var selectedCategory: MiniAppCategory? = nil
+    @State private var selection: HubDestination = .tool("snapshot")
     @State private var hasScreenPermission = Permissions.hasScreenRecordingPermission
-
-    private var filteredApps: [any MiniApp] {
-        registry.apps.filter { app in
-            if let selectedCategory, app.category != selectedCategory {
-                return false
-            }
-            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !query.isEmpty else { return true }
-            return app.name.lowercased().contains(query)
-                || app.tagline.lowercased().contains(query)
-                || app.category.rawValue.lowercased().contains(query)
-        }
-    }
-
-    private let columns = [
-        GridItem(.adaptive(minimum: 270, maximum: 380), spacing: 14)
-    ]
+    @State private var hoveredShotID: String?
+    @State private var thumbCache: [String: NSImage] = [:]
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 214)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if !hasScreenPermission {
-                        permissionBanner
-                    }
+            Rectangle()
+                .fill(MiniBoxTheme.hairline)
+                .frame(width: 1)
 
-                    categoryBar
-
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(filteredApps, id: \.id) { app in
-                            miniAppCard(app)
-                        }
-                        if selectedCategory == nil {
-                            futureSlotCard
-                        }
-                    }
-
-                    if filteredApps.isEmpty {
-                        emptyCategoryCard
-                    }
-                }
-                .padding(20)
-            }
-
-            Divider()
-            footer
+            detailStage
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(MiniBoxTheme.canvasBackground)
         }
-        .frame(minWidth: 660, minHeight: 460)
+        .frame(minWidth: 780, minHeight: 520)
         .task {
             hasScreenPermission = await Permissions.checkScreenRecordingAccess()
             snapShotStorage.reload()
@@ -73,390 +45,657 @@ struct LauncherHubView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(MiniBoxTheme.accentGradient)
-                    .frame(width: 38, height: 38)
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
+    // MARK: - Translucent Native Sidebar
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Brand header (clears native macOS traffic lights cleanly)
+            HStack(spacing: 10) {
+                MiniBoxLogoMark(size: 26)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("MiniBox")
+                        .font(.system(size: 14, weight: .bold))
+                        .tracking(-0.3)
+                    Text("Utility Suite")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.top, 38)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 18)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // TOOLS Section
+                    VStack(alignment: .leading, spacing: 4) {
+                        sidebarSectionHeader("TOOLS")
+                        ForEach(registry.apps, id: \.id) { app in
+                            sidebarToolRow(app)
+                        }
+                    }
+
+                    // LIBRARY Section
+                    VStack(alignment: .leading, spacing: 4) {
+                        sidebarSectionHeader("LIBRARY")
+                        sidebarRow(
+                            title: "Screenshots",
+                            symbol: "photo.stack",
+                            badge: snapShotStorage.items.isEmpty ? nil : "\(snapShotStorage.items.count)",
+                            isSelected: selection == .screenshotsLibrary
+                        ) {
+                            selection = .screenshotsLibrary
+                            snapShotStorage.reload()
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
             }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("MiniBox")
-                    .font(.system(size: 17, weight: .bold))
-                Text("\(registry.enabledApps.count) mini-app\(registry.enabledApps.count == 1 ? "" : "s") active • Always in your top Menu Bar")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
+            Spacer(minLength: 8)
 
-            Spacer()
+            Rectangle()
+                .fill(MiniBoxTheme.hairline)
+                .frame(height: 1)
 
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .font(.system(size: 12))
-                TextField("Search mini-apps…", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .frame(width: 160)
-                if !searchText.isEmpty {
+            // Sidebar footer: permission indicator + Settings
+            VStack(spacing: 6) {
+                if !hasScreenPermission {
                     Button {
-                        searchText = ""
+                        _ = Permissions.requestScreenRecordingPermission()
+                        Permissions.openScreenRecordingSettings()
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(MiniBoxTheme.signalAmber)
+                                .frame(width: 7, height: 7)
+                            Text("Grant Screen Access")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(MiniBoxTheme.signalAmber.opacity(0.14))
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
+
+                Button {
+                    onOpenSettings()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("Preferences")
+                            .font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        KeycapPill("⌘,", compact: true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(10)
+        }
+        .background(VisualEffectBlur(material: .sidebar, blendingMode: .behindWindow))
+    }
+
+    private func sidebarSectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(0.8)
+            .foregroundStyle(.secondary.opacity(0.75))
+            .padding(.horizontal, 10)
+            .padding(.bottom, 2)
+    }
+
+    private func sidebarToolRow(_ app: any MiniApp) -> some View {
+        let isSelected = selection == .tool(app.id)
+        let hotkey = registry.hotkey(for: app)?.displayString
+        return sidebarRow(
+            title: app.name,
+            symbol: app.symbolName,
+            accentTint: isSelected ? MiniBoxTheme.vermilion : nil,
+            keycap: hotkey,
+            isSelected: isSelected
+        ) {
+            selection = .tool(app.id)
+        }
+    }
+
+    private func sidebarRow(
+        title: String,
+        symbol: String,
+        accentTint: Color? = nil,
+        badge: String? = nil,
+        keycap: String? = nil,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(accentTint ?? (isSelected ? MiniBoxTheme.vermilion : .secondary))
+                    .frame(width: 18)
+
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.84))
+
+                Spacer(minLength: 4)
+
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                } else if let keycap {
+                    Text(keycap)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary.opacity(0.8))
+                }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.secondary.opacity(0.12))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? Color.primary.opacity(0.085) : Color.clear)
             )
-
-            Button {
-                onOpenSettings()
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 30, height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.secondary.opacity(0.12))
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("MiniBox Settings (⌘,)")
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-    }
-
-    private var permissionBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.shield.fill")
-                .font(.system(size: 20))
-                .foregroundStyle(.orange)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Screen Recording Permission Needed for SnapShot")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("Grant Screen Recording once in System Settings so SnapShot can capture your display.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button("Grant Access") {
-                _ = Permissions.requestScreenRecordingPermission()
-                Permissions.openScreenRecordingSettings()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-
-            Button("Check") {
-                Task {
-                    hasScreenPermission = await Permissions.checkScreenRecordingAccess()
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.orange.opacity(0.12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
-                )
-        )
-    }
-
-    private var categoryBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                categoryChip(
-                    title: "All (\(registry.apps.count))",
-                    isSelected: selectedCategory == nil
-                ) {
-                    selectedCategory = nil
-                }
-                ForEach(MiniAppCategory.allCases) { category in
-                    let count = registry.apps.filter { $0.category == category }.count
-                    categoryChip(
-                        title: count > 0 ? "\(category.rawValue) (\(count))" : category.rawValue,
-                        isSelected: selectedCategory == category
-                    ) {
-                        selectedCategory = (selectedCategory == category) ? nil : category
-                    }
-                }
-            }
-        }
-    }
-
-    private func categoryChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? Color.accentColor : Color.secondary.opacity(0.12))
-                )
-                .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
     }
 
-    private var emptyCategoryCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("No mini-apps in \(selectedCategory?.rawValue ?? "this filter") yet")
-                .font(.system(size: 14, weight: .semibold))
-            Text("Want to add one? Scaffold it with ./scripts/new-miniapp.sh or ask your AI coding agent — MiniBox handles the menu bar, shortcut, hub card, and CI checks automatically.")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            Button("Show All Mini-Apps") {
-                selectedCategory = nil
-                searchText = ""
+    // MARK: - Detail Stage
+
+    @ViewBuilder
+    private var detailStage: some View {
+        switch selection {
+        case .screenshotsLibrary:
+            if let snapShot = registry.app(withID: "snapshot") as? SnapShotMiniApp {
+                SnapShotGalleryView(
+                    storage: snapShotStorage,
+                    embedded: true,
+                    onNewCapture: {
+                        snapShot.captureRegion()
+                    },
+                    onReannotate: { item in
+                        snapShot.annotateExisting(item)
+                    }
+                )
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+        case .tool(let id):
+            if let snapShot = registry.app(withID: id) as? SnapShotMiniApp {
+                snapShotStage(snapShot)
+            } else if let app = registry.app(withID: id) {
+                genericMiniAppStage(app)
+            } else if let first = registry.apps.first as? SnapShotMiniApp {
+                snapShotStage(first)
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.secondary.opacity(0.08))
-        )
     }
 
-    private func miniAppCard(_ app: any MiniApp) -> some View {
-        let enabled = registry.isEnabled(app.id)
-        let hotkey = registry.hotkey(for: app)
-        let snapShotApp = app as? SnapShotMiniApp
+    // MARK: - SnapShot Studio Stage
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(app.accentColor.opacity(0.16))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: app.symbolName)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(app.accentColor)
-                }
-
-                Spacer()
-
-                // Inline Global Shortcut Recorder right on the card!
-                VStack(alignment: .trailing, spacing: 3) {
-                    Text("Shortcut")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    ShortcutRecorderView(
-                        hotkey: hotkey,
-                        defaultHotkey: app.defaultHotkey,
-                        onChange: { newHotkey in
-                            registry.setHotkey(newHotkey, for: app.id)
-                        },
-                        onReset: {
-                            registry.resetHotkey(for: app.id)
-                        }
-                    )
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(app.name)
-                        .font(.system(size: 15, weight: .bold))
-                    if !enabled {
-                        Text("Disabled")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                    }
-                }
-
-                Text(app.tagline)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !app.additionalShortcuts.isEmpty {
-                VStack(spacing: 6) {
-                    ForEach(app.additionalShortcuts) { action in
-                        HStack(spacing: 6) {
-                            Image(systemName: action.symbolName)
-                                .font(.system(size: 11))
+    private func snapShotStage(_ app: SnapShotMiniApp) -> some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    // Header row
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(app.name)
+                                    .font(.system(size: 22, weight: .bold))
+                                    .tracking(-0.4)
+                                Circle()
+                                    .fill(hasScreenPermission ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                                    .frame(width: 7, height: 7)
+                                    .help(hasScreenPermission ? "Screen Recording active" : "Screen Recording permission needed")
+                            }
+                            Text("Freeze any screen region, annotate live, and copy crisp Retina PNGs.")
+                                .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 14)
-                            Text(action.title)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            ShortcutRecorderView(
-                                hotkey: registry.hotkey(for: action),
-                                defaultHotkey: action.defaultHotkey,
-                                onChange: { newHotkey in
-                                    registry.setHotkey(newHotkey, for: action.id)
-                                },
-                                onReset: {
-                                    registry.resetHotkey(for: action.id)
-                                }
-                            )
                         }
-                    }
-                }
-                .padding(.top, 2)
-            }
 
-            Spacer(minLength: 4)
+                        Spacer()
 
-            HStack(spacing: 8) {
-                Button {
-                    registry.launch(app.id)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "camera.viewfinder")
-                            .font(.system(size: 11))
-                        Text(snapShotApp != nil ? "Capture" : "Launch")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(app.accentColor)
-                .disabled(!enabled)
-
-                if let snapShotApp {
-                    Button {
-                        snapShotApp.openGallery()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "photo.stack")
-                                .font(.system(size: 11))
-                            Text("Gallery (\(snapShotStorage.items.count))")
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button {
-                        snapShotStorage.openFolderInFinder()
-                    } label: {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 12))
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.bordered)
-                    .help("Open Screenshots Folder in Finder (\(snapShotStorage.folderURL.path))")
-                } else if app.menuActions.count > 1 {
-                    Menu {
-                        ForEach(app.menuActions) { action in
+                        HStack(spacing: 8) {
                             Button {
-                                action.perform()
+                                app.captureFullScreen()
                             } label: {
-                                Label(action.title, systemImage: action.symbolName)
+                                Text("Full Screen")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(MiniBoxTheme.subtleFill)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                app.captureRegion()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "viewfinder")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    Text("Capture")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    if let hk = registry.hotkey(for: app)?.displayString {
+                                        Text(hk)
+                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                    .fill(Color.white.opacity(0.20))
+                                            )
+                                    }
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                        .fill(MiniBoxTheme.accentGradient)
+                                )
+                                .shadow(color: MiniBoxTheme.vermilion.opacity(0.28), radius: 6, y: 2)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    // Recent Captures Filmstrip
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("RECENT CAPTURES")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .tracking(0.8)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if !snapShotStorage.items.isEmpty {
+                                Button {
+                                    selection = .screenshotsLibrary
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("All \(snapShotStorage.items.count)")
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                    }
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .frame(width: 28, height: 26)
+
+                        if snapShotStorage.items.isEmpty {
+                            emptyRecentFilmstrip(app)
+                        } else {
+                            recentFilmstripGrid(app)
+                        }
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+
+                    // Precision Global Shortcuts Table
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("GLOBAL SHORTCUTS")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(.secondary)
+
+                        VStack(spacing: 0) {
+                            shortcutTableRow(
+                                title: "Capture Region & Annotate",
+                                subtitle: "Freeze screen, drag corners, draw, hit Enter to copy",
+                                symbol: "crop",
+                                hotkey: registry.hotkey(for: app),
+                                defaultHotkey: app.defaultHotkey,
+                                onChange: { registry.setHotkey($0, for: app.id) },
+                                onReset: { registry.resetHotkey(for: app.id) }
+                            )
+
+                            ForEach(app.additionalShortcuts) { action in
+                                Rectangle()
+                                    .fill(MiniBoxTheme.hairline)
+                                    .frame(height: 1)
+                                    .padding(.leading, 42)
+
+                                shortcutTableRow(
+                                    title: action.title,
+                                    subtitle: action.id == SnapShotMiniApp.pasteLastActionID
+                                        ? "Copies newest screenshot and pastes directly into active app"
+                                        : "Opens your full screenshot history with search & re-annotate",
+                                    symbol: action.symbolName,
+                                    hotkey: registry.hotkey(for: action),
+                                    defaultHotkey: action.defaultHotkey,
+                                    onChange: { registry.setHotkey($0, for: action.id) },
+                                    onReset: { registry.resetHotkey(for: action.id) }
+                                )
+                            }
+                        }
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(MiniBoxTheme.subtleFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+                        )
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 32)
+                .padding(.bottom, 22)
+            }
+
+            // Clean Storage Bar at bottom
+            Rectangle()
+                .fill(MiniBoxTheme.hairline)
+                .frame(height: 1)
+
+            HStack(spacing: 10) {
+                Image(systemName: "folder")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Text(abbreviatedHomePath(snapShotStorage.folderURL.path))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button("Change…") {
+                    pickScreenshotsFolder()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+                Button {
+                    snapShotStorage.openFolderInFinder()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Open in Finder")
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(MiniBoxTheme.subtleFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func emptyRecentFilmstrip(_ app: SnapShotMiniApp) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(MiniBoxTheme.subtleFill)
+                    .frame(width: 44, height: 44)
+                Image(systemName: "viewfinder")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("No screenshots captured yet")
+                    .font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 5) {
+                    Text("Press")
+                        .foregroundStyle(.secondary)
+                    KeycapPill(registry.hotkey(for: app)?.displayString ?? "⌘⇧X", compact: true)
+                    Text("anywhere to take your first capture.")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.system(size: 12))
+            }
+            Spacer()
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(MiniBoxTheme.subtleFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+        )
+    }
+
+    private func recentFilmstripGrid(_ app: SnapShotMiniApp) -> some View {
+        let recent = Array(snapShotStorage.items.prefix(4))
+        return LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: min(4, max(1, recent.count))),
+            spacing: 10
+        ) {
+            ForEach(recent) { item in
+                let hovering = hoveredShotID == item.id
+                VStack(alignment: .leading, spacing: 6) {
+                    ZStack(alignment: .topTrailing) {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.black.opacity(0.22))
+
+                        if let img = thumbnail(for: item) {
+                            Image(nsImage: img)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 84, maxHeight: 84)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+
+                        if hovering {
+                            HStack(spacing: 4) {
+                                miniOverlayIcon("doc.on.doc.fill", help: "Copy to Clipboard") {
+                                    copyShot(item)
+                                }
+                                miniOverlayIcon("pencil", help: "Annotate Again") {
+                                    app.annotateExisting(item)
+                                }
+                            }
+                            .padding(5)
+                            .transition(.opacity)
+                        }
+                    }
+                    .frame(height: 84)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(hovering ? MiniBoxTheme.vermilion.opacity(0.8) : MiniBoxTheme.hairline, lineWidth: hovering ? 1.5 : 0.8)
+                    )
+
+                    HStack {
+                        Text(item.dimensionsLabel)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(item.createdAt, style: .relative)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onHover { isOver in
+                    withAnimation(.easeInOut(duration: 0.12)) {
+                        hoveredShotID = isOver ? item.id : (hoveredShotID == item.id ? nil : hoveredShotID)
+                    }
+                }
+                .onTapGesture {
+                    copyShot(item)
+                }
+                .contextMenu {
+                    Button("Copy to Clipboard") { copyShot(item) }
+                    Button("Annotate Again") { app.annotateExisting(item) }
+                    Button("Reveal in Finder") { snapShotStorage.revealInFinder(item) }
+                    Divider()
+                    Button("Move to Trash", role: .destructive) { snapShotStorage.delete(item) }
                 }
             }
         }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
-                )
-        )
-        .opacity(enabled ? 1.0 : 0.6)
     }
 
-    private var futureSlotCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                    .foregroundStyle(.secondary.opacity(0.45))
-                    .frame(width: 40, height: 40)
-                Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
+    private func miniOverlayIcon(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Color.black.opacity(0.75)))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func shortcutTableRow(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        hotkey: HotkeyDescriptor?,
+        defaultHotkey: HotkeyDescriptor?,
+        onChange: @escaping (HotkeyDescriptor?) -> Void,
+        onReset: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 20)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(subtitle)
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
-            Text("Ready for More Mini-Apps")
-                .font(.system(size: 14, weight: .semibold))
+            Spacer(minLength: 10)
 
-            Text("Conform to MiniApp and register in AppRegistration.swift — MiniBox wires the menu bar, hotkey, hub card, URL scheme, and settings tab automatically.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
+            ShortcutRecorderView(
+                hotkey: hotkey,
+                defaultHotkey: defaultHotkey,
+                onChange: onChange,
+                onReset: onReset
+            )
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [5, 5]))
-                .foregroundStyle(.secondary.opacity(0.28))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Generic Host Stage for Future Mini-Apps
+
+    @ViewBuilder
+    private func genericMiniAppStage(_ app: any MiniApp) -> some View {
+        if let mainView = app.makeMainView() {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(app.name)
+                        .font(.system(size: 15, weight: .bold))
+                    Spacer()
+                    Button {
+                        onPopOutTool(app)
+                    } label: {
+                        Label("Pop Out", systemImage: "macwindow.on.rectangle")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 26)
+                .padding(.bottom, 10)
+
+                Rectangle().fill(MiniBoxTheme.hairline).frame(height: 1)
+                mainView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(app.name)
+                            .font(.system(size: 22, weight: .bold))
+                        Text(app.tagline)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Launch \(app.name)") {
+                        registry.launch(app.id)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(MiniBoxTheme.vermilion)
+                }
+                Spacer()
+            }
+            .padding(28)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func thumbnail(for item: SavedScreenshot) -> NSImage? {
+        if let cached = thumbCache[item.id] {
+            return cached
+        }
+        if let loaded = snapShotStorage.loadThumbnail(for: item, maxPixelSize: 360) {
+            Task { @MainActor in
+                thumbCache[item.id] = loaded
+            }
+            return loaded
+        }
+        return nil
+    }
+
+    private func copyShot(_ item: SavedScreenshot) {
+        guard let cg = snapShotStorage.loadCGImage(for: item) else { return }
+        ScreenCaptureService.copyToClipboard(cg)
+        ToastHUD.shared.show(
+            title: "Copied to Clipboard",
+            subtitle: item.filename,
+            symbolName: "doc.on.clipboard.fill",
+            accent: MiniBoxTheme.signalGreen
         )
     }
 
-    private var footer: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "folder.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            Text("Screenshots saved in: \(snapShotStorage.folderURL.path)")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
-            Button {
-                pickScreenshotsFolder()
-            } label: {
-                Text("Change…")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(.borderless)
-
-            Button {
-                snapShotStorage.openFolderInFinder()
-            } label: {
-                Label("Open in Finder", systemImage: "arrow.up.forward.square")
-                    .font(.system(size: 11, weight: .semibold))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+    private func abbreviatedHomePath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
+        return path
     }
 
     private func pickScreenshotsFolder() {
@@ -467,6 +706,7 @@ struct LauncherHubView: View {
         panel.directoryURL = snapShotStorage.folderURL
         if panel.runModal() == .OK, let url = panel.url {
             snapShotStorage.setFolder(url)
+            thumbCache.removeAll()
         }
     }
 }
