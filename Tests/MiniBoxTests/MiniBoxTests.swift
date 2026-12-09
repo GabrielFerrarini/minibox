@@ -153,6 +153,24 @@ struct MiniBoxTests {
         #expect(registry.handleURL(secondaryURL))
         #expect(mock.secondaryCount == 1)
 
+        // System-level Hub toggle shortcut (⌘⇧M default, customizable + URL dispatch)
+        var hubToggled = 0
+        registry.registerSystemShortcut(
+            MiniAppShortcutAction(
+                id: MiniAppRegistry.openHubActionID,
+                title: "Open / Toggle MiniBox Hub",
+                symbolName: "square.grid.2x2.fill",
+                defaultHotkey: MiniAppRegistry.defaultOpenHubHotkey
+            ) {
+                hubToggled += 1
+            }
+        )
+        let hubAction = try #require(registry.systemShortcuts.first(where: { $0.id == MiniAppRegistry.openHubActionID }))
+        #expect(registry.hotkey(for: hubAction)?.displayString == "⇧⌘M")
+        let hubURL = try #require(URL(string: "minibox://run/minibox.open-hub"))
+        #expect(registry.handleURL(hubURL))
+        #expect(hubToggled == 1)
+
         // Secondary shortcut customization & reset
         let extra = try #require(mock.additionalShortcuts.first)
         #expect(registry.hotkey(for: extra) == .ctrlShiftG)

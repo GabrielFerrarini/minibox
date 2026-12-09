@@ -30,6 +30,16 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         registry.onOpenStandaloneWindow = { [weak self] app in
             self?.openStandaloneWindow(for: app)
         }
+        registry.registerSystemShortcut(
+            MiniAppShortcutAction(
+                id: MiniAppRegistry.openHubActionID,
+                title: "Open / Toggle MiniBox Hub",
+                symbolName: "square.grid.2x2.fill",
+                defaultHotkey: MiniAppRegistry.defaultOpenHubHotkey
+            ) { [weak self] in
+                self?.toggleHubWindow()
+            }
+        )
         AppRegistration.registerAll(into: registry)
         setupStatusItem()
 
@@ -182,7 +192,18 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
             menu.addItem(.separator())
         }
 
-        let hubItem = NSMenuItem(title: "Open MiniBox Hub…", action: #selector(showHubWindow), keyEquivalent: "h")
+        let hubShortcut = registry.hotkey(
+            forActionID: MiniAppRegistry.openHubActionID,
+            defaultHotkey: MiniAppRegistry.defaultOpenHubHotkey
+        )
+        let hubItem = NSMenuItem(
+            title: "Open MiniBox Hub…",
+            action: #selector(showHubWindow),
+            keyEquivalent: hubShortcut?.keyEquivalent ?? ""
+        )
+        if let hubShortcut {
+            hubItem.keyEquivalentModifierMask = hubShortcut.modifierFlags
+        }
         hubItem.target = self
         hubItem.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
         menu.addItem(hubItem)
@@ -204,6 +225,14 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
     }
 
     // MARK: - Windows
+
+    @objc func toggleHubWindow() {
+        if let existing = hubWindow, existing.isVisible, NSApp.isActive, existing.isKeyWindow {
+            existing.orderOut(nil)
+            return
+        }
+        showHubWindow()
+    }
 
     @objc func showHubWindow() {
         if let existing = hubWindow {

@@ -1,10 +1,18 @@
+import Carbon.HIToolbox
 import Foundation
 import Observation
 
 @MainActor
 @Observable
 public final class MiniAppRegistry {
+    public static let openHubActionID = "minibox.open-hub"
+    public static let defaultOpenHubHotkey = HotkeyDescriptor(
+        keyCode: UInt32(kVK_ANSI_M),
+        carbonModifiers: UInt32(cmdKey | shiftKey)
+    )
+
     public private(set) var apps: [any MiniApp] = []
+    public private(set) var systemShortcuts: [MiniAppShortcutAction] = []
     public private(set) var disabledIDs: Set<String> = []
     public private(set) var customHotkeys: [String: HotkeyDescriptor] = [:]
     public private(set) var clearedHotkeyIDs: Set<String> = []
@@ -32,6 +40,16 @@ public final class MiniAppRegistry {
         guard !apps.contains(where: { $0.id == app.id }) else { return }
         apps.append(app)
         syncAllHotkeys(for: app)
+    }
+
+    /// Registers a host-level global shortcut (such as opening/toggling the MiniBox Hub window).
+    public func registerSystemShortcut(_ action: MiniAppShortcutAction) {
+        if let idx = systemShortcuts.firstIndex(where: { $0.id == action.id }) {
+            systemShortcuts[idx] = action
+        } else {
+            systemShortcuts.append(action)
+        }
+        syncSystemShortcut(action)
     }
 
     public func app(withID id: String) -> (any MiniApp)? {
@@ -111,6 +129,10 @@ public final class MiniAppRegistry {
 
     @discardableResult
     public func runShortcutAction(_ actionID: String) -> Bool {
+        if let sysAction = systemShortcuts.first(where: { $0.id == actionID }) {
+            sysAction.perform()
+            return true
+        }
         for app in apps where isEnabled(app.id) {
             if let action = app.additionalShortcuts.first(where: { $0.id == actionID }) {
                 recordRecent(app.id)
@@ -161,6 +183,10 @@ public final class MiniAppRegistry {
     }
 
     private func resyncHotkey(forActionID actionID: String) {
+        if let sysAction = systemShortcuts.first(where: { $0.id == actionID }) {
+            syncSystemShortcut(sysAction)
+            return
+        }
         if let app = app(withID: actionID) {
             syncPrimaryHotkey(for: app)
             return
@@ -171,6 +197,20 @@ public final class MiniAppRegistry {
                 return
             }
         }
+    }
+
+    private func syncSystemShortcut(_ action: MiniAppShortcutAction) {
+        guard let hotkeyManager else { return }
+        guard let descriptor = hotkey(for: action) else {
+            hotkeyManager.unregister(id: action.id)
+            hotkeyActiveByID[action.id] = false
+            return
+        }
+        let actionID = action.id
+        let ok = hotkeyManager.register(id: actionID, hotkey: descriptor) { [weak self] in
+            _ = self?.runShortcutAction(actionID)
+        }
+        hotkeyActiveByID[actionID] = ok
     }
 
     private func syncAllHotkeys(for app: any MiniApp) {

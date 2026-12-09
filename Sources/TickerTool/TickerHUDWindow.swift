@@ -58,7 +58,7 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         startExpiryTimer()
 
         if let existing = hudPanel {
-            existing.isMovableByWindowBackground = (config.position == .floating)
+            existing.isFloatingMode = (config.position == .floating)
             applyLayout(to: existing, animate: true)
             existing.orderFrontRegardless()
             return
@@ -78,7 +78,10 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         panel.level = .statusBar
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        panel.isMovableByWindowBackground = (config.position == .floating)
+        // Custom smooth 120Hz click-vs-drag tracking in TickerHUDPanel & WindowDragHandleNSView
+        // handles dragging cleanly without AppKit non-activating panel drag conflicts.
+        panel.isMovableByWindowBackground = false
+        panel.isFloatingMode = (config.position == .floating)
         panel.delegate = self
         panel.onInteractiveMoveBegan = { [weak self] in
             self?.dismissInspectPanel()
@@ -146,7 +149,7 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         isApplyingLayout = true
         defer { isApplyingLayout = false }
 
-        panel.isMovableByWindowBackground = (config.position == .floating)
+        panel.isFloatingMode = (config.position == .floating)
 
         // If the user adjusted the floatingWidthFraction slider in Design Studio,
         // apply the new width while preserving their custom floating anchor.
@@ -407,36 +410,34 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         }
     }
 
-    // MARK: - Interactive Drag & Resize Persistence + Magnetic Edge Snap
+    // MARK: - Interactive Drag & Resize Persistence
 
     private func handleInteractiveMoveEnded(_ droppedFrame: NSRect) {
         guard let panel = hudPanel else { return }
         let screen = screenFor(frame: droppedFrame) ?? activeScreen() ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let threshold = Self.magneticSnapThreshold
+        let detachThreshold: CGFloat = 20
 
         isApplyingLayout = true
         defer { isApplyingLayout = false }
 
-        if droppedFrame.maxY >= visible.maxY - threshold {
-            // Magnetic snap to Top Edge
-            config.position = .top
+        // If user started dragging from a docked Top/Bottom edge and only nudged slightly, keep docked;
+        // if dragged clearly away from the edge, detach smoothly into Free Float!
+        if config.position == .top, droppedFrame.maxY >= visible.maxY - detachThreshold {
             config.clearCustomFrame()
-            panel.isMovableByWindowBackground = false
+            panel.isFloatingMode = false
             applyLayout(to: panel, on: screen, animate: true)
             return
         }
 
-        if droppedFrame.minY <= visible.minY + threshold {
-            // Magnetic snap to Bottom Edge
-            config.position = .bottom
+        if config.position == .bottom, droppedFrame.minY <= visible.minY + detachThreshold {
             config.clearCustomFrame()
-            panel.isMovableByWindowBackground = false
+            panel.isFloatingMode = false
             applyLayout(to: panel, on: screen, animate: true)
             return
         }
 
-        // Free floating drop — persist exact frame!
+        // Free Float stays freely wherever you drop it across any monitor (never snaps back unexpectedly!).
         let barHeight = config.density.barHeight
         let clampedWidth = min(max(droppedFrame.width, Self.minFloatingWidth), visible.width - 16)
         let clampedX = min(max(droppedFrame.origin.x, visible.minX + 8), visible.maxX - clampedWidth - 8)
@@ -453,7 +454,7 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         let fraction = min(max(Double(clampedWidth / max(visible.width, 1)), 0.35), 0.98)
         lastAppliedWidthFraction = fraction
         config.floatingWidthFraction = fraction
-        panel.isMovableByWindowBackground = true
+        panel.isFloatingMode = true
 
         if clampedFrame != droppedFrame {
             panel.setFrame(clampedFrame, display: true, animate: true)
@@ -545,7 +546,7 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
                 let width = min(max(round(visible.width * fraction), Self.minFloatingWidth), visible.width - 24)
                 return NSRect(
                     x: round(visible.midX - width / 2),
-                    y: round(visible.maxY - barHeight - 28),
+                    y: round(visible.maxY - barHeight - 64),
                     width: width,
                     height: barHeight
                 )
@@ -585,21 +586,93 @@ private final class TickerHUDPanel: NSPanel {
     var onInteractiveMoveBegan: (() -> Void)?
     var onInteractiveMoveEnded: ((NSRect) -> Void)?
     var isResizingEdge = false
+    var isFloatingMode = false
+
+    private static let dragThresholdPt: CGFloat = 4.5
+    private static let resizeEdgeMargin: CGFloat = 8
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
-        let isLeftDown = (event.type == .leftMouseDown)
-        let originBefore = isLeftDown ? frame.origin : .zero
-        if isLeftDown && !isResizingEdge {
-            // Super handles button clicks, SwiftUI interactions, and native window drags.
-            super.sendEvent(event)
-            if !isResizingEdge && frame.origin != originBefore {
-                onInteractiveMoveEnded?(frame)
+        // In Free Float mode, dragging anywhere on the bar (> 4.5pt movement) smoothly moves
+        // the window at 120Hz without losing headline clicks, × dismiss, or edge resize handles!
+        if event.type == .leftMouseDown,
+           isFloatingMode,
+           !isResizingEdge,
+           event.locationInWindow.x > Self.resizeEdgeMargin,
+           event.locationInWindow.x < frame.width - Self.resizeEdgeMargin {
+            handleFloatingMouseDown(event)
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    private func handleFloatingMouseDown(_ downEvent: NSEvent) {
+        let startMouse = NSEvent.mouseLocation
+        let startOrigin = frame.origin
+        var didStartDragging = false
+        var upEventToReplay: NSEvent?
+
+        while let nextEvent = nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if nextEvent.type == .leftMouseUp {
+                upEventToReplay = nextEvent
+                break
             }
+
+            let currentMouse = NSEvent.mouseLocation
+            let dx = currentMouse.x - startMouse.x
+            let dy = currentMouse.y - startMouse.y
+
+            if !didStartDragging {
+                if hypot(dx, dy) < Self.dragThresholdPt {
+                    continue
+                }
+                didStartDragging = true
+                onInteractiveMoveBegan?()
+                NSCursor.closedHand.push()
+            }
+
+            setFrameOrigin(NSPoint(x: round(startOrigin.x + dx), y: round(startOrigin.y + dy)))
+        }
+
+        if didStartDragging {
+            NSCursor.pop()
+            onInteractiveMoveEnded?(frame)
         } else {
-            super.sendEvent(event)
+            // Short click (< 4.5pt movement): replay to SwiftUI so buttons, × dismiss & inspect work cleanly
+            super.sendEvent(downEvent)
+            if let upEventToReplay {
+                super.sendEvent(upEventToReplay)
+            }
+        }
+    }
+
+    /// Invoked by the left drag grip handle in any docking mode (Top, Bottom, or Free Float).
+    func runDirectDrag(from downEvent: NSEvent) {
+        let startMouse = NSEvent.mouseLocation
+        let startOrigin = frame.origin
+        var moved = false
+
+        onInteractiveMoveBegan?()
+        NSCursor.closedHand.push()
+        defer { NSCursor.pop() }
+
+        while let nextEvent = nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if nextEvent.type == .leftMouseUp {
+                break
+            }
+            let currentMouse = NSEvent.mouseLocation
+            let dx = currentMouse.x - startMouse.x
+            let dy = currentMouse.y - startMouse.y
+            if hypot(dx, dy) >= 2 {
+                moved = true
+            }
+            setFrameOrigin(NSPoint(x: round(startOrigin.x + dx), y: round(startOrigin.y + dy)))
+        }
+
+        if moved {
+            onInteractiveMoveEnded?(frame)
         }
     }
 }
@@ -2033,13 +2106,11 @@ private final class WindowDragHandleNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let window else { return }
         if let hud = window as? TickerHUDPanel {
-            hud.onInteractiveMoveBegan?()
+            hud.runDirectDrag(from: event)
+        } else {
+            window?.performDrag(with: event)
         }
-        NSCursor.closedHand.push()
-        window.performDrag(with: event)
-        NSCursor.pop()
     }
 }
 

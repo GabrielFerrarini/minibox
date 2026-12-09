@@ -124,6 +124,16 @@ struct SettingsView: View {
     private var miniAppsTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MiniBoxTheme.spaceMD) {
+                if !registry.systemShortcuts.isEmpty {
+                    MiniAppSectionHeader("MiniBox Shell")
+
+                    VStack(spacing: 10) {
+                        ForEach(registry.systemShortcuts) { action in
+                            systemShortcutCard(action)
+                        }
+                    }
+                }
+
                 MiniAppSectionHeader("Installed Mini-Apps", count: registry.apps.count)
 
                 VStack(spacing: 12) {
@@ -133,6 +143,58 @@ struct SettingsView: View {
                 }
             }
             .padding(22)
+        }
+    }
+
+    private func systemShortcutCard(_ action: MiniAppShortcutAction) -> some View {
+        let hotkey = registry.hotkey(for: action)
+        let isRegistered = registry.isHotkeyRegistered(for: action.id)
+
+        return MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, elevated: true) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .fill(MiniBoxTheme.vermilion.opacity(0.14))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                    .strokeBorder(MiniBoxTheme.vermilion.opacity(0.28), lineWidth: 0.75)
+                            )
+                        Image(systemName: action.symbolName)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(MiniBoxTheme.vermilion)
+                    }
+                    .frame(width: 30, height: 30)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(action.title)
+                            .font(MiniBoxTheme.fontRowTitle)
+                        Text("Summon or hide the MiniBox Hub from anywhere on macOS.")
+                            .font(MiniBoxTheme.fontRowSubtitle)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    ShortcutRecorderView(
+                        hotkey: hotkey,
+                        defaultHotkey: action.defaultHotkey,
+                        onChange: { newHotkey in
+                            registry.setHotkey(newHotkey, for: action.id)
+                        },
+                        onReset: {
+                            registry.resetHotkey(for: action.id)
+                        }
+                    )
+                }
+
+                if hotkey != nil {
+                    shortcutStatusRow(isRegistered: isRegistered)
+                        .padding(.leading, 42)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
         }
     }
 
