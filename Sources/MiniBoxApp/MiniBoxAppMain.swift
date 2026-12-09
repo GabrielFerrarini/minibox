@@ -7,6 +7,8 @@ import SwiftUI
 @MainActor
 final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let registry = MiniAppRegistry()
+    private let commandPalette = CommandPaletteController()
+    private let settingsNavigation = SettingsNavigationModel()
     private var statusItem: NSStatusItem?
     private var hubWindow: NSWindow?
     private var settingsWindow: NSWindow?
@@ -40,7 +42,18 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
                 self?.toggleHubWindow()
             }
         )
+        registry.registerSystemShortcut(
+            MiniAppShortcutAction(
+                id: MiniBoxCommandSearch.openPaletteActionID,
+                title: "Command Palette",
+                symbolName: "magnifyingglass",
+                defaultHotkey: .cmdShiftK
+            ) { [weak self] in
+                self?.toggleCommandPalette()
+            }
+        )
         AppRegistration.registerAll(into: registry)
+        registerShellCommandSearchProviders()
         setupStatusItem()
 
         if UserDefaults.standard.bool(forKey: AppPreferences.openHubOnLaunchKey) {
@@ -192,6 +205,22 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
             menu.addItem(.separator())
         }
 
+        let paletteShortcut = registry.hotkey(
+            forActionID: MiniBoxCommandSearch.openPaletteActionID,
+            defaultHotkey: .cmdShiftK
+        )
+        let paletteItem = NSMenuItem(
+            title: "Command Palette…",
+            action: #selector(toggleCommandPalette),
+            keyEquivalent: paletteShortcut?.keyEquivalent ?? ""
+        )
+        if let paletteShortcut {
+            paletteItem.keyEquivalentModifierMask = paletteShortcut.modifierFlags
+        }
+        paletteItem.target = self
+        paletteItem.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        menu.addItem(paletteItem)
+
         let hubShortcut = registry.hotkey(
             forActionID: MiniAppRegistry.openHubActionID,
             defaultHotkey: MiniAppRegistry.defaultOpenHubHotkey
@@ -224,6 +253,194 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         menuActionMap[sender.tag]?()
     }
 
+    // MARK: - Command Palette & Search Providers
+
+    @objc func toggleCommandPalette() {
+        commandPalette.toggle()
+    }
+
+    private func registerShellCommandSearchProviders() {
+        MiniBoxCommandSearch.shared.registerProvider(id: "minibox.shell.actions") { [weak self] query in
+            guard let self else { return [] }
+            var results: [MiniBoxSearchResult] = []
+
+            // 1. Enabled mini-app primary actions + menu actions with live hotkeys
+            for app in self.registry.enabledApps {
+                let appID = app.id
+                let primaryHotkey = self.registry.hotkey(for: app)?.displayString
+                let primaryTitle = app.name
+                let primarySubtitle = app.tagline
+
+                if let score = MiniBoxCommandSearch.matchScore(
+                    query: query,
+                    title: primaryTitle,
+                    subtitle: primarySubtitle,
+                    extra: "\(app.id) \(app.category.rawValue) open launch"
+                ) {
+                    results.append(
+                        MiniBoxSearchResult(
+                            id: "action.app.\(appID)",
+                            title: primaryTitle,
+                            subtitle: primarySubtitle,
+                            category: .action,
+                            symbolName: app.symbolName,
+                            accent: app.accentColor,
+                            badge: primaryHotkey,
+                            score: score + 10
+                        ) { [weak self] in
+                            self?.registry.launch(appID)
+                        }
+                    )
+                }
+
+                for (index, action) in app.menuActions.enumerated() {
+                    let liveHotkey: String?
+                    if index == 0 {
+                        liveHotkey = primaryHotkey ?? action.shortcutHint
+                    } else if let extra = app.additionalShortcuts.first(where: { $0.id == action.id }) {
+                        liveHotkey = self.registry.hotkey(for: extra)?.displayString ?? action.shortcutHint
+                    } else {
+                        liveHotkey = action.shortcutHint
+                    }
+
+                    if let score = MiniBoxCommandSearch.matchScore(
+                        query: query,
+                        title: action.title,
+                        subtitle: app.name,
+                        extra: "\(app.id) \(app.tagline) \(action.id)"
+                    ) {
+                        results.append(
+                            MiniBoxSearchResult(
+                                id: "action.menu.\(appID).\(action.id)",
+                                title: action.title,
+                                subtitle: "\(app.name) · \(app.category.rawValue)",
+                                category: .action,
+                                symbolName: action.symbolName,
+                                accent: app.accentColor,
+                                badge: liveHotkey,
+                                score: score + (index == 0 ? 4 : 0),
+                                perform: action.perform
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 2. Shell actions
+            let hubHotkey = self.registry.hotkey(
+                forActionID: MiniAppRegistry.openHubActionID,
+                defaultHotkey: MiniAppRegistry.defaultOpenHubHotkey
+            )?.displayString ?? "⌘⇧M"
+
+            let hubTitle = "Open MiniBox Hub (\(hubHotkey))"
+            if let score = MiniBoxCommandSearch.matchScore(
+                query: query,
+                title: hubTitle,
+                subtitle: "Show or focus the MiniBox Hub window",
+                extra: "hub home launcher dashboard window"
+            ) {
+                results.append(
+                    MiniBoxSearchResult(
+                        id: "action.shell.hub",
+                        title: hubTitle,
+                        subtitle: "Show or focus the MiniBox Hub window",
+                        category: .action,
+                        symbolName: "square.grid.2x2.fill",
+                        accent: MiniBoxTheme.vermilion,
+                        badge: hubHotkey,
+                        score: score + 6
+                    ) { [weak self] in
+                        self?.showHubWindow()
+                    }
+                )
+            }
+
+            if let score = MiniBoxCommandSearch.matchScore(
+                query: query,
+                title: "Open MiniBox Settings",
+                subtitle: "Configure shortcuts, installed mini-apps, and general preferences",
+                extra: "preferences shortcuts hotkeys config"
+            ) {
+                results.append(
+                    MiniBoxSearchResult(
+                        id: "action.shell.settings",
+                        title: "Open MiniBox Settings",
+                        subtitle: "Configure shortcuts, installed mini-apps, and general preferences",
+                        category: .action,
+                        symbolName: "gearshape.fill",
+                        accent: MiniBoxTheme.vermilion,
+                        badge: "⌘,",
+                        score: score + 4
+                    ) { [weak self] in
+                        self?.openSettingsWindow(pane: .shortcuts)
+                    }
+                )
+            }
+
+            if let score = MiniBoxCommandSearch.matchScore(
+                query: query,
+                title: "Configure AI Providers & Fallback",
+                subtitle: "Manage shared cloud API keys and automatic Local → Cloud fallback",
+                extra: "ai openai anthropic claude gemini openrouter splash ollama lm studio fallback key vault"
+            ) {
+                results.append(
+                    MiniBoxSearchResult(
+                        id: "action.shell.ai-providers",
+                        title: "Configure AI Providers & Fallback",
+                        subtitle: "Manage shared cloud API keys and automatic Local → Cloud fallback",
+                        category: .action,
+                        symbolName: "key.horizontal.fill",
+                        accent: Color(red: 0.36, green: 0.44, blue: 0.96),
+                        badge: "AI",
+                        score: score + 4
+                    ) { [weak self] in
+                        self?.openSettingsWindow(pane: .aiProviders)
+                    }
+                )
+            }
+
+            return results
+        }
+
+        MiniBoxCommandSearch.shared.registerProvider(id: "minibox.shell.screenshots") { query in
+            let shots = Array(SnapShotStorage.shared.items.prefix(25))
+            var results: [MiniBoxSearchResult] = []
+            for shot in shots {
+                let subtitle = "\(shot.fileSizeLabel) · Click or press Return to copy PNG"
+                if let score = MiniBoxCommandSearch.matchScore(
+                    query: query,
+                    title: shot.filename,
+                    subtitle: shot.dimensionsLabel,
+                    extra: "screenshot capture png snapshot image"
+                ) {
+                    results.append(
+                        MiniBoxSearchResult(
+                            id: "screenshot.\(shot.id)",
+                            title: shot.filename,
+                            subtitle: subtitle,
+                            category: .screenshot,
+                            symbolName: "photo.fill",
+                            accent: Color(red: 1.0, green: 0.34, blue: 0.25),
+                            badge: shot.dimensionsLabel,
+                            score: score
+                        ) {
+                            if let cg = SnapShotStorage.shared.loadCGImage(for: shot) {
+                                ScreenCaptureService.copyToClipboard(cg)
+                                ToastHUD.shared.show(
+                                    title: "Copied to Clipboard",
+                                    subtitle: shot.filename,
+                                    symbolName: "doc.on.clipboard.fill",
+                                    accent: MiniBoxTheme.signalGreen
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+            return results
+        }
+    }
+
     // MARK: - Windows
 
     @objc func toggleHubWindow() {
@@ -244,6 +461,7 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         let view = LauncherHubView(
             registry: registry,
             onOpenSettings: { [weak self] in self?.showSettingsWindow() },
+            onOpenCommandPalette: { [weak self] in self?.toggleCommandPalette() },
             onPopOutTool: { [weak self] app in self?.openStandaloneWindow(for: app) }
         )
 
@@ -273,6 +491,12 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
     }
 
     @objc func showSettingsWindow() {
+        openSettingsWindow(pane: .shortcuts)
+    }
+
+    func openSettingsWindow(pane: SettingsPane) {
+        settingsNavigation.selectedPane = pane
+
         if let existing = settingsWindow {
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
@@ -281,6 +505,7 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
 
         let view = SettingsView(
             registry: registry,
+            navigation: settingsNavigation,
             onDockPolicyChanged: { [weak self] showInDock in
                 self?.applyDockPolicy(showInDock: showInDock)
             },
@@ -351,6 +576,7 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "MiniBox")
+        appMenu.addItem(withTitle: "Command Palette…", action: #selector(toggleCommandPalette), keyEquivalent: "k").target = self
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettingsWindow), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit MiniBox", action: #selector(quitApp), keyEquivalent: "q").target = self

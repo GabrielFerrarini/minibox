@@ -2,8 +2,10 @@ import AppKit
 import MiniBoxCore
 import SwiftUI
 
+@MainActor
 public struct DigestMainView: View {
     @Bindable private var store: DigestStore
+    @Bindable private var config: DigestConfigStore
     private let engine: DigestEngine
     private let embedded: Bool
     private let onDropClipboard: @MainActor () -> Void
@@ -14,7 +16,7 @@ public struct DigestMainView: View {
     private let onListenText: (@MainActor (String, String) -> Void)?
 
     @State private var selectedFilter: DigestQueueFilter = .all
-    @State private var splashModelDetected: String?
+    @State private var localModelDetected: String?
     @State private var expandedRawItemIDs: Set<UUID> = []
     @State private var showQuickDropBox = false
     @State private var quickDropText = ""
@@ -22,6 +24,7 @@ public struct DigestMainView: View {
 
     public init(
         store: DigestStore = .shared,
+        config: DigestConfigStore = .shared,
         engine: DigestEngine = .shared,
         embedded: Bool = false,
         onDropClipboard: @escaping @MainActor () -> Void,
@@ -32,6 +35,7 @@ public struct DigestMainView: View {
         onListenText: (@MainActor (String, String) -> Void)? = nil
     ) {
         self.store = store
+        self.config = config
         self.engine = engine
         self.embedded = embedded
         self.onDropClipboard = onDropClipboard
@@ -42,20 +46,62 @@ public struct DigestMainView: View {
         self.onListenText = onListenText
     }
 
+    private var providerIsReady: Bool {
+        let profile = config.aiProfile
+        if profile.backend.isLocal {
+            return localModelDetected != nil
+        }
+        if profile.backend.requiresAPIKey {
+            return profile.resolvedAPIKey() != nil
+        }
+        return true
+    }
+
+    private var statusHelpText: String {
+        let profile = config.aiProfile
+        if profile.backend.isLocal {
+            if let detected = localModelDetected {
+                return "\(profile.backend.shortName) ready (\(detected))"
+            }
+            let fallbackSuffix = MiniBoxAIFallbackStore.shared.isEnabled
+                ? " · Auto-fallback active"
+                : ""
+            return "\(profile.backend.shortName) offline at \(profile.resolvedEndpointURL)\(fallbackSuffix)"
+        }
+        if profile.backend.requiresAPIKey && profile.resolvedAPIKey() == nil {
+            return "\(profile.backend.displayName) — add API key in Settings → AI Providers"
+        }
+        return "\(profile.badgeLabel)"
+    }
+
+    private var tabItems: [MiniAppTabItem<DigestTab>] {
+        [
+            MiniAppTabItem(
+                .queue,
+                title: DigestTab.queue.rawValue,
+                symbolName: "tray.full.fill",
+                badge: store.activeItems.isEmpty ? nil : "\(store.activeItems.count)"
+            ),
+            MiniAppTabItem(
+                .briefing,
+                title: DigestTab.briefing.rawValue,
+                symbolName: "newspaper.fill",
+                badge: store.latestBriefing != nil ? "Ready" : nil
+            )
+        ]
+    }
+
     public var body: some View {
         Group {
             if embedded {
                 VStack(spacing: 0) {
-                    HStack(spacing: 10) {
-                        Picker("", selection: $store.activeTab) {
-                            ForEach(DigestTab.allCases) { tab in
-                                Text(tab.rawValue).tag(tab)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 248)
-
-                        Spacer()
+                    ZStack(alignment: .trailing) {
+                        MiniAppTabBar(
+                            selection: $store.activeTab,
+                            items: tabItems,
+                            accent: DigestAccent.emeraldTeal,
+                            horizontalPadding: 24
+                        )
 
                         HStack(spacing: 5) {
                             Text("Drop silently from any app")
@@ -63,13 +109,8 @@ public struct DigestMainView: View {
                                 .foregroundStyle(.secondary)
                             KeycapPill("⌘⇧D", compact: true, accent: DigestAccent.emeraldTeal)
                         }
+                        .padding(.trailing, 24)
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 10)
-
-                    Rectangle()
-                        .fill(MiniBoxTheme.hairline)
-                        .frame(height: 1)
 
                     activeTabBody
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -77,34 +118,56 @@ public struct DigestMainView: View {
             } else {
                 MiniAppStageContainer(
                     title: "Digest",
-                    subtitle: "Silent reading queue & calm prioritized executive briefing.",
+                    subtitle: "Silent AI reading queue & calm 1-page executive briefing from any app.",
                     symbolName: "tray.full.fill",
-                    statusColor: splashModelDetected != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
-                    statusHelp: splashModelDetected.map { "Splash local engine ready (\($0))" }
-                        ?? "Splash local engine offline at \(DigestPreferences.endpointURL())",
+                    statusColor: providerIsReady ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
+                    statusHelp: statusHelpText,
                     accent: DigestAccent.emeraldTeal,
                     density: .regular,
                     scrollable: false,
                     showsHeaderDivider: true
                 ) {
-                    Picker("", selection: $store.activeTab) {
-                        ForEach(DigestTab.allCases) { tab in
-                            Text(tab.rawValue).tag(tab)
+                    HStack(spacing: 8) {
+                        MiniAppActionButton(
+                            "Drop Clipboard",
+                            symbolName: "doc.on.clipboard",
+                            variant: .secondary,
+                            size: .compact
+                        ) {
+                            onDropClipboard()
+                        }
+
+                        MiniAppActionButton(
+                            store.isGeneratingBriefing ? "Synthesizing…" : "Generate Briefing",
+                            symbolName: "newspaper.fill",
+                            variant: .primary,
+                            size: .compact,
+                            isDisabled: store.activeItems.isEmpty || store.isGeneratingBriefing
+                        ) {
+                            store.activeTab = .briefing
+                            onGenerateBriefing()
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 248)
                 } content: {
-                    activeTabBody
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(spacing: 0) {
+                        MiniAppTabBar(
+                            selection: $store.activeTab,
+                            items: tabItems,
+                            accent: DigestAccent.emeraldTeal,
+                            horizontalPadding: 24
+                        )
+
+                        activeTabBody
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } footer: {
                     footerBar
                 }
             }
         }
         .environment(\.miniAppAccent, DigestAccent.emeraldTeal)
-        .task {
-            await probeSplash()
+        .task(id: "\(config.aiProfile.backend.rawValue):\(config.aiProfile.resolvedEndpointURL)") {
+            await probeLocalEngineIfNeeded()
         }
     }
 
@@ -200,24 +263,26 @@ public struct DigestMainView: View {
                 }
             }
 
-            MiniAppActionButton(
-                "Drop Clipboard",
-                symbolName: "doc.on.clipboard",
-                variant: .secondary,
-                size: .compact
-            ) {
-                onDropClipboard()
-            }
+            if embedded {
+                MiniAppActionButton(
+                    "Drop Clipboard",
+                    symbolName: "doc.on.clipboard",
+                    variant: .secondary,
+                    size: .compact
+                ) {
+                    onDropClipboard()
+                }
 
-            MiniAppActionButton(
-                store.isGeneratingBriefing ? "Synthesizing…" : "Executive Briefing",
-                symbolName: "newspaper.fill",
-                variant: .primary,
-                size: .compact,
-                isDisabled: store.activeItems.isEmpty || store.isGeneratingBriefing
-            ) {
-                store.activeTab = .briefing
-                onGenerateBriefing()
+                MiniAppActionButton(
+                    store.isGeneratingBriefing ? "Synthesizing…" : "Executive Briefing",
+                    symbolName: "newspaper.fill",
+                    variant: .primary,
+                    size: .compact,
+                    isDisabled: store.activeItems.isEmpty || store.isGeneratingBriefing
+                ) {
+                    store.activeTab = .briefing
+                    onGenerateBriefing()
+                }
             }
         }
     }
@@ -334,6 +399,8 @@ public struct DigestMainView: View {
 
     private func itemCard(_ item: DigestItem) -> some View {
         let isExpanded = expandedRawItemIDs.contains(item.id)
+        let canPrism = onOpenInPrism != nil || MiniBoxHandoff.shared.canOpenInPrism
+        let canListen = onListenText != nil || MiniBoxHandoff.shared.canListenAudioBrief
 
         return MiniAppSurface(
             cornerRadius: MiniBoxTheme.radiusMD,
@@ -394,7 +461,7 @@ public struct DigestMainView: View {
                         if item.status == .failed || item.status == .queued {
                             MiniAppIconButton(
                                 symbolName: "arrow.clockwise",
-                                help: "Summarize with Splash",
+                                help: "Summarize with \(config.aiProfile.backend.shortName)",
                                 size: 26,
                                 tint: DigestAccent.emeraldTeal
                             ) {
@@ -402,26 +469,42 @@ public struct DigestMainView: View {
                             }
                         }
 
-                        if let onOpenInPrism {
+                        if canPrism {
                             MiniAppIconButton(
                                 symbolName: "diamond.fill",
                                 help: "Open in Prism Card (chat, diagram, memory)",
                                 size: 26,
-                                tint: Color(red: 0.36, green: 0.44, blue: 0.96)
+                                tint: DigestAccent.prismIndigo
                             ) {
-                                onOpenInPrism(item)
+                                if let onOpenInPrism {
+                                    onOpenInPrism(item)
+                                } else {
+                                    _ = MiniBoxHandoff.shared.sendTextForPrism(makeEntity(for: item))
+                                }
                             }
                         }
 
-                        if let onListenText {
+                        if canListen {
                             MiniAppIconButton(
                                 symbolName: "waveform",
                                 help: "Listen as 30s Audio Brief",
                                 size: 26,
-                                tint: AudioBriefTheme.accent
+                                tint: DigestAccent.audioAmber
                             ) {
-                                onListenText(item.formattedMarkdown, "Digest · \(item.sourceName)")
+                                if let onListenText {
+                                    onListenText(item.formattedMarkdown, "Digest · \(item.sourceName)")
+                                } else {
+                                    _ = MiniBoxHandoff.shared.sendTextForAudioBrief(makeEntity(for: item))
+                                }
                             }
+                        }
+
+                        MiniAppEntityShareMenu(
+                            kind: .text,
+                            excludingAppID: "digest",
+                            compact: true
+                        ) {
+                            makeEntity(for: item)
                         }
 
                         MiniAppIconButton(
@@ -466,7 +549,7 @@ public struct DigestMainView: View {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Summarizing locally via Splash…")
+                        Text("Summarizing via \(config.aiProfile.backend.shortName)…")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
@@ -668,14 +751,27 @@ public struct DigestMainView: View {
     // MARK: - Executive Briefing Tab
 
     private var briefingTab: some View {
-        VStack(spacing: 0) {
+        let canListen = onListenText != nil || MiniBoxHandoff.shared.canListenAudioBrief
+
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 MiniAppSectionHeader(
                     "1-Page Executive Briefing",
                     count: store.activeItems.count
                 )
 
-                if let onListenText {
+                if let briefing = store.latestBriefing {
+                    MiniAppEntityShareMenu(
+                        kind: .text,
+                        excludingAppID: "digest",
+                        label: "Send To…",
+                        compact: false
+                    ) {
+                        makeBriefingEntity(briefing)
+                    }
+                }
+
+                if canListen {
                     MiniAppActionButton(
                         "Listen (Audio Brief)",
                         symbolName: "waveform",
@@ -684,7 +780,11 @@ public struct DigestMainView: View {
                         isDisabled: store.latestBriefing == nil
                     ) {
                         if let briefing = store.latestBriefing {
-                            onListenText(briefing.markdown, "Digest Executive Briefing")
+                            if let onListenText {
+                                onListenText(briefing.markdown, "Digest Executive Briefing")
+                            } else {
+                                _ = MiniBoxHandoff.shared.sendTextForAudioBrief(makeBriefingEntity(briefing))
+                            }
                         }
                     }
                 }
@@ -741,7 +841,7 @@ public struct DigestMainView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Synthesizing calm executive briefing…")
                                         .font(.system(size: 13, weight: .semibold))
-                                    Text("Reading \(store.activeItems.count) active item(s) via local Splash ($0 cost).")
+                                    Text("Reading \(store.activeItems.count) active item(s) via \(config.aiProfile.badgeLabel).")
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(.secondary)
                                 }
@@ -809,10 +909,10 @@ public struct DigestMainView: View {
     private var footerBar: some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(splashModelDetected != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                .fill(providerIsReady ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
                 .frame(width: 6.5, height: 6.5)
 
-            Text(splashModelDetected != nil ? "Local Splash · $0" : "Splash offline")
+            Text(footerProviderLabel)
                 .font(MiniBoxTheme.fontMonoCaption)
                 .foregroundStyle(.secondary)
 
@@ -845,10 +945,48 @@ public struct DigestMainView: View {
         }
     }
 
-    // MARK: - Helpers
+    private var footerProviderLabel: String {
+        let profile = config.aiProfile
+        if profile.backend.isLocal {
+            if localModelDetected != nil {
+                return "\(profile.backend.shortName) Local · $0"
+            }
+            return MiniBoxAIFallbackStore.shared.isEnabled
+                ? "\(profile.backend.shortName) offline · Auto-Fallback"
+                : "\(profile.backend.shortName) offline"
+        }
+        return profile.badgeLabel
+    }
 
-    private func probeSplash() async {
-        splashModelDetected = await engine.probeSplashModel(endpointURL: DigestPreferences.endpointURL())
+    // MARK: - Entity Builders & Helpers
+
+    private func makeEntity(for item: DigestItem) -> MiniBoxEntity {
+        let body = item.status == .ready ? item.formattedMarkdown : item.rawText
+        return MiniBoxEntity.text(
+            body,
+            title: item.displayTitle,
+            details: item.status == .ready ? item.rawText : nil,
+            sourceAppID: "digest",
+            sourceName: "Digest · \(item.sourceName)"
+        )
+    }
+
+    private func makeBriefingEntity(_ briefing: ExecutiveBriefing) -> MiniBoxEntity {
+        MiniBoxEntity.text(
+            briefing.markdown,
+            title: "Digest Executive Briefing",
+            details: "Synthesized from \(briefing.itemCount) item(s)",
+            sourceAppID: "digest",
+            sourceName: "Digest"
+        )
+    }
+
+    private func probeLocalEngineIfNeeded() async {
+        guard config.aiProfile.backend.isLocal else {
+            localModelDetected = nil
+            return
+        }
+        localModelDetected = await engine.probeSplashModel(endpointURL: config.aiProfile.resolvedEndpointURL)
     }
 
     private func copyToClipboard(_ text: String, label: String) {

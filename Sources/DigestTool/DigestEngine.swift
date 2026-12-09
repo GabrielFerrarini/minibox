@@ -1,4 +1,5 @@
 import Foundation
+import MiniBoxCore
 
 public enum DigestEngineError: Error, LocalizedError, Sendable {
     case serverUnreachable(String)
@@ -28,39 +29,25 @@ public actor DigestEngine {
 
     public init() {}
 
-    // MARK: - Splash Endpoint Probing
+    // MARK: - Local Endpoint Probing
 
     public func probeSplashModel(endpointURL: String = DigestPreferences.defaultEndpointURL) async -> String? {
         let base = Self.normalizedBaseURL(endpointURL)
-        guard let url = URL(string: "\(base)/models") else {
-            return nil
-        }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 3
-
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse,
-              http.statusCode == 200,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = json["data"] as? [[String: Any]],
-              let firstID = list.first?["id"] as? String,
-              !firstID.isEmpty else {
-            return nil
-        }
-        return firstID
+        return await MiniBoxAIRunner.shared.probeModel(endpointURL: base, bypassCache: true)
     }
 
     // MARK: - Single Item Analysis
 
     public func analyzeItem(
         _ rawText: String,
-        profile: PrismProfile? = nil,
+        profile: MiniBoxAIProfile? = nil,
         endpointURL: String? = nil
     ) async throws -> DigestAnalysis {
         let effectiveProfile = await resolveDigestProfile(explicit: profile, endpointOverride: endpointURL)
-        let budget = effectiveProfile.backend.isLocal ? PrismContextBudget.localMaxCharacters : PrismContextBudget.remoteMaxCharacters
-        let budgeted = PrismContextBudget.windowedText(rawText, maxCharacters: budget)
+        let budget = effectiveProfile.backend.isLocal
+            ? MiniBoxContextBudget.localMaxCharacters
+            : MiniBoxContextBudget.remoteMaxCharacters
+        let budgeted = MiniBoxContextBudget.windowedText(rawText, maxCharacters: budget)
 
         let systemPrompt = """
         You are Digest, a calm, razor-sharp executive assistant inside MiniBox.
@@ -103,7 +90,7 @@ public actor DigestEngine {
 
     public func synthesizeBriefing(
         items: [DigestItem],
-        profile: PrismProfile? = nil,
+        profile: MiniBoxAIProfile? = nil,
         endpointURL: String? = nil
     ) async throws -> String {
         let active = items.filter { !$0.isArchived }
@@ -112,6 +99,10 @@ public actor DigestEngine {
         }
 
         let effectiveProfile = await resolveDigestProfile(explicit: profile, endpointOverride: endpointURL)
+        let budget = effectiveProfile.backend.isLocal
+            ? MiniBoxContextBudget.localMaxCharacters
+            : MiniBoxContextBudget.remoteMaxCharacters
+
         let systemPrompt = """
         You are Digest, an executive chief-of-staff inside MiniBox.
         Synthesize the user's queued items into ONE calm, scannable, 1-page executive briefing in clean Markdown.
@@ -129,11 +120,12 @@ public actor DigestEngine {
         - No filler, no meta-commentary, no preamble. Calm, crisp signal only.
         """
 
-        let dossier = Self.buildBriefingDossier(from: active)
+        let rawDossier = Self.buildBriefingDossier(from: active)
+        let budgetedDossier = MiniBoxContextBudget.windowedText(rawDossier, maxCharacters: budget)
         let userPrompt = """
         Synthesize these \(active.count) queued item(s) into a single calm executive briefing:
 
-        \(dossier)
+        \(budgetedDossier.text)
         """
 
         let content = try await completeWithProfile(
@@ -150,38 +142,43 @@ public actor DigestEngine {
         return cleaned
     }
 
+    // MARK: - Shared MiniBoxAIRunner Bridge
+
     private func resolveDigestProfile(
-        explicit: PrismProfile?,
+        explicit: MiniBoxAIProfile?,
         endpointOverride: String?
-    ) async -> PrismProfile {
-        var resolved: PrismProfile
+    ) async -> MiniBoxAIProfile {
+        var resolved: MiniBoxAIProfile
         if let explicit {
             resolved = explicit
         } else {
-            resolved = await MainActor.run { PrismConfigStore.shared.routing.digest }
+            resolved = await MainActor.run { DigestConfigStore.shared.aiProfile }
         }
-        if let endpointOverride, !endpointOverride.isEmpty, resolved.backend == .splashLocal {
+        if let endpointOverride,
+           !endpointOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           resolved.backend == .splashLocal {
             resolved.endpointURL = endpointOverride
         }
         return resolved
     }
 
     private func completeWithProfile(
-        _ profile: PrismProfile,
+        _ profile: MiniBoxAIProfile,
         systemPrompt: String,
         userPrompt: String,
         temperature: Double
     ) async throws -> String {
         do {
-            let result = try await PrismHarnessRunner.shared.runRawChat(
+            let result = try await MiniBoxAIRunner.shared.complete(
                 profile: profile,
                 systemPrompt: systemPrompt,
                 userPrompt: userPrompt,
                 temperature: temperature,
-                disableThinking: false
+                disableThinking: false,
+                allowFallback: true
             )
             return result.text
-        } catch let runnerErr as PrismRunnerError {
+        } catch let runnerErr as MiniBoxAIRunnerError {
             switch runnerErr {
             case .serverUnreachable(let url):
                 throw DigestEngineError.serverUnreachable(url)
@@ -360,7 +357,6 @@ public actor DigestEngine {
             if let action = item.actionRequired, !action.isEmpty {
                 section += "\n- Action Required: \(action)"
             }
-            // Include raw text so Splash's large context window retains full fidelity even for unsummarized items.
             let rawExcerpt = item.rawText.count > 6000
                 ? String(item.rawText.prefix(6000)) + "…"
                 : item.rawText

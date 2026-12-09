@@ -322,14 +322,36 @@ public struct SnapShotGalleryView: View {
                     copyItem(item)
                 }
 
-                MiniAppActionButton(
-                    "Ask Prism",
-                    symbolName: "sparkles",
-                    variant: .secondary,
-                    size: .compact,
-                    fullWidth: true
-                ) {
-                    askPrismItem(item)
+                HStack(spacing: 8) {
+                    MiniAppActionButton(
+                        "Ask Prism",
+                        symbolName: "sparkles",
+                        variant: .secondary,
+                        size: .compact,
+                        fullWidth: true
+                    ) {
+                        askPrismItem(item)
+                    }
+
+                    MiniAppEntityShareMenu(
+                        kind: .image,
+                        excludingAppID: "snapshot",
+                        compact: true
+                    ) {
+                        guard let cg = storage.loadCGImage(for: item),
+                              let png = AnnotationRenderer.pngData(from: cg) else {
+                            return nil
+                        }
+                        return MiniBoxEntity.image(
+                            pngData: png,
+                            pixelWidth: cg.width,
+                            pixelHeight: cg.height,
+                            filePath: item.url.path,
+                            title: item.filename,
+                            sourceAppID: "snapshot",
+                            sourceName: "SnapShot"
+                        )
+                    }
                 }
 
                 HStack(spacing: 8) {

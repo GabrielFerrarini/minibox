@@ -4,7 +4,6 @@ import SwiftUI
 private enum PrismSettingsSection: String, CaseIterable, Identifiable {
     case general = "General & Harnesses"
     case voiceAudio = "Voice & Audio"
-    case digest = "Digest Queue"
 
     var id: String { rawValue }
 }
@@ -14,8 +13,6 @@ public struct PrismSettingsView: View {
     @Bindable private var config = PrismConfigStore.shared
     private let audioConfig: AudioBriefConfigStore
     private let speechEngine: SpeechEngine
-    private let digestStore: DigestStore
-    private let digestEngine: DigestEngine
 
     @State private var activeSection: PrismSettingsSection = .general
     @State private var hasAccessibility = Permissions.hasAccessibilityPermission
@@ -23,14 +20,10 @@ public struct PrismSettingsView: View {
 
     public init(
         audioConfig: AudioBriefConfigStore = .shared,
-        speechEngine: SpeechEngine = SpeechEngine(),
-        digestStore: DigestStore = .shared,
-        digestEngine: DigestEngine = .shared
+        speechEngine: SpeechEngine = SpeechEngine()
     ) {
         self.audioConfig = audioConfig
         self.speechEngine = speechEngine
-        self.digestStore = digestStore
-        self.digestEngine = digestEngine
     }
 
     public var body: some View {
@@ -43,7 +36,7 @@ public struct PrismSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 400)
+                .frame(width: 300)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
@@ -62,11 +55,6 @@ public struct PrismSettingsView: View {
                     AudioBriefSettingsView(
                         config: audioConfig,
                         speechEngine: speechEngine
-                    )
-                case .digest:
-                    DigestSettingsView(
-                        store: digestStore,
-                        engine: digestEngine
                     )
                 }
             }
@@ -87,7 +75,7 @@ public struct PrismSettingsView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(splashModel != nil ? "Splash reachable at 127.0.0.1:8000" : "Splash server not running on port 8000")
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text(splashModel ?? "Run `qwen4-uncensored start` to enable instant local summaries")
+                        Text(splashModel ?? "Run `qwen4-uncensored start` or configure any Cloud / CLI provider in Prism → Routing")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
@@ -120,12 +108,11 @@ public struct PrismSettingsView: View {
                 }
             }
 
-            Section("Active Provider Routing (All Workflows)") {
+            Section("Active Provider Routing") {
                 LabeledContent("L1 · Prism Card & Chat", value: config.routing.summary.badgeLabel)
                 LabeledContent("L2 · Visual & Diagram", value: config.routing.visual.badgeLabel)
                 LabeledContent("L3 · Agent & MCP", value: config.routing.agent.badgeLabel)
                 LabeledContent("Audio Brief Script", value: config.routing.audioBrief.badgeLabel)
-                LabeledContent("Digest Triage & Briefing", value: config.routing.digest.badgeLabel)
                 Button("Reset Routing to Defaults") {
                     config.resetDefaults()
                 }

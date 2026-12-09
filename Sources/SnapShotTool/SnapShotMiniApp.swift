@@ -30,6 +30,40 @@ public final class SnapShotMiniApp: MiniApp {
         MiniBoxHandoff.shared.onRequestScreenCapture = { [weak self] in
             self?.captureRegion()
         }
+
+        MiniBoxMCPRegistry.shared.register(
+            MiniBoxMCPTool(
+                name: "snapshot_latest",
+                ownerAppID: "snapshot",
+                description: "List the user's most recent saved SnapShot screenshots (file paths, dimensions, timestamps) so AI agents can inspect or read the latest capture.",
+                inputSchemaJSON: #"{"type":"object","properties":{"limit":{"type":"integer","description":"Maximum screenshots to return (default 5, max 20)."}}}"#
+            ) { argsJSON in
+                let args = MiniBoxMCPRegistry.decodeArguments(argsJSON)
+                let limit = min(20, max(1, (args["limit"] as? Int) ?? 5))
+                SnapShotStorage.shared.reload()
+                let items = Array(SnapShotStorage.shared.items.prefix(limit))
+                let iso = ISO8601DateFormatter()
+                let rows: [[String: Any]] = items.map { shot in
+                    [
+                        "filename": shot.filename,
+                        "path": shot.url.path,
+                        "width": shot.pixelWidth,
+                        "height": shot.pixelHeight,
+                        "created_at": iso.string(from: shot.createdAt)
+                    ]
+                }
+                let payload: [String: Any] = [
+                    "folder": SnapShotStorage.shared.folderURL.path,
+                    "count": rows.count,
+                    "screenshots": rows
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]),
+                   let str = String(data: data, encoding: .utf8) {
+                    return (str, false)
+                }
+                return ("{\"screenshots\":[]}", false)
+            }
+        )
     }
 
     public var additionalShortcuts: [MiniAppShortcutAction] {

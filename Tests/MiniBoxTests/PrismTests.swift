@@ -289,4 +289,18 @@ struct PrismTests {
         #expect((msgs[2]["content"] as? String)?.contains("List root causes") == true)
         #expect((msgs[2]["content"] as? String)?.contains("Owner: SRE") == true)
     }
+
+    @MainActor
+    @Test("PrismMiniApp registers prism_open, prism_latest, and audiobrief_speak in MiniBoxMCPRegistry")
+    func prismRegistersUnifiedMCPTools() async {
+        _ = PrismMiniApp()
+        #expect(MiniBoxMCPRegistry.shared.tool(named: "prism_open") != nil)
+        #expect(MiniBoxMCPRegistry.shared.tool(named: "prism_latest") != nil)
+        #expect(MiniBoxMCPRegistry.shared.tool(named: "audiobrief_speak") != nil)
+
+        let latest = await MiniBoxMCPRegistry.shared.invoke(name: "prism_latest", arguments: ["limit": 3])
+        #expect(latest != nil)
+        #expect(latest?.isError == false)
+        #expect(latest?.text.contains("\"sessions\"") == true)
+    }
 }

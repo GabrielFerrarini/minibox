@@ -1,4 +1,5 @@
 import Foundation
+import MiniBoxCore
 
 public struct TickerHTTPRequest: Sendable {
     public let method: String
@@ -44,6 +45,15 @@ public struct TickerHTTPResponse: Sendable {
         return TickerHTTPResponse(statusCode: statusCode, statusText: statusText, body: data)
     }
 
+    public static func text(_ string: String, statusCode: Int = 200, statusText: String = "OK") -> TickerHTTPResponse {
+        TickerHTTPResponse(
+            statusCode: statusCode,
+            statusText: statusText,
+            contentType: "text/plain; charset=utf-8",
+            body: Data(string.utf8)
+        )
+    }
+
     public func serializedHTTP() -> Data {
         var lines = [
             "HTTP/1.1 \(statusCode) \(statusText)",
@@ -65,13 +75,13 @@ public struct TickerHTTPResponse: Sendable {
     }
 }
 
-/// Pure, unit-testable router for both Streamable HTTP MCP (JSON-RPC 2.0 at `/mcp`)
-/// and convenience REST endpoints (`/health`, `/api/items`, `/api/channels`, `/api/feeds`).
+/// Pure, unit-testable router for the Unified MiniBox MCP Hub (Streamable HTTP JSON-RPC 2.0 at `/mcp`)
+/// and convenience REST endpoints (`/health`, `/api/v1/instructions`, `/api/items`, `/api/channels`, `/api/feeds`).
 @MainActor
 public final class TickerMCPHandler {
     public static let protocolVersion = "2025-03-26"
-    public static let serverName = "minibox-ticker"
-    public static let serverVersion = "2.0.0"
+    public static let serverName = "minibox-mcp-hub"
+    public static let serverVersion = "3.0.0"
 
     private let store: TickerStore
     private let config: TickerConfigStore
@@ -91,6 +101,49 @@ public final class TickerMCPHandler {
     }
 
     public func handle(_ request: TickerHTTPRequest) -> TickerHTTPResponse {
+        if let early = preflightAndAuthCheck(request) {
+            return early
+        }
+
+        let cleanPath = request.path.split(separator: "?").first.map(String.init) ?? request.path
+
+        // Streamable HTTP MCP Endpoint (synchronous path for native tools)
+        if cleanPath == "/mcp" {
+            if request.method == "POST" {
+                return handleMCPJSONRPCSync(body: request.body)
+            }
+            if request.method == "GET" {
+                return mcpDiscoveryResponse()
+            }
+            return .json(["error": "Method not allowed"], statusCode: 405, statusText: "Method Not Allowed")
+        }
+
+        return routeREST(request, cleanPath: cleanPath)
+    }
+
+    /// Async entry point used by `TickerMCPServer` and tests to invoke both native `ticker_*` tools
+    /// AND cross-app async tools registered in `MiniBoxMCPRegistry.shared`.
+    public func handleAsync(_ request: TickerHTTPRequest) async -> TickerHTTPResponse {
+        if let early = preflightAndAuthCheck(request) {
+            return early
+        }
+
+        let cleanPath = request.path.split(separator: "?").first.map(String.init) ?? request.path
+
+        if cleanPath == "/mcp" {
+            if request.method == "POST" {
+                return await handleMCPJSONRPCAsync(body: request.body)
+            }
+            if request.method == "GET" {
+                return mcpDiscoveryResponse()
+            }
+            return .json(["error": "Method not allowed"], statusCode: 405, statusText: "Method Not Allowed")
+        }
+
+        return routeREST(request, cleanPath: cleanPath)
+    }
+
+    private func preflightAndAuthCheck(_ request: TickerHTTPRequest) -> TickerHTTPResponse? {
         // CORS preflight
         if request.method == "OPTIONS" {
             return TickerHTTPResponse(statusCode: 204, statusText: "No Content")
@@ -106,8 +159,10 @@ public final class TickerMCPHandler {
                 "version": Self.serverVersion,
                 "mcp_endpoint": "/mcp",
                 "rest_endpoint": "/api/items",
+                "instructions_endpoint": "/api/v1/instructions",
                 "hud_visible": config.isHUDVisible,
-                "active_items": store.activeItems.count
+                "active_items": store.activeItems.count,
+                "tool_count": allToolDefinitions().count
             ])
         }
 
@@ -129,19 +184,26 @@ public final class TickerMCPHandler {
             }
         }
 
-        // Streamable HTTP MCP Endpoint
-        if cleanPath == "/mcp" {
-            if request.method == "POST" {
-                return handleMCPJSONRPC(body: request.body)
-            }
+        return nil
+    }
+
+    private func mcpDiscoveryResponse() -> TickerHTTPResponse {
+        .json([
+            "service": Self.serverName,
+            "version": Self.serverVersion,
+            "protocolVersion": Self.protocolVersion,
+            "transport": "streamable-http",
+            "tool_count": allToolDefinitions().count,
+            "instructions_endpoint": "/api/v1/instructions",
+            "hint": "Send JSON-RPC 2.0 POST requests (initialize, tools/list, tools/call) to /mcp"
+        ])
+    }
+
+    private func routeREST(_ request: TickerHTTPRequest, cleanPath: String) -> TickerHTTPResponse {
+        // REST API: /api/v1/instructions
+        if cleanPath == "/api/v1/instructions" {
             if request.method == "GET" {
-                return .json([
-                    "service": Self.serverName,
-                    "version": Self.serverVersion,
-                    "protocolVersion": Self.protocolVersion,
-                    "transport": "streamable-http",
-                    "hint": "Send JSON-RPC 2.0 POST requests (initialize, tools/list, tools/call) to /mcp"
-                ])
+                return handleRESTGetInstructions(request)
             }
             return .json(["error": "Method not allowed"], statusCode: 405, statusText: "Method Not Allowed")
         }
@@ -234,15 +296,56 @@ public final class TickerMCPHandler {
 
     // MARK: - MCP JSON-RPC 2.0 Dispatch
 
-    private func handleMCPJSONRPC(body: Data) -> TickerHTTPResponse {
+    private func handleMCPJSONRPCSync(body: Data) -> TickerHTTPResponse {
+        switch parseMCPRequest(body: body) {
+        case .immediate(let response):
+            return response
+        case .toolCall(let rpcID, let toolName, let args):
+            if let toolResult = executeNativeTool(name: toolName, arguments: args) {
+                return .json(jsonRPCResult(id: rpcID, result: toolResult))
+            }
+            if MiniBoxMCPRegistry.shared.tool(named: toolName) != nil {
+                let msg = "Tool '\(toolName)' requires async dispatch (use handleAsync or live HTTP /mcp)."
+                config.recordMCPActivity(toolName: toolName, summary: msg, isError: true)
+                return .json(jsonRPCResult(id: rpcID, result: mcpToolResponse(text: msg, isError: true)))
+            }
+            config.recordMCPActivity(toolName: toolName, summary: "Unknown tool", isError: true)
+            return .json(jsonRPCResult(id: rpcID, result: mcpToolResponse(text: "Unknown tool: \(toolName)", isError: true)))
+        }
+    }
+
+    private func handleMCPJSONRPCAsync(body: Data) async -> TickerHTTPResponse {
+        switch parseMCPRequest(body: body) {
+        case .immediate(let response):
+            return response
+        case .toolCall(let rpcID, let toolName, let args):
+            if let nativeResult = executeNativeTool(name: toolName, arguments: args) {
+                return .json(jsonRPCResult(id: rpcID, result: nativeResult))
+            }
+            if let bridged = await MiniBoxMCPRegistry.shared.invoke(name: toolName, arguments: args) {
+                let summary = summarizeBridgeResult(toolName: toolName, args: args, resultText: bridged.text, isError: bridged.isError)
+                config.recordMCPActivity(toolName: toolName, summary: summary, isError: bridged.isError)
+                return .json(jsonRPCResult(id: rpcID, result: mcpToolResponse(text: bridged.text, isError: bridged.isError)))
+            }
+            config.recordMCPActivity(toolName: toolName, summary: "Unknown tool", isError: true)
+            return .json(jsonRPCResult(id: rpcID, result: mcpToolResponse(text: "Unknown tool: \(toolName)", isError: true)))
+        }
+    }
+
+    private enum ParsedMCPDispatch {
+        case immediate(TickerHTTPResponse)
+        case toolCall(rpcID: Any, toolName: String, arguments: [String: Any])
+    }
+
+    private func parseMCPRequest(body: Data) -> ParsedMCPDispatch {
         guard !body.isEmpty,
               let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let method = json["method"] as? String else {
-            return .json(
+            return .immediate(.json(
                 jsonRPCError(id: NSNull(), code: -32700, message: "Parse error: expected JSON-RPC 2.0 object"),
                 statusCode: 400,
                 statusText: "Bad Request"
-            )
+            ))
         }
 
         let id = json["id"]
@@ -250,7 +353,7 @@ public final class TickerMCPHandler {
 
         // JSON-RPC notifications have no `id`
         if id == nil || method.hasPrefix("notifications/") {
-            return TickerHTTPResponse(statusCode: 202, statusText: "Accepted")
+            return .immediate(TickerHTTPResponse(statusCode: 202, statusText: "Accepted"))
         }
 
         let rpcID = id ?? NSNull()
@@ -261,46 +364,88 @@ public final class TickerMCPHandler {
             let negotiatedVersion = ["2025-03-26", "2024-11-05"].contains(requestedVersion)
                 ? requestedVersion
                 : Self.protocolVersion
+            let ins = config.agentInstructions
+            let liveInstructions = """
+            MiniBox MCP Hub serves the live macOS desktop Ticker HUD and bridges all enabled MiniBox mini-apps. \
+            Call `minibox_agent_instructions` first to read the user's complete standing rules and tool catalog. \
+            Standing focus: \(ins.topicsOfInterest). \
+            Urgency policy: \(ins.urgentCriteria). \
+            Preferred channels: \(ins.preferredChannels).
+            """
             let result: [String: Any] = [
                 "protocolVersion": negotiatedVersion,
                 "capabilities": [
-                    "tools": ["listChanged": false]
+                    "tools": ["listChanged": true]
                 ],
                 "serverInfo": [
                     "name": Self.serverName,
                     "version": Self.serverVersion
                 ],
-                "instructions": "MiniBox Ticker is a live scrolling macOS desktop news HUD. Use ticker_post (with optional dedupe_key, details, channel, and symbol) to publish or update concise headlines, ticker_update to mutate items, ticker_channels to manage channels, and ticker_subscribe_feed to manage RSS/Atom feeds."
+                "instructions": liveInstructions
             ]
-            return .json(jsonRPCResult(id: rpcID, result: result))
+            return .immediate(.json(jsonRPCResult(id: rpcID, result: result)))
 
         case "ping":
-            return .json(jsonRPCResult(id: rpcID, result: [:]))
+            return .immediate(.json(jsonRPCResult(id: rpcID, result: [:])))
 
         case "tools/list":
-            return .json(jsonRPCResult(id: rpcID, result: ["tools": Self.toolDefinitions]))
+            return .immediate(.json(jsonRPCResult(id: rpcID, result: ["tools": allToolDefinitions()])))
 
         case "tools/call":
             guard let toolName = params["name"] as? String else {
-                return .json(jsonRPCError(id: rpcID, code: -32602, message: "Missing required param: name"))
+                return .immediate(.json(jsonRPCError(id: rpcID, code: -32602, message: "Missing required param: name")))
             }
             let args = params["arguments"] as? [String: Any] ?? [:]
-            let toolResult = executeTool(name: toolName, arguments: args)
-            return .json(jsonRPCResult(id: rpcID, result: toolResult))
+            return .toolCall(rpcID: rpcID, toolName: toolName, arguments: args)
 
         default:
-            return .json(jsonRPCError(id: rpcID, code: -32601, message: "Method not found: \(method)"))
+            return .immediate(.json(jsonRPCError(id: rpcID, code: -32601, message: "Method not found: \(method)")))
         }
     }
 
-    // MARK: - MCP Tool Execution
+    public func allToolDefinitions() -> [[String: Any]] {
+        var defs = Self.toolDefinitions
+        var seen = Set(defs.compactMap { $0["name"] as? String })
+        for tool in MiniBoxMCPRegistry.shared.tools {
+            guard seen.insert(tool.name).inserted else { continue }
+            defs.append([
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": tool.parsedInputSchema()
+            ])
+        }
+        return defs
+    }
 
-    private func executeTool(name: String, arguments: [String: Any]) -> [String: Any] {
+    // MARK: - Native MCP Tool Execution
+
+    private func executeNativeTool(name: String, arguments: [String: Any]) -> [String: Any]? {
+        let response: [String: Any]
+        let activitySummary: String
+
         switch name {
+        case "minibox_agent_instructions":
+            let format = ((arguments["format"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? "json"
+            let snapshot = TickerInstructionPackSnapshot(
+                config: config,
+                extraMCPTools: MiniBoxMCPRegistry.shared.tools
+            )
+            if format == "markdown" || format == "md" || format == "text" {
+                let md = TickerInstructionPackBuilder.claudeMarkdownSnippet(snapshot: snapshot)
+                response = mcpToolResponse(text: md, isError: false)
+                activitySummary = "Served standing instructions (markdown)"
+            } else {
+                let json = TickerInstructionPackBuilder.mcpInstructionsJSON(snapshot: snapshot)
+                response = mcpToolResponse(text: json, isError: false)
+                activitySummary = "Served standing instructions (json, \(TickerInstructionPackBuilder.allToolSummaries(extraTools: snapshot.extraTools).count) tools)"
+            }
+
         case "ticker_post":
             guard let rawText = arguments["text"] as? String,
                   !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return mcpToolResponse(text: "Error: 'text' is required and cannot be empty.", isError: true)
+                response = mcpToolResponse(text: "Error: 'text' is required and cannot be empty.", isError: true)
+                config.recordMCPActivity(toolName: name, summary: "Missing required 'text'", isError: true)
+                return response
             }
             let details = arguments["details"] as? String
             let source = (arguments["source"] as? String) ?? "MCP Agent"
@@ -326,7 +471,9 @@ public final class TickerMCPHandler {
                 ttlMinutes: ttlMinutes,
                 pinned: pinned
             ) else {
-                return mcpToolResponse(text: "Error: could not create ticker item.", isError: true)
+                response = mcpToolResponse(text: "Error: could not create ticker item.", isError: true)
+                config.recordMCPActivity(toolName: name, summary: "Failed to post item", isError: true)
+                return response
             }
 
             if config.autoShowOnIncoming {
@@ -334,13 +481,15 @@ public final class TickerMCPHandler {
             }
             onIncomingItem?(outcome.item)
 
-            return mcpToolJSONResponse([
+            response = mcpToolJSONResponse([
                 "posted": true,
                 "updated": outcome.wasUpdated,
                 "item": outcome.item.toDictionary(),
                 "active_count": store.activeItems.count,
                 "hud_visible": config.isHUDVisible
             ])
+            let verb = outcome.wasUpdated ? "Updated" : "Posted"
+            activitySummary = "\(verb) [\(outcome.item.priority.rawValue)] #\(outcome.item.channel): \(truncatedSummary(outcome.item.text))"
 
         case "ticker_update":
             let rawID = (arguments["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,14 +498,18 @@ public final class TickerMCPHandler {
             var parsedUUID: UUID?
             if let rawID, !rawID.isEmpty {
                 guard let uuid = UUID(uuidString: rawID) else {
-                    return mcpToolResponse(text: "Error: 'id' must be a valid UUID.", isError: true)
+                    response = mcpToolResponse(text: "Error: 'id' must be a valid UUID.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Invalid UUID", isError: true)
+                    return response
                 }
                 parsedUUID = uuid
             }
 
             let dedupeKey = (rawDedupeKey?.isEmpty == false) ? rawDedupeKey : nil
             guard parsedUUID != nil || dedupeKey != nil else {
-                return mcpToolResponse(text: "Error: 'id' (UUID) or 'dedupe_key' is required.", isError: true)
+                response = mcpToolResponse(text: "Error: 'id' (UUID) or 'dedupe_key' is required.", isError: true)
+                config.recordMCPActivity(toolName: name, summary: "Missing id or dedupe_key", isError: true)
+                return response
             }
 
             let text = arguments["text"] as? String
@@ -380,14 +533,17 @@ public final class TickerMCPHandler {
                 pinned: pinned,
                 isRead: isRead
             ) else {
-                return mcpToolResponse(text: "Item not found on board.", isError: true)
+                response = mcpToolResponse(text: "Item not found on board.", isError: true)
+                config.recordMCPActivity(toolName: name, summary: "Item not found", isError: true)
+                return response
             }
 
-            return mcpToolJSONResponse([
+            response = mcpToolJSONResponse([
                 "updated": true,
                 "item": updated.toDictionary(),
                 "active_count": store.activeItems.count
             ])
+            activitySummary = "Updated: \(truncatedSummary(updated.text))"
 
         case "ticker_list":
             let includeExpired = (arguments["include_expired"] as? Bool) ?? false
@@ -404,11 +560,12 @@ public final class TickerMCPHandler {
                 candidates = candidates.filter { $0.channel == normalizedChannel }
             }
             let slice = Array(candidates.prefix(limit))
-            return mcpToolJSONResponse([
+            response = mcpToolJSONResponse([
                 "count": slice.count,
                 "hud_visible": config.isHUDVisible,
                 "items": slice.map { $0.toDictionary() }
             ])
+            activitySummary = "Returned \(slice.count) active item(s)"
 
         case "ticker_dismiss":
             let rawID = (arguments["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -416,32 +573,40 @@ public final class TickerMCPHandler {
 
             if let rawID, !rawID.isEmpty {
                 guard let uuid = UUID(uuidString: rawID) else {
-                    return mcpToolResponse(text: "Error: valid UUID 'id' is required.", isError: true)
+                    response = mcpToolResponse(text: "Error: valid UUID 'id' is required.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Invalid UUID", isError: true)
+                    return response
                 }
                 let removed = store.dismiss(id: uuid)
                 if !removed {
-                    return mcpToolResponse(text: "Item \(rawID) not found on board.", isError: true)
+                    response = mcpToolResponse(text: "Item \(rawID) not found on board.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Item not found", isError: true)
+                    return response
                 }
-                return mcpToolJSONResponse([
+                response = mcpToolJSONResponse([
                     "dismissed": true,
                     "id": uuid.uuidString,
                     "active_count": store.activeItems.count
                 ])
-            }
-
-            if let key = rawDedupeKey, !key.isEmpty {
+                activitySummary = "Dismissed item \(uuid.uuidString.prefix(8))"
+            } else if let key = rawDedupeKey, !key.isEmpty {
                 let removed = store.dismiss(dedupeKey: key)
                 if !removed {
-                    return mcpToolResponse(text: "Item with dedupe_key '\(key)' not found on board.", isError: true)
+                    response = mcpToolResponse(text: "Item with dedupe_key '\(key)' not found on board.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Key '\(key)' not found", isError: true)
+                    return response
                 }
-                return mcpToolJSONResponse([
+                response = mcpToolJSONResponse([
                     "dismissed": true,
                     "dedupe_key": key,
                     "active_count": store.activeItems.count
                 ])
+                activitySummary = "Dismissed key '\(key)'"
+            } else {
+                response = mcpToolResponse(text: "Error: valid UUID 'id' or 'dedupe_key' is required.", isError: true)
+                config.recordMCPActivity(toolName: name, summary: "Missing id or dedupe_key", isError: true)
+                return response
             }
-
-            return mcpToolResponse(text: "Error: valid UUID 'id' or 'dedupe_key' is required.", isError: true)
 
         case "ticker_clear":
             let keepPinned = (arguments["keep_pinned"] as? Bool) ?? false
@@ -456,57 +621,69 @@ public final class TickerMCPHandler {
             if let targetChannel {
                 payload["channel"] = TickerItem.normalizeChannel(targetChannel)
             }
-            return mcpToolJSONResponse(payload)
+            response = mcpToolJSONResponse(payload)
+            activitySummary = "Cleared \(removed) item(s)"
 
         case "ticker_channels":
             let action = ((arguments["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? "list"
             switch action {
             case "", "list":
-                return mcpToolJSONResponse([
+                response = mcpToolJSONResponse([
                     "action": "list",
                     "channels": channelsPayload(),
                     "muted_channels": Array(config.mutedChannels).sorted()
                 ])
+                activitySummary = "Listed channels"
 
             case "mute", "unmute":
                 guard let rawChannel = arguments["channel"] as? String,
                       !rawChannel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return mcpToolResponse(text: "Error: 'channel' is required for action '\(action)'.", isError: true)
+                    response = mcpToolResponse(text: "Error: 'channel' is required for action '\(action)'.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Missing channel", isError: true)
+                    return response
                 }
                 let normalized = TickerItem.normalizeChannel(rawChannel)
                 config.setChannelMuted(normalized, muted: action == "mute")
-                return mcpToolJSONResponse([
+                response = mcpToolJSONResponse([
                     "action": action,
                     "channel": normalized,
                     "muted": config.isChannelMuted(normalized),
                     "channels": channelsPayload(),
                     "muted_channels": Array(config.mutedChannels).sorted()
                 ])
+                activitySummary = "\(action.capitalized) #\(normalized)"
 
             default:
-                return mcpToolResponse(text: "Error: unsupported action '\(action)'. Expected 'list', 'mute', or 'unmute'.", isError: true)
+                response = mcpToolResponse(text: "Error: unsupported action '\(action)'. Expected 'list', 'mute', or 'unmute'.", isError: true)
+                config.recordMCPActivity(toolName: name, summary: "Unsupported action '\(action)'", isError: true)
+                return response
             }
 
         case "ticker_subscribe_feed":
             let action = ((arguments["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? "list"
             switch action {
             case "", "list":
-                return mcpToolJSONResponse([
+                response = mcpToolJSONResponse([
                     "action": "list",
                     "count": store.feeds.count,
                     "feeds": store.feeds.map { $0.toDictionary() }
                 ])
+                activitySummary = "Listed \(store.feeds.count) feed(s)"
 
             case "add":
                 guard let rawName = arguments["name"] as? String,
                       !rawName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return mcpToolResponse(text: "Error: 'name' is required to add a feed.", isError: true)
+                    response = mcpToolResponse(text: "Error: 'name' is required to add a feed.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Missing feed name", isError: true)
+                    return response
                 }
                 guard let rawURL = arguments["url"] as? String,
                       let parsedURL = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
                       let scheme = parsedURL.scheme?.lowercased(),
                       ["http", "https"].contains(scheme) else {
-                    return mcpToolResponse(text: "Error: valid http/https 'url' is required to add a feed.", isError: true)
+                    response = mcpToolResponse(text: "Error: valid http/https 'url' is required to add a feed.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Invalid feed url", isError: true)
+                    return response
                 }
                 let channel = (arguments["channel"] as? String) ?? "news"
                 let refreshMinutes = intValue(arguments["refresh_minutes"]) ?? 15
@@ -520,46 +697,57 @@ public final class TickerMCPHandler {
                     maxItems: maxItems
                 )
                 let saved = store.addFeed(subscription)
-                return mcpToolJSONResponse([
+                response = mcpToolJSONResponse([
                     "action": "add",
                     "subscribed": true,
                     "feed": saved.toDictionary(),
                     "feed_count": store.feeds.count
                 ])
+                activitySummary = "Subscribed feed '\(saved.name)'"
 
             case "remove":
                 guard let rawID = arguments["id"] as? String,
                       let uuid = UUID(uuidString: rawID.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    return mcpToolResponse(text: "Error: valid UUID 'id' is required to remove a feed.", isError: true)
+                    response = mcpToolResponse(text: "Error: valid UUID 'id' is required to remove a feed.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Invalid feed UUID", isError: true)
+                    return response
                 }
                 let removed = store.removeFeed(id: uuid)
                 if !removed {
-                    return mcpToolResponse(text: "Feed \(rawID) not found.", isError: true)
+                    response = mcpToolResponse(text: "Feed \(rawID) not found.", isError: true)
+                    config.recordMCPActivity(toolName: name, summary: "Feed not found", isError: true)
+                    return response
                 }
-                return mcpToolJSONResponse([
+                response = mcpToolJSONResponse([
                     "action": "remove",
                     "removed": true,
                     "id": uuid.uuidString,
                     "feed_count": store.feeds.count
                 ])
+                activitySummary = "Removed feed \(uuid.uuidString.prefix(8))"
 
             default:
-                return mcpToolResponse(text: "Error: unsupported action '\(action)'. Expected 'list', 'add', or 'remove'.", isError: true)
+                response = mcpToolResponse(text: "Error: unsupported action '\(action)'. Expected 'list', 'add', or 'remove'.", isError: true)
+                config.recordMCPActivity(toolName: name, summary: "Unsupported action '\(action)'", isError: true)
+                return response
             }
 
         case "ticker_set_visible":
             guard let visible = arguments["visible"] as? Bool else {
-                return mcpToolResponse(text: "Error: boolean 'visible' is required.", isError: true)
+                response = mcpToolResponse(text: "Error: boolean 'visible' is required.", isError: true)
+                config.recordMCPActivity(toolName: name, summary: "Missing boolean 'visible'", isError: true)
+                return response
             }
             config.isHUDVisible = visible
             onSetHUDVisible?(visible)
-            return mcpToolJSONResponse([
+            response = mcpToolJSONResponse([
                 "hud_visible": visible,
                 "active_count": store.activeItems.count
             ])
+            activitySummary = visible ? "Showed HUD" : "Hid HUD"
 
         case "ticker_status":
-            return mcpToolJSONResponse([
+            response = mcpToolJSONResponse([
                 "service": Self.serverName,
                 "version": Self.serverVersion,
                 "hud_visible": config.isHUDVisible,
@@ -573,15 +761,63 @@ public final class TickerMCPHandler {
                 "channels": store.distinctChannels,
                 "muted_channels": Array(config.mutedChannels).sorted(),
                 "feed_count": store.feeds.count,
+                "tool_count": allToolDefinitions().count,
                 "port": config.mcpPort
             ])
+            activitySummary = "Read hub status"
 
         default:
-            return mcpToolResponse(text: "Unknown tool: \(name)", isError: true)
+            return nil
         }
+
+        let isError = (response["isError"] as? Bool) ?? false
+        config.recordMCPActivity(toolName: name, summary: activitySummary, isError: isError)
+        return response
+    }
+
+    private func summarizeBridgeResult(toolName: String, args: [String: Any], resultText: String, isError: Bool) -> String {
+        if isError {
+            return truncatedSummary(resultText)
+        }
+        if let firstStringArg = args.values.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) {
+            return truncatedSummary(firstStringArg)
+        }
+        return truncatedSummary(resultText.isEmpty ? "Completed \(toolName)" : resultText)
+    }
+
+    private func truncatedSummary(_ text: String, maxLength: Int = 88) -> String {
+        let singleLine = text
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard singleLine.count > maxLength else { return singleLine }
+        return String(singleLine.prefix(maxLength - 1)) + "…"
     }
 
     // MARK: - REST Helpers
+
+    private func handleRESTGetInstructions(_ request: TickerHTTPRequest) -> TickerHTTPResponse {
+        let snapshot = TickerInstructionPackSnapshot(
+            config: config,
+            extraMCPTools: MiniBoxMCPRegistry.shared.tools
+        )
+        let query = request.path.split(separator: "?", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+        let accept = (request.headers["accept"] ?? "").lowercased()
+        let wantsPlainText = query.contains("format=text")
+            || query.contains("format=markdown")
+            || query.contains("format=md")
+            || (accept.contains("text/plain") && !accept.contains("application/json"))
+
+        config.recordMCPActivity(
+            toolName: "GET /api/v1/instructions",
+            summary: wantsPlainText ? "Fetched standing instructions (text)" : "Fetched standing instructions (json)",
+            isError: false
+        )
+
+        if wantsPlainText {
+            return .text(TickerInstructionPackBuilder.claudeMarkdownSnippet(snapshot: snapshot))
+        }
+        return .json(TickerInstructionPackBuilder.mcpInstructionsPayload(snapshot: snapshot))
+    }
 
     private func handleRESTPostItem(body: Data) -> TickerHTTPResponse {
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
@@ -621,6 +857,11 @@ public final class TickerMCPHandler {
             onSetHUDVisible?(true)
         }
         onIncomingItem?(outcome.item)
+        config.recordMCPActivity(
+            toolName: "POST /api/items",
+            summary: "[\(outcome.item.priority.rawValue)] #\(outcome.item.channel): \(truncatedSummary(outcome.item.text))",
+            isError: false
+        )
 
         let statusCode = outcome.wasUpdated ? 200 : 201
         let statusText = outcome.wasUpdated ? "OK" : "Created"
@@ -731,6 +972,20 @@ public final class TickerMCPHandler {
     // MARK: - Tool Schemas & JSON-RPC Helpers
 
     public static let toolDefinitions: [[String: Any]] = [
+        [
+            "name": "minibox_agent_instructions",
+            "description": "Read the user's live standing rules for MiniBox Ticker & AI Agent notifications (topics of interest, breaking vs urgent vs normal criteria, preferred channels, language/style, and the full catalog of connected MiniBox MCP Hub tools).",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "format": [
+                        "type": "string",
+                        "enum": ["json", "markdown"],
+                        "description": "Response format: 'json' (default structured payload) or 'markdown' (concise CLAUDE.md/AGENTS.md block)."
+                    ]
+                ]
+            ]
+        ],
         [
             "name": "ticker_post",
             "description": "Post a news headline, status update, or alert onto the user's live scrolling macOS desktop Ticker HUD. Provide dedupe_key to upsert an existing live item in place.",

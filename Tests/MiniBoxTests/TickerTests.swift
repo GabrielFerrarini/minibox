@@ -665,6 +665,254 @@ struct TickerTests {
         #expect(reloaded.customWidth == 960)
     }
 
+    @Test("TickerConfigStore persists standing AI agentInstructions and caps recentMCPActivity ring buffer")
+    @MainActor
+    func configStorePersistsAgentInstructionsAndActivity() throws {
+        let suiteName = "com.tiago.minibox.ticker.agents.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = TickerConfigStore(defaults: defaults)
+        var custom = TickerAgentInstructions.preset(.urgentAlerts)
+        custom.preset = .custom
+        custom.topicsOfInterest = "Production incidents, Swift builds, AI frontier drops"
+        custom.urgentCriteria = "Use breaking ONLY when blocked waiting for approval."
+        custom.preferredChannels = "alerts, agents, builds"
+        custom.languageAndStyle = "Short pt-BR headline (<80 chars) + rich details"
+        custom.customNotes = "Never duplicate; always pass dedupe_key."
+        config.agentInstructions = custom
+
+        // Reload fresh instance from same UserDefaults suite
+        let reloaded = TickerConfigStore(defaults: defaults)
+        #expect(reloaded.agentInstructions == custom)
+        #expect(reloaded.agentInstructions.channelList == ["alerts", "agents", "builds"])
+
+        // Ring buffer caps at 25 entries, newest first
+        for i in 1...30 {
+            config.recordMCPActivity(toolName: "tool_\(i)", summary: "Call \(i)", isError: i == 30)
+        }
+        #expect(config.recentMCPActivity.count == TickerConfigStore.maxRecentMCPActivity)
+        #expect(config.recentMCPActivity.first?.toolName == "tool_30")
+        #expect(config.recentMCPActivity.first?.isError == true)
+        #expect(config.recentMCPActivity.last?.toolName == "tool_6")
+    }
+
+    @Test("TickerInstructionPackBuilder generates CLAUDE.md block, universal prompt, and curl webhook with Bearer auth")
+    @MainActor
+    func instructionPackBuilderGeneration() throws {
+        let suiteName = "com.tiago.minibox.ticker.pack.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = TickerConfigStore(defaults: defaults)
+        config.agentInstructions = TickerAgentInstructions(
+            preset: .custom,
+            topicsOfInterest: "Deploys, PR reviews, AI launches",
+            urgentCriteria: "Use breaking for production outages or blocked agents.",
+            preferredChannels: "alerts, deploy, agents",
+            languageAndStyle: "Concise 1-line headline (<90 chars) with details & dedupe_key.",
+            customNotes: "Dismiss alerts once resolved."
+        )
+        config.requireAuthToken = false
+
+        let extraTool = MiniBoxMCPTool(
+            name: "digest_enqueue_test",
+            ownerAppID: "digest",
+            description: "Queue an article into Digest",
+            inputSchemaJSON: #"{"type":"object","properties":{"text":{"type":"string"}}}"#
+        ) { _ in ("ok", false) }
+
+        let claudeMD = TickerInstructionPackBuilder.claudeMarkdownSnippet(config: config, extraMCPTools: [extraTool])
+        #expect(claudeMD.contains("## MiniBox Desktop Ticker & Agent Bridge"))
+        #expect(claudeMD.contains("Deploys, PR reviews, AI launches"))
+        #expect(claudeMD.contains("Dismiss alerts once resolved."))
+        #expect(claudeMD.contains("minibox_agent_instructions"))
+        #expect(claudeMD.contains("digest_enqueue_test"))
+
+        let universal = TickerInstructionPackBuilder.universalSystemPrompt(config: config, extraMCPTools: [extraTool])
+        #expect(universal.contains(config.mcpEndpointURL))
+        #expect(universal.contains(config.restEndpointURL))
+        #expect(universal.contains(config.instructionsEndpointURL))
+        #expect(universal.contains("Deploys, PR reviews, AI launches"))
+        #expect(universal.contains("digest_enqueue_test"))
+
+        let curlNoAuth = TickerInstructionPackBuilder.curlUrgentExample(config: config)
+        #expect(curlNoAuth.contains(config.restEndpointURL))
+        #expect(curlNoAuth.contains(#""priority":"breaking""#))
+        #expect(curlNoAuth.contains("dedupe_key"))
+        #expect(!curlNoAuth.contains("Authorization: Bearer"))
+
+        // Enable Bearer auth -> curl & MCP JSON automatically include Bearer token header
+        config.requireAuthToken = true
+        let curlWithAuth = TickerInstructionPackBuilder.curlUrgentExample(config: config)
+        #expect(curlWithAuth.contains("Authorization: Bearer \(config.authToken)"))
+
+        let mcpJSON = TickerInstructionPackBuilder.mcpConfigJSON(config: config)
+        #expect(mcpJSON.contains("minibox-mcp-hub"))
+        #expect(mcpJSON.contains("Bearer \(config.authToken)"))
+    }
+
+    @Test("TickerMCPHandler exposes minibox_agent_instructions and dynamically bridges MiniBoxMCPRegistry tools")
+    @MainActor
+    func unifiedMCPHubBridgesRegistryAndInstructions() async throws {
+        let suiteName = "com.tiago.minibox.ticker.hub.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-hub-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let customToolName = "custom_hub_bridge_\(UUID().uuidString.prefix(8))"
+        MiniBoxMCPRegistry.shared.register(
+            MiniBoxMCPTool(
+                name: customToolName,
+                ownerAppID: "prism",
+                description: "Synthetic bridged tool for MCP Hub verification",
+                inputSchemaJSON: #"{"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]}"#
+            ) { rawArgs in
+                let args = MiniBoxMCPRegistry.decodeArguments(rawArgs)
+                let prompt = (args["prompt"] as? String) ?? ""
+                return (#"{"bridged":true,"echo":"\#(prompt)"}"#, false)
+            }
+        )
+        defer { MiniBoxMCPRegistry.shared.unregister(name: customToolName) }
+
+        let config = TickerConfigStore(defaults: defaults)
+        config.agentInstructions.topicsOfInterest = "Unified Hub Topic Verification"
+        let store = TickerStore(storageURL: tempURL)
+        let handler = TickerMCPHandler(store: store, config: config)
+
+        // 1. initialize reports unified serverName = minibox-mcp-hub
+        let initResp = await handler.handleAsync(try makeJSONRequest(method: "POST", path: "/mcp", body: [
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "initialize",
+            "params": ["protocolVersion": "2025-03-26"]
+        ]))
+        #expect(initResp.statusCode == 200)
+        let initJSON = try #require(JSONSerialization.jsonObject(with: initResp.body) as? [String: Any])
+        let initResult = try #require(initJSON["result"] as? [String: Any])
+        let serverInfo = try #require(initResult["serverInfo"] as? [String: Any])
+        #expect(serverInfo["name"] as? String == "minibox-mcp-hub")
+
+        // 2. tools/list includes native ticker_*, minibox_agent_instructions, AND bridged registry tool
+        let listResp = await handler.handleAsync(try makeJSONRequest(method: "POST", path: "/mcp", body: [
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/list"
+        ]))
+        let listJSON = try #require(JSONSerialization.jsonObject(with: listResp.body) as? [String: Any])
+        let listResult = try #require(listJSON["result"] as? [String: Any])
+        let tools = try #require(listResult["tools"] as? [[String: Any]])
+        let toolNames = Set(tools.compactMap { $0["name"] as? String })
+        #expect(toolNames.contains("ticker_post"))
+        #expect(toolNames.contains("minibox_agent_instructions"))
+        #expect(toolNames.contains(customToolName))
+
+        // 3. tools/call -> minibox_agent_instructions returns live standing rules + bridged tool
+        let insCall = try callMCPTool(handler: handler, id: 102, name: "minibox_agent_instructions", arguments: [:])
+        #expect(insCall.isError == false)
+        #expect(insCall.payload["service"] as? String == "minibox-mcp-hub")
+        let standing = try #require(insCall.payload["standing_instructions"] as? [String: Any])
+        #expect(standing["topics_of_interest"] as? String == "Unified Hub Topic Verification")
+        let availableTools = try #require(insCall.payload["available_tools"] as? [[String: Any]])
+        #expect(availableTools.contains(where: { $0["name"] as? String == customToolName }))
+
+        // 4. tools/call -> bridged MiniBoxMCPRegistry tool via handleAsync
+        let bridgeReq = try makeJSONRequest(method: "POST", path: "/mcp", body: [
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": [
+                "name": customToolName,
+                "arguments": ["prompt": "hello-minibox-hub"]
+            ]
+        ])
+        let bridgeResp = await handler.handleAsync(bridgeReq)
+        #expect(bridgeResp.statusCode == 200)
+        let bridgeRPC = try #require(JSONSerialization.jsonObject(with: bridgeResp.body) as? [String: Any])
+        let bridgeResult = try #require(bridgeRPC["result"] as? [String: Any])
+        #expect((bridgeResult["isError"] as? Bool) == false)
+        let bridgeContent = try #require(bridgeResult["content"] as? [[String: Any]])
+        let bridgeText = try #require(bridgeContent.first?["text"] as? String)
+        let bridgePayload = try #require(JSONSerialization.jsonObject(with: Data(bridgeText.utf8)) as? [String: Any])
+        #expect(bridgePayload["bridged"] as? Bool == true)
+        #expect(bridgePayload["echo"] as? String == "hello-minibox-hub")
+
+        // Activity log recorded both calls
+        #expect(config.recentMCPActivity.contains(where: { $0.toolName == "minibox_agent_instructions" }))
+        #expect(config.recentMCPActivity.contains(where: { $0.toolName == customToolName && !$0.isError }))
+    }
+
+    @Test("GET /api/v1/instructions returns 200 with standing instructions and respects Bearer auth")
+    @MainActor
+    func restInstructionsEndpointAndAuth() throws {
+        let suiteName = "com.tiago.minibox.ticker.instructions.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-ins-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let config = TickerConfigStore(defaults: defaults)
+        config.agentInstructions.topicsOfInterest = "Live REST Standing Rules Check"
+        let store = TickerStore(storageURL: tempURL)
+        let handler = TickerMCPHandler(store: store, config: config)
+
+        // JSON response without auth
+        let jsonResp = handler.handle(TickerHTTPRequest(method: "GET", path: "/api/v1/instructions"))
+        #expect(jsonResp.statusCode == 200)
+        let jsonBody = try #require(JSONSerialization.jsonObject(with: jsonResp.body) as? [String: Any])
+        let standing = try #require(jsonBody["standing_instructions"] as? [String: Any])
+        #expect(standing["topics_of_interest"] as? String == "Live REST Standing Rules Check")
+
+        // Plain-text markdown response
+        let textResp = handler.handle(TickerHTTPRequest(method: "GET", path: "/api/v1/instructions?format=text"))
+        #expect(textResp.statusCode == 200)
+        #expect(textResp.contentType.contains("text/plain"))
+        let textStr = try #require(String(data: textResp.body, encoding: .utf8))
+        #expect(textStr.contains("Live REST Standing Rules Check"))
+
+        // Enforces Bearer auth when enabled
+        config.requireAuthToken = true
+        let unauthResp = handler.handle(TickerHTTPRequest(method: "GET", path: "/api/v1/instructions"))
+        #expect(unauthResp.statusCode == 401)
+
+        let authResp = handler.handle(TickerHTTPRequest(
+            method: "GET",
+            path: "/api/v1/instructions",
+            headers: ["Authorization": "Bearer \(config.authToken)"]
+        ))
+        #expect(authResp.statusCode == 200)
+    }
+
+    @Test("TickerMiniApp registers MiniBoxCommandSearch provider returning active headlines and quick actions")
+    @MainActor
+    func commandSearchProviderIntegration() throws {
+        let suiteName = "com.tiago.minibox.ticker.search.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-search-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = TickerStore(storageURL: tempURL)
+        let config = TickerConfigStore(defaults: defaults)
+        let app = TickerMiniApp(store: store, config: config, startServerAutomatically: false)
+        store.post(text: "Canary #999 deployed cleanly", source: "CI", channel: "deploy", priority: .urgent)
+
+        let headlineMatches = MiniBoxCommandSearch.shared.search(query: "Canary #999")
+        #expect(headlineMatches.contains(where: { $0.category == .ticker && $0.title.contains("Canary #999") }))
+
+        let actionMatches = MiniBoxCommandSearch.shared.search(query: "AI Agents Studio")
+        let studioAction = try #require(actionMatches.first(where: { $0.id == "ticker.action.open-agents-studio" }))
+        studioAction.perform()
+        #expect(app.config.activeTab == .agents)
+    }
+
     @MainActor
     private func callMCPTool(
         handler: TickerMCPHandler,

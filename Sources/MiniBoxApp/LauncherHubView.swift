@@ -11,6 +11,7 @@ private enum HubDestination: Hashable {
 struct LauncherHubView: View {
     let registry: MiniAppRegistry
     let onOpenSettings: () -> Void
+    let onOpenCommandPalette: () -> Void
     let onPopOutTool: (any MiniApp) -> Void
 
     @Bindable private var snapShotStorage = SnapShotStorage.shared
@@ -18,6 +19,7 @@ struct LauncherHubView: View {
     @State private var hasScreenPermission = Permissions.hasScreenRecordingPermission
     @State private var hoveredShotID: String?
     @State private var thumbCache: [String: NSImage] = [:]
+    @State private var isHoveringSearch = false
     @State private var isHoveringPrefs = false
     @State private var isHoveringPermission = false
 
@@ -72,7 +74,12 @@ struct LauncherHubView: View {
             }
             .padding(.top, 38)
             .padding(.horizontal, 16)
-            .padding(.bottom, 18)
+            .padding(.bottom, 12)
+
+            // Quick Command Palette trigger (⌘K in Hub, ⌘⇧K system-wide)
+            sidebarSearchTrigger
+                .padding(.horizontal, 10)
+                .padding(.bottom, 14)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -180,6 +187,53 @@ struct LauncherHubView: View {
             .padding(10)
         }
         .background(VisualEffectBlur(material: .sidebar, blendingMode: .behindWindow))
+    }
+
+    private var sidebarSearchTrigger: some View {
+        let hotkeyLabel = registry.hotkey(
+            forActionID: MiniBoxCommandSearch.openPaletteActionID,
+            defaultHotkey: .cmdShiftK
+        )?.displayString ?? "⌘⇧K"
+
+        return Button {
+            onOpenCommandPalette()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(isHoveringSearch ? MiniBoxTheme.vermilion : Color.secondary)
+
+                Text("Search")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isHoveringSearch ? Color.primary : Color.secondary)
+
+                Spacer(minLength: 4)
+
+                KeycapPill(hotkeyLabel, compact: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                    .fill(isHoveringSearch ? MiniBoxTheme.subtleHover : MiniBoxTheme.subtleFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                    .strokeBorder(
+                        isHoveringSearch ? MiniBoxTheme.hairlineStrong : MiniBoxTheme.hairline,
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("k", modifiers: .command)
+        .onHover { hovering in
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                isHoveringSearch = hovering
+            }
+        }
+        .help("Open Command Palette (⌘K in Hub · \(hotkeyLabel) anywhere)")
     }
 
     private func sidebarSectionHeader(_ title: String) -> some View {

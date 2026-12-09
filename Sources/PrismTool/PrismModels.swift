@@ -37,256 +37,10 @@ public enum PrismTier: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
-public enum PrismBackend: String, CaseIterable, Identifiable, Codable, Sendable {
-    // Cloud APIs
-    case openAI = "openai"
-    case anthropic = "anthropic"
-    case gemini = "gemini"
-    case openRouter = "openrouter"
-    // Local Servers
-    case splashLocal = "splash"
-    case ollama = "ollama"
-    case lmStudio = "lmstudio"
-    // CLI Harnesses (MCP-capable)
-    case codexCLI = "codex"
-    case claudeCLI = "claude"
-    case piCLI = "pi"
-    // Custom
-    case openAICompatible = "openai_http"
-    case customCLI = "custom_cli"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .openAI: return "OpenAI API"
-        case .anthropic: return "Anthropic API (Claude)"
-        case .gemini: return "Google Gemini API"
-        case .openRouter: return "OpenRouter API"
-        case .splashLocal: return "Splash Local (127.0.0.1:8000)"
-        case .ollama: return "Ollama Local (127.0.0.1:11434)"
-        case .lmStudio: return "LM Studio Local (127.0.0.1:1234)"
-        case .codexCLI: return "Codex CLI (MCP)"
-        case .claudeCLI: return "Claude Code CLI (MCP)"
-        case .piCLI: return "Pi CLI"
-        case .openAICompatible: return "Custom OpenAI-Compatible HTTP"
-        case .customCLI: return "Custom CLI Harness"
-        }
-    }
-
-    public var shortName: String {
-        switch self {
-        case .openAI: return "OpenAI"
-        case .anthropic: return "Anthropic"
-        case .gemini: return "Gemini"
-        case .openRouter: return "OpenRouter"
-        case .splashLocal: return "Splash"
-        case .ollama: return "Ollama"
-        case .lmStudio: return "LM Studio"
-        case .codexCLI: return "Codex"
-        case .claudeCLI: return "Claude"
-        case .piCLI: return "Pi"
-        case .openAICompatible: return "HTTP"
-        case .customCLI: return "CLI"
-        }
-    }
-
-    public var defaultModel: String {
-        switch self {
-        case .openAI: return "gpt-4.1-mini"
-        case .anthropic: return "claude-sonnet-4-5"
-        case .gemini: return "gemini-2.5-flash"
-        case .openRouter: return "anthropic/claude-sonnet-4.5"
-        case .splashLocal: return "auto"
-        case .ollama: return "qwen3:8b"
-        case .lmStudio: return "auto"
-        case .codexCLI: return "gpt-6-luna"
-        case .claudeCLI: return "claude-haiku-5-5"
-        case .piCLI: return "default"
-        case .openAICompatible: return "auto"
-        case .customCLI: return "default"
-        }
-    }
-
-    public var defaultEndpointURL: String {
-        switch self {
-        case .openAI: return MiniBoxAIKeyProvider.openAI.defaultBaseURL
-        case .anthropic: return MiniBoxAIKeyProvider.anthropic.defaultBaseURL
-        case .gemini: return MiniBoxAIKeyProvider.gemini.defaultBaseURL
-        case .openRouter: return MiniBoxAIKeyProvider.openRouter.defaultBaseURL
-        case .splashLocal: return "http://127.0.0.1:8000/v1"
-        case .ollama: return "http://127.0.0.1:11434/v1"
-        case .lmStudio: return "http://127.0.0.1:1234/v1"
-        case .openAICompatible: return "https://api.openai.com/v1"
-        case .codexCLI, .claudeCLI, .piCLI, .customCLI: return ""
-        }
-    }
-
-    public var defaultAPIKeyEnvVar: String {
-        vaultProvider?.defaultEnvVar ?? ""
-    }
-
-    public var vaultProvider: MiniBoxAIKeyProvider? {
-        switch self {
-        case .openAI: return .openAI
-        case .anthropic: return .anthropic
-        case .gemini: return .gemini
-        case .openRouter: return .openRouter
-        default: return nil
-        }
-    }
-
-    public var usesHTTP: Bool {
-        switch self {
-        case .openAI, .anthropic, .gemini, .openRouter, .splashLocal, .ollama, .lmStudio, .openAICompatible:
-            return true
-        case .codexCLI, .claudeCLI, .piCLI, .customCLI:
-            return false
-        }
-    }
-
-    public var isLocal: Bool {
-        switch self {
-        case .splashLocal, .ollama, .lmStudio:
-            return true
-        default:
-            return false
-        }
-    }
-
-    public var requiresAPIKey: Bool {
-        switch self {
-        case .openAI, .anthropic, .gemini, .openRouter:
-            return true
-        default:
-            return false
-        }
-    }
-
-    public var suggestedModels: [String] {
-        switch self {
-        case .openAI:
-            return ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "o4-mini"]
-        case .anthropic:
-            return ["claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-1"]
-        case .gemini:
-            return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
-        case .openRouter:
-            return ["anthropic/claude-sonnet-4.5", "openai/gpt-4.1-mini", "google/gemini-2.5-flash"]
-        case .splashLocal:
-            return ["auto", "OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M"]
-        case .ollama:
-            return ["qwen3:8b", "llama3.2", "gemma3:12b", "auto"]
-        case .lmStudio:
-            return ["auto"]
-        case .codexCLI:
-            return ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]
-        case .claudeCLI:
-            return ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
-        case .piCLI:
-            return ["default", "splash/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M"]
-        case .openAICompatible:
-            return ["auto", "gpt-4.1-mini"]
-        case .customCLI:
-            return ["default"]
-        }
-    }
-}
-
-public enum PrismEffort: String, CaseIterable, Identifiable, Codable, Sendable {
-    case off
-    case low
-    case medium
-    case high
-    case xhigh
-
-    public var id: String { rawValue }
-
-    public var label: String {
-        switch self {
-        case .off: return "Off"
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
-        case .xhigh: return "XHigh"
-        }
-    }
-}
-
-public struct PrismProfile: Codable, Equatable, Hashable, Sendable, Identifiable {
-    public var id: String { "\(backend.rawValue):\(model):\(effort.rawValue)" }
-    public var backend: PrismBackend
-    public var model: String
-    public var effort: PrismEffort
-    public var endpointURL: String
-    public var apiKeyEnvVar: String
-    public var apiKey: String
-    public var customCommand: String
-    public var timeoutSeconds: Int
-
-    public init(
-        backend: PrismBackend,
-        model: String? = nil,
-        effort: PrismEffort = .low,
-        endpointURL: String? = nil,
-        apiKeyEnvVar: String? = nil,
-        apiKey: String = "",
-        customCommand: String = "",
-        timeoutSeconds: Int = 90
-    ) {
-        self.backend = backend
-        self.model = model ?? backend.defaultModel
-        self.effort = effort
-        self.endpointURL = endpointURL ?? backend.defaultEndpointURL
-        self.apiKeyEnvVar = apiKeyEnvVar ?? backend.defaultAPIKeyEnvVar
-        self.apiKey = apiKey
-        self.customCommand = customCommand
-        self.timeoutSeconds = timeoutSeconds
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case backend, model, effort, endpointURL, apiKeyEnvVar, apiKey, customCommand, timeoutSeconds
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let backend = try c.decode(PrismBackend.self, forKey: .backend)
-        self.backend = backend
-        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? backend.defaultModel
-        self.effort = try c.decodeIfPresent(PrismEffort.self, forKey: .effort) ?? .low
-        self.endpointURL = try c.decodeIfPresent(String.self, forKey: .endpointURL) ?? backend.defaultEndpointURL
-        self.apiKeyEnvVar = try c.decodeIfPresent(String.self, forKey: .apiKeyEnvVar) ?? backend.defaultAPIKeyEnvVar
-        self.apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
-        self.customCommand = try c.decodeIfPresent(String.self, forKey: .customCommand) ?? ""
-        self.timeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .timeoutSeconds) ?? 90
-    }
-
-    /// Returns the effective base URL, falling back to the backend's canonical endpoint if left blank.
-    public var resolvedEndpointURL: String {
-        let trimmed = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let raw = trimmed.isEmpty ? backend.defaultEndpointURL : trimmed
-        return raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    }
-
-    /// Resolves the API key via inline override -> custom env var -> shared MiniBoxAIKeyVault -> default provider env var.
-    public func resolvedAPIKey(
-        defaults: UserDefaults = .standard,
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> String? {
-        MiniBoxAIKeyVault.resolveKey(
-            for: backend.vaultProvider,
-            inlineKey: apiKey,
-            customEnvVar: apiKeyEnvVar,
-            defaults: defaults,
-            environment: environment
-        )
-    }
-
-    public var badgeLabel: String {
-        let modelShort = model == "auto" ? (backend.isLocal ? "Local" : "Auto") : (model.split(separator: "/").last.map(String.init) ?? model)
-        return "\(backend.shortName) · \(modelShort) · \(effort.label)"
-    }
-}
+// Typealiases unifying PrismTool with MiniBoxCore's shared multi-provider AI layer (Rule R01/R02).
+public typealias PrismBackend = MiniBoxAIBackend
+public typealias PrismEffort = MiniBoxAIEffort
+public typealias PrismProfile = MiniBoxAIProfile
 
 public struct PrismRoutingTable: Codable, Equatable, Sendable {
     public var summary: PrismProfile
@@ -722,6 +476,8 @@ public struct PrismExecutionResult: Equatable, Sendable {
     public let totalMs: Int
     public let profile: PrismProfile
     public let tier: PrismTier
+    public let usedFallback: Bool
+    public let fallbackReason: String?
 
     public init(
         rawOutput: String,
@@ -731,7 +487,9 @@ public struct PrismExecutionResult: Equatable, Sendable {
         ttftMs: Int,
         totalMs: Int,
         profile: PrismProfile,
-        tier: PrismTier
+        tier: PrismTier,
+        usedFallback: Bool = false,
+        fallbackReason: String? = nil
     ) {
         self.rawOutput = rawOutput
         self.cleanedMarkdown = cleanedMarkdown
@@ -741,6 +499,8 @@ public struct PrismExecutionResult: Equatable, Sendable {
         self.totalMs = totalMs
         self.profile = profile
         self.tier = tier
+        self.usedFallback = usedFallback
+        self.fallbackReason = fallbackReason
     }
 }
 

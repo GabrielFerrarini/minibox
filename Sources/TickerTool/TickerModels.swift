@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MiniBoxCore
 import Observation
 import SwiftUI
 
@@ -43,6 +44,7 @@ public enum TickerDefaultsKey {
     public static let allowExternalBind = "minibox.ticker.allowExternalBind"
     public static let requireAuthToken = "minibox.ticker.requireAuthToken"
     public static let authToken = "minibox.ticker.authToken"
+    public static let agentInstructions = "minibox.ticker.agentInstructions"
 }
 
 // MARK: - Studio Visual Themes & Typography
@@ -371,9 +373,500 @@ public enum TickerTab: String, CaseIterable, Identifiable, Sendable {
     case board = "Board"
     case design = "Design"
     case feeds = "Feeds"
+    case agents = "AI Agents"
     case mcp = "MCP"
 
     public var id: String { rawValue }
+}
+
+// MARK: - Standing AI Agent Instructions & MCP Activity
+
+public enum TickerAgentPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case engineering
+    case urgentAlerts
+    case newsAndAI
+    case executiveRadar
+    case custom
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .engineering: return "Engineering & Deploys"
+        case .urgentAlerts: return "Urgent Alerts & Agent Done"
+        case .newsAndAI: return "Tech & AI News"
+        case .executiveRadar: return "Executive Radar"
+        case .custom: return "Custom"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .engineering: return "Engineering"
+        case .urgentAlerts: return "Urgent Alerts"
+        case .newsAndAI: return "Tech & AI"
+        case .executiveRadar: return "Executive"
+        case .custom: return "Custom"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .engineering: return "Deploys, CI/CD failures, PR approvals & coding agent milestones."
+        case .urgentAlerts: return "High-signal only: incidents, blocked agents waiting on approval, and finished long runs."
+        case .newsAndAI: return "Frontier AI releases, dev tools, industry launches & curated tech headlines."
+        case .executiveRadar: return "Key metrics, deadlines, strategic alerts & daily high-leverage updates."
+        case .custom: return "Tailored standing rules customized for your workflow."
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .engineering: return "hammer.fill"
+        case .urgentAlerts: return "bell.badge.fill"
+        case .newsAndAI: return "sparkles"
+        case .executiveRadar: return "scope"
+        case .custom: return "slider.horizontal.3"
+        }
+    }
+
+    public static let quickPresets: [TickerAgentPreset] = [
+        .engineering, .urgentAlerts, .newsAndAI, .executiveRadar
+    ]
+}
+
+public struct TickerAgentInstructions: Codable, Equatable, Sendable {
+    public var preset: TickerAgentPreset
+    public var topicsOfInterest: String
+    public var urgentCriteria: String
+    public var preferredChannels: String
+    public var languageAndStyle: String
+    public var customNotes: String
+
+    public init(
+        preset: TickerAgentPreset = .engineering,
+        topicsOfInterest: String = "AI launches, build/deploy status, PR reviews needing approval, urgent blockers",
+        urgentCriteria: String = "Use priority='breaking' ONLY for production incidents, failed builds, or an AI agent blocked waiting for my approval. Use 'urgent' for completed long tasks. Use 'normal' for news/FYI.",
+        preferredChannels: String = "agents, deploy, alerts, ai-news, work",
+        languageAndStyle: String = "Concise 1-line headline (<90 chars) in pt-BR or English, always attach rich context in `details`, include `url` and stable `dedupe_key` for updates.",
+        customNotes: String = ""
+    ) {
+        self.preset = preset
+        self.topicsOfInterest = topicsOfInterest
+        self.urgentCriteria = urgentCriteria
+        self.preferredChannels = preferredChannels
+        self.languageAndStyle = languageAndStyle
+        self.customNotes = customNotes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case preset, topicsOfInterest, urgentCriteria, preferredChannels, languageAndStyle, customNotes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = TickerAgentInstructions()
+        self.preset = try c.decodeIfPresent(TickerAgentPreset.self, forKey: .preset) ?? .custom
+        self.topicsOfInterest = try c.decodeIfPresent(String.self, forKey: .topicsOfInterest) ?? fallback.topicsOfInterest
+        self.urgentCriteria = try c.decodeIfPresent(String.self, forKey: .urgentCriteria) ?? fallback.urgentCriteria
+        self.preferredChannels = try c.decodeIfPresent(String.self, forKey: .preferredChannels) ?? fallback.preferredChannels
+        self.languageAndStyle = try c.decodeIfPresent(String.self, forKey: .languageAndStyle) ?? fallback.languageAndStyle
+        self.customNotes = try c.decodeIfPresent(String.self, forKey: .customNotes) ?? ""
+    }
+
+    public static func preset(_ preset: TickerAgentPreset) -> TickerAgentInstructions {
+        switch preset {
+        case .engineering:
+            return TickerAgentInstructions(
+                preset: .engineering,
+                topicsOfInterest: "AI launches, build/deploy status, PR reviews needing approval, CI failures, and coding agent task completions",
+                urgentCriteria: "Use priority='breaking' ONLY for production incidents, failed builds, or an AI agent blocked waiting for my approval. Use 'urgent' for completed long tasks or PRs ready to merge. Use 'normal' for news/FYI.",
+                preferredChannels: "agents, deploy, alerts, ai-news, work",
+                languageAndStyle: "Concise 1-line headline (<90 chars) in pt-BR or English, always attach rich context in `details`, include `url` and stable `dedupe_key` for updates.",
+                customNotes: "Update long-running builds/tasks in place using a stable `dedupe_key` instead of posting duplicate lines."
+            )
+        case .urgentAlerts:
+            return TickerAgentInstructions(
+                preset: .urgentAlerts,
+                topicsOfInterest: "Only critical incidents, blocked AI agents waiting for human input, finished long-running jobs, and security or billing anomalies",
+                urgentCriteria: "Use priority='breaking' when I must act now (agent blocked, outage, security alert). Use 'urgent' when a long task finished and is ready for review. Avoid 'normal' chatter unless explicitly requested.",
+                preferredChannels: "alerts, agents, approvals, incidents",
+                languageAndStyle: "Ultra-brief action-first headline (<75 chars). Put exact next action, logs, or diff summary in `details` and attach a direct `url` when available.",
+                customNotes: "Keep the HUD quiet during deep work; dismiss resolved alerts by `dedupe_key` once cleared."
+            )
+        case .newsAndAI:
+            return TickerAgentInstructions(
+                preset: .newsAndAI,
+                topicsOfInterest: "Frontier AI model releases, Anthropic/OpenAI/Google launches, Swift & macOS developer tooling, high-signal HN/arXiv breakthroughs",
+                urgentCriteria: "Use priority='breaking' for major flagship model drops or critical platform outages. Use 'urgent' for notable releases worth reading today. Use 'normal' for general curated headlines.",
+                preferredChannels: "ai-news, tech-news, launches, research",
+                languageAndStyle: "Crisp newspaper-style headline (<90 chars) with key takeaway in `details` and canonical source link in `url`. Include `ttl_minutes` (e.g. 360) for ephemeral news.",
+                customNotes: "Skip clickbait and duplicate coverage of the same story; reuse `dedupe_key` per topic."
+            )
+        case .executiveRadar:
+            return TickerAgentInstructions(
+                preset: .executiveRadar,
+                topicsOfInterest: "Daily priorities, upcoming high-stakes meetings, KPI milestones, strategic market shifts, and team/agent blockers needing a decision",
+                urgentCriteria: "Use priority='breaking' for urgent decisions or imminent deadlines (<15 min). Use 'urgent' for completed research briefs or key metric swings. Use 'normal' for ambient awareness.",
+                preferredChannels: "radar, decisions, agents, market, calendar",
+                languageAndStyle: "Decision-oriented 1-line summary (<85 chars) in pt-BR or English. Put bullet points and numbers in `details` so I can inspect in 5 seconds.",
+                customNotes: "Pin only the top 1–2 focus items of the day; leave everything else unpinned."
+            )
+        case .custom:
+            return TickerAgentInstructions(preset: .custom)
+        }
+    }
+
+    public var channelList: [String] {
+        preferredChannels
+            .split(separator: ",")
+            .map { TickerItem.normalizeChannel(String($0)) }
+            .filter { !$0.isEmpty }
+    }
+
+    public func toDictionary() -> [String: Any] {
+        [
+            "preset": preset.rawValue,
+            "topics_of_interest": topicsOfInterest,
+            "urgent_criteria": urgentCriteria,
+            "preferred_channels": preferredChannels,
+            "channels": channelList,
+            "language_and_style": languageAndStyle,
+            "custom_notes": customNotes
+        ]
+    }
+}
+
+public struct TickerMCPActivityEntry: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let timestamp: Date
+    public let toolName: String
+    public let summary: String
+    public let isError: Bool
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        toolName: String,
+        summary: String,
+        isError: Bool = false
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.toolName = toolName
+        self.summary = summary
+        self.isError = isError
+    }
+}
+
+public struct TickerMCPToolSummary: Identifiable, Equatable, Sendable {
+    public var id: String { name }
+    public let name: String
+    public let ownerAppID: String
+    public let description: String
+
+    public init(name: String, ownerAppID: String, description: String) {
+        self.name = name
+        self.ownerAppID = ownerAppID
+        self.description = description
+    }
+
+    public init(from tool: MiniBoxMCPTool) {
+        self.name = tool.name
+        self.ownerAppID = tool.ownerAppID
+        self.description = tool.description
+    }
+}
+
+public struct TickerInstructionPackSnapshot: Equatable, Sendable {
+    public let instructions: TickerAgentInstructions
+    public let mcpEndpointURL: String
+    public let restEndpointURL: String
+    public let instructionsEndpointURL: String
+    public let requireAuthToken: Bool
+    public let authToken: String
+    public let extraTools: [TickerMCPToolSummary]
+
+    public init(
+        instructions: TickerAgentInstructions,
+        mcpEndpointURL: String,
+        restEndpointURL: String,
+        instructionsEndpointURL: String,
+        requireAuthToken: Bool,
+        authToken: String,
+        extraTools: [TickerMCPToolSummary] = []
+    ) {
+        self.instructions = instructions
+        self.mcpEndpointURL = mcpEndpointURL
+        self.restEndpointURL = restEndpointURL
+        self.instructionsEndpointURL = instructionsEndpointURL
+        self.requireAuthToken = requireAuthToken
+        self.authToken = authToken
+        self.extraTools = extraTools
+    }
+
+    @MainActor
+    public init(
+        config: TickerConfigStore,
+        extraMCPTools: [MiniBoxMCPTool] = []
+    ) {
+        self.init(
+            instructions: config.agentInstructions,
+            mcpEndpointURL: config.mcpEndpointURL,
+            restEndpointURL: config.restEndpointURL,
+            instructionsEndpointURL: config.instructionsEndpointURL,
+            requireAuthToken: config.requireAuthToken,
+            authToken: config.authToken,
+            extraTools: extraMCPTools.map(TickerMCPToolSummary.init(from:))
+        )
+    }
+}
+
+public enum TickerInstructionPackBuilder {
+    public static let nativeToolSummaries: [TickerMCPToolSummary] = [
+        TickerMCPToolSummary(
+            name: "minibox_agent_instructions",
+            ownerAppID: "ticker",
+            description: "Fetch the user's live standing rules, urgency criteria, preferred channels, and full MiniBox MCP tool catalog."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_post",
+            ownerAppID: "ticker",
+            description: "Post or upsert a concise headline on the live desktop Ticker HUD (supports details, source, channel, priority, url, dedupe_key, ttl_minutes, pinned)."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_update",
+            ownerAppID: "ticker",
+            description: "Update an existing Ticker HUD item in place by UUID or dedupe_key."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_list",
+            ownerAppID: "ticker",
+            description: "List active headlines on the Ticker board filtered by channel, source, or limit."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_dismiss",
+            ownerAppID: "ticker",
+            description: "Remove a headline by UUID or dedupe_key once resolved."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_clear",
+            ownerAppID: "ticker",
+            description: "Clear Ticker headlines (optionally keeping pinned items or scoping to a single channel)."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_channels",
+            ownerAppID: "ticker",
+            description: "List active channels with counts or mute/unmute channels on the HUD."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_subscribe_feed",
+            ownerAppID: "ticker",
+            description: "Subscribe to, list, or remove live RSS/Atom feeds polled onto the Ticker HUD."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_set_visible",
+            ownerAppID: "ticker",
+            description: "Show or hide the live desktop Ticker HUD overlay."
+        ),
+        TickerMCPToolSummary(
+            name: "ticker_status",
+            ownerAppID: "ticker",
+            description: "Read HUD visibility, theme, motion mode, active channels, feeds, and server port."
+        )
+    ]
+
+    public static func allToolSummaries(extraTools: [TickerMCPToolSummary]) -> [TickerMCPToolSummary] {
+        var result = nativeToolSummaries
+        var seen = Set(result.map(\.name))
+        for tool in extraTools where seen.insert(tool.name).inserted {
+            result.append(tool)
+        }
+        return result
+    }
+
+    public static func mcpConfigJSON(snapshot: TickerInstructionPackSnapshot) -> String {
+        if snapshot.requireAuthToken && !snapshot.authToken.isEmpty {
+            return """
+            {
+              "mcpServers": {
+                "minibox-mcp-hub": {
+                  "type": "http",
+                  "url": "\(snapshot.mcpEndpointURL)",
+                  "headers": {
+                    "Authorization": "Bearer \(snapshot.authToken)"
+                  }
+                }
+              }
+            }
+            """
+        }
+        return """
+        {
+          "mcpServers": {
+            "minibox-mcp-hub": {
+              "type": "http",
+              "url": "\(snapshot.mcpEndpointURL)"
+            }
+          }
+        }
+        """
+    }
+
+    @MainActor
+    public static func mcpConfigJSON(config: TickerConfigStore) -> String {
+        mcpConfigJSON(snapshot: TickerInstructionPackSnapshot(config: config))
+    }
+
+    public static func curlUrgentExample(snapshot: TickerInstructionPackSnapshot) -> String {
+        let authHeader = (snapshot.requireAuthToken && !snapshot.authToken.isEmpty)
+            ? " \\\n  -H \"Authorization: Bearer \(snapshot.authToken)\""
+            : ""
+        let defaultChannel = snapshot.instructions.channelList.first ?? "alerts"
+        return """
+        curl -s -X POST \(snapshot.restEndpointURL) \\
+          -H "Content-Type: application/json"\(authHeader) \\
+          -d '{"text":"Action needed: deploy approval waiting","details":"Staging build #412 passed all checks and is waiting for your go-ahead.","source":"AI Agent","channel":"\(defaultChannel)","priority":"breaking","dedupe_key":"agent-approval-412"}'
+        """
+    }
+
+    @MainActor
+    public static func curlUrgentExample(config: TickerConfigStore) -> String {
+        curlUrgentExample(snapshot: TickerInstructionPackSnapshot(config: config))
+    }
+
+    public static func claudeMarkdownSnippet(snapshot: TickerInstructionPackSnapshot) -> String {
+        let ins = snapshot.instructions
+        let extraToolsBlock: String
+        if snapshot.extraTools.isEmpty {
+            extraToolsBlock = ""
+        } else {
+            let lines = snapshot.extraTools.map { "- `\($0.name)` (\($0.ownerAppID)): \($0.description)" }
+            extraToolsBlock = """
+
+            ### Connected MiniBox Hub Tools
+            \(lines.joined(separator: "\n"))
+            """
+        }
+
+        let extraNotesLine = ins.customNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ""
+            : "\n- **Extra Standing Rules:** \(ins.customNotes.trimmingCharacters(in: .whitespacesAndNewlines))"
+
+        let authNote = snapshot.requireAuthToken
+            ? "\n- **Auth:** Include header `Authorization: Bearer \(snapshot.authToken)`."
+            : ""
+
+        return """
+        ## MiniBox Desktop Ticker & Agent Bridge
+
+        You are connected to **MiniBox MCP Hub** (`\(snapshot.mcpEndpointURL)`), which powers the user's live macOS desktop Ticker HUD and bridges MiniBox mini-apps.
+        - **Live Rules Check:** Call MCP tool `minibox_agent_instructions` (or `GET \(snapshot.instructionsEndpointURL)`) anytime for the latest preferences.\(authNote)
+
+        ### Standing Preferences
+        - **What to surface:** \(ins.topicsOfInterest)
+        - **Urgency rules:** \(ins.urgentCriteria)
+        - **Preferred channels:** \(ins.preferredChannels)
+        - **Language & style:** \(ins.languageAndStyle)\(extraNotesLine)
+
+        ### Core Ticker Tools
+        - `ticker_post`: Publish or update a headline (`text`, `details`, `source`, `channel`, `priority`: `normal` | `urgent` | `breaking`, `url`, `dedupe_key`, `ttl_minutes`, `pinned`).
+        - `ticker_update` / `ticker_dismiss`: Update status in place or clear resolved alerts by `dedupe_key`.
+        - `minibox_agent_instructions`: Re-read the user's standing instructions and connected tool list.\(extraToolsBlock)
+        """
+    }
+
+    @MainActor
+    public static func claudeMarkdownSnippet(
+        config: TickerConfigStore,
+        extraMCPTools: [MiniBoxMCPTool] = []
+    ) -> String {
+        claudeMarkdownSnippet(snapshot: TickerInstructionPackSnapshot(config: config, extraMCPTools: extraMCPTools))
+    }
+
+    public static func universalSystemPrompt(snapshot: TickerInstructionPackSnapshot) -> String {
+        let ins = snapshot.instructions
+        let customLine = ins.customNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ""
+            : "\nAdditional rules: \(ins.customNotes.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let authLine = (snapshot.requireAuthToken && !snapshot.authToken.isEmpty)
+            ? "\nAuthentication: Send HTTP header `Authorization: Bearer \(snapshot.authToken)` on every request."
+            : ""
+        let extraNames = snapshot.extraTools.map(\.name)
+        let extraLine = extraNames.isEmpty
+            ? ""
+            : "\nAdditional MiniBox MCP tools available on the same server: \(extraNames.joined(separator: ", "))."
+
+        return """
+        You can send live ambient updates and urgent notifications directly to the user's macOS desktop via the MiniBox Ticker HUD.
+
+        Endpoints:
+        - MCP (Streamable HTTP JSON-RPC 2.0): \(snapshot.mcpEndpointURL)
+        - REST Webhook (POST JSON): \(snapshot.restEndpointURL)
+        - Live Standing Rules (GET): \(snapshot.instructionsEndpointURL)\(authLine)
+
+        When to notify the user:
+        - Topics of interest: \(ins.topicsOfInterest)
+        - Priority rules: \(ins.urgentCriteria)
+        - Preferred channels: \(ins.preferredChannels)
+        - Format & tone: \(ins.languageAndStyle)\(customLine)
+
+        How to send an update:
+        - Preferred: Call MCP tool `ticker_post` with `text`, `details`, `source`, `channel`, `priority` ("normal" | "urgent" | "breaking"), optional `url`, and a stable `dedupe_key` whenever updating an ongoing task or alert.
+        - Fallback (non-MCP agents / webhooks): POST JSON to `\(snapshot.restEndpointURL)` with the same fields.
+        - When a blocker or incident is resolved, dismiss it via `ticker_dismiss` using its `dedupe_key`.\(extraLine)
+        """
+    }
+
+    @MainActor
+    public static func universalSystemPrompt(
+        config: TickerConfigStore,
+        extraMCPTools: [MiniBoxMCPTool] = []
+    ) -> String {
+        universalSystemPrompt(snapshot: TickerInstructionPackSnapshot(config: config, extraMCPTools: extraMCPTools))
+    }
+
+    public static func mcpInstructionsPayload(snapshot: TickerInstructionPackSnapshot) -> [String: Any] {
+        let allTools = allToolSummaries(extraTools: snapshot.extraTools).map { tool -> [String: Any] in
+            [
+                "name": tool.name,
+                "owner_app": tool.ownerAppID,
+                "description": tool.description
+            ]
+        }
+        return [
+            "service": "minibox-mcp-hub",
+            "endpoints": [
+                "mcp": snapshot.mcpEndpointURL,
+                "rest_items": snapshot.restEndpointURL,
+                "instructions": snapshot.instructionsEndpointURL
+            ],
+            "auth_required": snapshot.requireAuthToken,
+            "standing_instructions": snapshot.instructions.toDictionary(),
+            "available_tools": allTools,
+            "tool_count": allTools.count,
+            "markdown_guide": claudeMarkdownSnippet(snapshot: snapshot),
+            "universal_prompt": universalSystemPrompt(snapshot: snapshot),
+            "curl_urgent_example": curlUrgentExample(snapshot: snapshot)
+        ]
+    }
+
+    public static func mcpInstructionsJSON(snapshot: TickerInstructionPackSnapshot) -> String {
+        let payload = mcpInstructionsPayload(snapshot: snapshot)
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            return json
+        }
+        return "{}"
+    }
+
+    @MainActor
+    public static func mcpInstructionsJSON(
+        config: TickerConfigStore,
+        extraMCPTools: [MiniBoxMCPTool] = []
+    ) -> String {
+        mcpInstructionsJSON(snapshot: TickerInstructionPackSnapshot(config: config, extraMCPTools: extraMCPTools))
+    }
 }
 
 // MARK: - Rich News Item Model (Backwards-Compatible Codable)
@@ -797,6 +1290,22 @@ public final class TickerConfigStore {
         didSet { defaults.set(authToken, forKey: TickerDefaultsKey.authToken) }
     }
 
+    public var agentInstructions: TickerAgentInstructions {
+        didSet {
+            if let data = try? JSONEncoder().encode(agentInstructions) {
+                defaults.set(data, forKey: TickerDefaultsKey.agentInstructions)
+            }
+        }
+    }
+
+    /// In-memory active tab in `TickerMainView` so Command Palette or deep actions can jump directly to `AI Agents`.
+    public var activeTab: TickerTab = .board
+
+    /// In-memory ring buffer of the last 25 MCP / agent hub calls for live visibility in the AI Agents Studio.
+    public private(set) var recentMCPActivity: [TickerMCPActivityEntry] = []
+
+    public nonisolated static let maxRecentMCPActivity = 25
+
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
@@ -909,6 +1418,30 @@ public final class TickerConfigStore {
         } else {
             self.authToken = storedToken
         }
+
+        if let savedInstructionsData = defaults.data(forKey: TickerDefaultsKey.agentInstructions),
+           let decoded = try? JSONDecoder().decode(TickerAgentInstructions.self, from: savedInstructionsData) {
+            self.agentInstructions = decoded
+        } else {
+            self.agentInstructions = TickerAgentInstructions.preset(.engineering)
+        }
+    }
+
+    public func recordMCPActivity(toolName: String, summary: String, isError: Bool = false) {
+        let entry = TickerMCPActivityEntry(
+            timestamp: Date(),
+            toolName: toolName,
+            summary: summary,
+            isError: isError
+        )
+        recentMCPActivity.insert(entry, at: 0)
+        if recentMCPActivity.count > Self.maxRecentMCPActivity {
+            recentMCPActivity = Array(recentMCPActivity.prefix(Self.maxRecentMCPActivity))
+        }
+    }
+
+    public func clearMCPActivity() {
+        recentMCPActivity.removeAll()
     }
 
     public func isChannelMuted(_ channel: String) -> Bool {
@@ -949,6 +1482,10 @@ public final class TickerConfigStore {
         "http://127.0.0.1:\(mcpPort)/api/items"
     }
 
+    public var instructionsEndpointURL: String {
+        "http://127.0.0.1:\(mcpPort)/api/v1/instructions"
+    }
+
     public var bindHostLabel: String {
         allowExternalBind ? "0.0.0.0 (External / LAN)" : "127.0.0.1 (Localhost only)"
     }
@@ -958,42 +1495,11 @@ public final class TickerConfigStore {
     }
 
     public func mcpClientConfigJSON() -> String {
-        if requireAuthToken && !authToken.isEmpty {
-            return """
-            {
-              "mcpServers": {
-                "minibox-ticker": {
-                  "type": "http",
-                  "url": "\(mcpEndpointURL)",
-                  "headers": {
-                    "Authorization": "Bearer \(authToken)"
-                  }
-                }
-              }
-            }
-            """
-        }
-        return """
-        {
-          "mcpServers": {
-            "minibox-ticker": {
-              "type": "http",
-              "url": "\(mcpEndpointURL)"
-            }
-          }
-        }
-        """
+        TickerInstructionPackBuilder.mcpConfigJSON(config: self)
     }
 
     public func curlPostExample() -> String {
-        let authHeader = (requireAuthToken && !authToken.isEmpty)
-            ? " \\\n  -H \"Authorization: Bearer \(authToken)\""
-            : ""
-        return """
-        curl -s -X POST \(restEndpointURL) \\
-          -H "Content-Type: application/json"\(authHeader) \\
-          -d '{"text":"Deploy #412 live — p99 down 38%","details":"Canary passed on 100% traffic with zero 5xx errors.","source":"CI","channel":"deploys","priority":"breaking","dedupe_key":"deploy-412"}'
-        """
+        TickerInstructionPackBuilder.curlUrgentExample(config: self)
     }
 
     public func resetDefaults() {

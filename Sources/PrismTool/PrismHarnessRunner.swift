@@ -1,58 +1,11 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import MiniBoxCore
 import UniformTypeIdentifiers
 
-public enum PrismRunnerError: Error, LocalizedError, Sendable {
-    case executableNotFound(String)
-    case serverUnreachable(String)
-    case missingAPIKey(String)
-    case httpError(Int, String)
-    case processFailed(Int32, String)
-    case emptyResponse
-    case cancelled
-
-    public var errorDescription: String? {
-        switch self {
-        case .executableNotFound(let bin):
-            return "Harness CLI '\(bin)' not found on PATH."
-        case .serverUnreachable(let url):
-            return "Could not reach AI endpoint at \(url)."
-        case .missingAPIKey(let provider):
-            return "No API key configured for \(provider). Add it in MiniBox Settings → AI Providers or set its environment variable."
-        case .httpError(let code, let body):
-            return "HTTP \(code): \(body.prefix(240))"
-        case .processFailed(let code, let stderr):
-            return "Harness exited with code \(code): \(stderr.prefix(240))"
-        case .emptyResponse:
-            return "Model returned an empty response."
-        case .cancelled:
-            return "Request cancelled."
-        }
-    }
-}
-
-public enum PrismContextBudget {
-    /// Default character budget for local Splash/MLX models (~12k tokens).
-    public static let localMaxCharacters = 48_000
-    /// Default character budget for cloud / CLI harnesses (~40k tokens).
-    public static let remoteMaxCharacters = 160_000
-
-    /// Returns `text` unchanged when within `maxCharacters`, or preserves 70% head + 30% tail
-    /// with an explicit omission marker so accidental huge selections never overflow context limits.
-    public static func windowedText(_ text: String, maxCharacters: Int) -> (text: String, wasTruncated: Bool) {
-        guard maxCharacters > 512, text.count > maxCharacters else {
-            return (text, false)
-        }
-        let headCount = Int(Double(maxCharacters) * 0.70)
-        let tailCount = max(128, maxCharacters - headCount - 96)
-        let omitted = max(0, text.count - headCount - tailCount)
-        let head = text.prefix(headCount)
-        let tail = text.suffix(tailCount)
-        let combined = "\(head)\n\n[... \(omitted) middle characters omitted to fit model context window ...]\n\n\(tail)"
-        return (combined, true)
-    }
-}
+public typealias PrismRunnerError = MiniBoxAIRunnerError
+public typealias PrismContextBudget = MiniBoxContextBudget
 
 public enum PrismMultimodalPayloadBuilder {
     /// Maximum long-edge pixels sent to Vision models (higher resolutions add latency without improving OCR/comprehension).
@@ -529,14 +482,71 @@ public actor PrismHarnessRunner {
         imagePNGData: Data? = nil,
         itemMemoryBlock: String? = nil,
         customSystemContext: String? = nil,
+        allowFallback: Bool = true,
         onStatus: (@Sendable (String) -> Void)? = nil,
         onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> PrismExecutionResult {
+        do {
+            return try await runSingleAttempt(
+                tier: tier,
+                profile: profile,
+                selectedText: selectedText,
+                instruction: instruction,
+                priorTurns: priorTurns,
+                imagePNGData: imagePNGData,
+                itemMemoryBlock: itemMemoryBlock,
+                customSystemContext: customSystemContext,
+                usedFallback: false,
+                fallbackReason: nil,
+                onStatus: onStatus,
+                onPartial: onPartial
+            )
+        } catch let error as PrismRunnerError {
+            guard allowFallback,
+                  error.shouldTriggerFallback,
+                  let fallback = MiniBoxAIFallbackStore.resolveUsableFallback(excluding: profile.backend) else {
+                throw error
+            }
+            let reason = "\(profile.backend.shortName) offline → \(fallback.backend.shortName)"
+            onStatus?("\(profile.backend.shortName) offline — switching to \(fallback.backend.shortName)…")
+            return try await runSingleAttempt(
+                tier: tier,
+                profile: fallback,
+                selectedText: selectedText,
+                instruction: instruction,
+                priorTurns: priorTurns,
+                imagePNGData: imagePNGData,
+                itemMemoryBlock: itemMemoryBlock,
+                customSystemContext: customSystemContext,
+                usedFallback: true,
+                fallbackReason: reason,
+                onStatus: onStatus,
+                onPartial: onPartial
+            )
+        }
+    }
+
+    private func runSingleAttempt(
+        tier: PrismTier,
+        profile: PrismProfile,
+        selectedText: String,
+        instruction: String?,
+        priorTurns: [(question: String, answer: String)],
+        imagePNGData: Data?,
+        itemMemoryBlock: String?,
+        customSystemContext: String?,
+        usedFallback: Bool,
+        fallbackReason: String?,
+        onStatus: (@Sendable (String) -> Void)?,
+        onPartial: (@Sendable (String) -> Void)?
     ) async throws -> PrismExecutionResult {
         var effectiveProfile = profile
         if effectiveProfile.backend.usesHTTP && effectiveProfile.backend != .anthropic
             && (profile.model.isEmpty || profile.model == "auto") {
             if let detected = await probeSplashModel(endpointURL: effectiveProfile.resolvedEndpointURL) {
                 effectiveProfile.model = detected
+            } else if effectiveProfile.backend.isLocal {
+                throw PrismRunnerError.serverUnreachable(effectiveProfile.resolvedEndpointURL)
             }
         }
 
@@ -666,113 +676,33 @@ public actor PrismHarnessRunner {
             ttftMs: ttftMs,
             totalMs: totalMs,
             profile: effectiveProfile,
-            tier: tier
+            tier: tier,
+            usedFallback: usedFallback,
+            fallbackReason: fallbackReason
         )
     }
 
     /// Runs a raw `(systemPrompt, userPrompt)` completion through ANY configured provider
-    /// (OpenAI, Anthropic, Gemini, OpenRouter, Splash, Ollama, LM Studio, Codex CLI, Claude CLI, Pi CLI, Custom CLI).
-    /// Used by AudioBrief, Digest, and any future workflow that wants full provider portability.
+    /// via `MiniBoxCore.MiniBoxAIRunner` (with automatic Local → Cloud fallback).
     public func runRawChat(
         profile: PrismProfile,
         systemPrompt: String,
         userPrompt: String,
         temperature: Double = 0.3,
         disableThinking: Bool = false,
+        allowFallback: Bool = true,
         onStatus: (@Sendable (String) -> Void)? = nil
     ) async throws -> (text: String, modelUsed: String) {
-        var effective = profile
-        if disableThinking && effective.backend.isLocal {
-            effective.effort = .off
-        }
-        if effective.backend.usesHTTP && effective.backend != .anthropic
-            && (effective.model.isEmpty || effective.model == "auto") {
-            if let detected = await probeSplashModel(endpointURL: effective.resolvedEndpointURL) {
-                effective.model = detected
-            }
-        }
-
-        let startTime = ContinuousClock.now
-        let raw: String
-        switch effective.backend {
-        case .splashLocal, .ollama, .lmStudio, .openAI, .gemini, .openRouter, .openAICompatible:
-            let messages: [[String: Any]] = [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userPrompt]
-            ]
-            (raw, _) = try await runOpenAICompatibleStream(
-                profile: effective,
-                messages: messages,
-                temperature: temperature,
-                startTime: startTime,
-                onStatus: onStatus,
-                onPartial: nil
-            )
-
-        case .anthropic:
-            let messages: [[String: Any]] = [
-                ["role": "user", "content": userPrompt]
-            ]
-            (raw, _) = try await runAnthropicStream(
-                profile: effective,
-                system: systemPrompt,
-                messages: messages,
-                temperature: temperature,
-                startTime: startTime,
-                onStatus: onStatus,
-                onPartial: nil
-            )
-
-        case .codexCLI:
-            onStatus?("Running Codex CLI (\(effective.model))…")
-            (raw, _) = try await runCodexCLI(
-                profile: effective,
-                system: systemPrompt,
-                user: userPrompt,
-                imagePNGData: nil,
-                startTime: startTime,
-                onPartial: nil
-            )
-
-        case .claudeCLI:
-            onStatus?("Running Claude CLI (\(effective.model))…")
-            (raw, _) = try await runClaudeCLI(
-                tier: .quickSummary,
-                profile: effective,
-                system: systemPrompt,
-                user: userPrompt,
-                startTime: startTime,
-                onPartial: nil
-            )
-
-        case .piCLI:
-            onStatus?("Running Pi CLI…")
-            (raw, _) = try await runPiCLI(
-                tier: .quickSummary,
-                profile: effective,
-                system: systemPrompt,
-                user: userPrompt,
-                startTime: startTime,
-                onPartial: nil
-            )
-
-        case .customCLI:
-            onStatus?("Running custom harness…")
-            (raw, _) = try await runCustomCLI(
-                profile: effective,
-                system: systemPrompt,
-                user: userPrompt,
-                imagePNGData: nil,
-                startTime: startTime,
-                onPartial: nil
-            )
-        }
-
-        let cleaned = PrismOutputParser.stripThinkBlocks(raw)
-        guard !cleaned.isEmpty else {
-            throw PrismRunnerError.emptyResponse
-        }
-        return (cleaned, "\(effective.backend.shortName) · \(effective.model)")
+        let res = try await MiniBoxAIRunner.shared.complete(
+            profile: profile,
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            temperature: temperature,
+            disableThinking: disableThinking,
+            allowFallback: allowFallback,
+            onStatus: onStatus
+        )
+        return (res.text, res.usedFallback ? "\(res.modelUsed) (fallback)" : res.modelUsed)
     }
 
     // MARK: - Splash / OpenAI-Compatible SSE Streaming

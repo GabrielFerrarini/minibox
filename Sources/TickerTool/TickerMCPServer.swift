@@ -128,7 +128,7 @@ public final class TickerMCPServer {
                     }
                     self.requestCount += 1
                     self.lastRequestAt = Date()
-                    let response = self.handler.handle(parsed)
+                    let response = await self.handler.handleAsync(parsed)
                     let raw = response.serializedHTTP()
                     connection.send(content: raw, completion: .contentProcessed { _ in
                         connection.cancel()

@@ -79,6 +79,10 @@ public final class TickerMiniApp: MiniApp {
             }
         )
 
+        MiniBoxCommandSearch.shared.registerProvider(id: "ticker") { [weak self] query in
+            self?.commandSearchResults(for: query) ?? []
+        }
+
         // Start embedded MCP server & feed poller only when running inside the live macOS app (not headless tests)
         if startServerAutomatically && NSApp != nil {
             if config.mcpEnabled {
@@ -161,6 +165,118 @@ public final class TickerMiniApp: MiniApp {
 
     public func openQuickPost() {
         hudController.presentQuickPost()
+    }
+
+    public func openAIAgentsStudio() {
+        config.activeTab = .agents
+        if NSApp != nil {
+            NSApp.activate(ignoringOtherApps: true)
+            if let hubWindow = NSApp.windows.first(where: { !($0 is NSPanel) }) {
+                hubWindow.makeKeyAndOrderFront(nil)
+            }
+        }
+        ToastHUD.shared.show(
+            title: "Ticker AI Agents Studio",
+            subtitle: "Standing rules & Unified MCP Hub",
+            symbolName: "sparkles.rectangle.stack",
+            accent: TickerTheme.accent
+        )
+    }
+
+    public func commandSearchResults(for query: String) -> [MiniBoxSearchResult] {
+        var results: [MiniBoxSearchResult] = []
+
+        if let toggleScore = MiniBoxCommandSearch.matchScore(
+            query: query,
+            title: "Toggle Ticker HUD",
+            subtitle: hudController.isVisible ? "Hide scrolling desktop news bar" : "Show scrolling desktop news bar",
+            extra: "ticker hud bar marquee news overlay"
+        ) {
+            results.append(
+                MiniBoxSearchResult(
+                    id: "ticker.action.toggle-hud",
+                    title: "Toggle Ticker HUD",
+                    subtitle: hudController.isVisible ? "Hide live scrolling desktop HUD" : "Show live scrolling desktop HUD",
+                    category: .action,
+                    symbolName: "dot.radiowaves.left.and.right",
+                    accent: TickerTheme.accent,
+                    badge: "⌘⇧T",
+                    score: query.isEmpty ? 58 : toggleScore + 5
+                ) { [weak self] in
+                    self?.triggerPrimaryAction()
+                }
+            )
+        }
+
+        if let studioScore = MiniBoxCommandSearch.matchScore(
+            query: query,
+            title: "Open Ticker AI Agents Studio",
+            subtitle: "Standing AI rules, copyable prompts & Unified MiniBox MCP Hub",
+            extra: "ticker ai agents mcp instructions claude codex curl webhook"
+        ) {
+            results.append(
+                MiniBoxSearchResult(
+                    id: "ticker.action.open-agents-studio",
+                    title: "Open Ticker AI Agents Studio",
+                    subtitle: "Standing AI instructions, copyable packs & Unified MCP Hub",
+                    category: .action,
+                    symbolName: "sparkles.rectangle.stack",
+                    accent: TickerTheme.accent,
+                    badge: "MCP Hub",
+                    score: query.isEmpty ? 54 : studioScore + 4
+                ) { [weak self] in
+                    self?.openAIAgentsStudio()
+                }
+            )
+        }
+
+        for item in store.activeItems.prefix(20) {
+            let subtitleBase = "\(item.source) · #\(item.channel)"
+            let subtitle = item.details.map { "\(subtitleBase) — \($0)" } ?? subtitleBase
+            guard let baseScore = MiniBoxCommandSearch.matchScore(
+                query: query,
+                title: item.text,
+                subtitle: subtitle,
+                extra: "\(item.priority.rawValue) \(item.urlString ?? "")"
+            ) else {
+                continue
+            }
+
+            let priorityBoost = (item.priority == .breaking ? 8 : (item.priority == .urgent ? 4 : 0))
+            let score = query.isEmpty ? (45 + priorityBoost) : (baseScore + priorityBoost)
+
+            results.append(
+                MiniBoxSearchResult(
+                    id: "ticker.item.\(item.id.uuidString)",
+                    title: item.text,
+                    subtitle: subtitle,
+                    category: .ticker,
+                    symbolName: item.symbolName ?? "dot.radiowaves.left.and.right",
+                    accent: item.priority.accentColor,
+                    badge: item.priority.badgeLabel ?? "#\(item.channel)",
+                    score: score
+                ) { [weak self] in
+                    guard let self else { return }
+                    if let url = item.url {
+                        NSWorkspace.shared.open(url)
+                    } else {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(item.text, forType: .string)
+                        if NSApp != nil {
+                            self.hudController.showHUD()
+                        }
+                        ToastHUD.shared.show(
+                            title: "Headline Copied",
+                            subtitle: item.text,
+                            symbolName: "doc.on.clipboard.fill",
+                            accent: item.priority.accentColor
+                        )
+                    }
+                }
+            )
+        }
+
+        return results
     }
 
     public func receiveBroadcastEntity(_ entity: MiniBoxEntity) {

@@ -276,7 +276,7 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         inspectedItemID = item.id
         inspectAnchorX = NSEvent.mouseLocation.x
 
-        let cardWidth: CGFloat = 386
+        let cardWidth: CGFloat = 422
         let view = TickerItemInspectView(
             itemID: item.id,
             fallbackItem: item,
@@ -1770,6 +1770,15 @@ private struct TickerItemInspectView: View {
                     sendToDigest(item)
                 }
 
+                MiniAppEntityShareMenu(
+                    kind: .text,
+                    excludingAppID: "ticker",
+                    compact: true,
+                    darkChrome: !palette.isLight
+                ) {
+                    makeEntity(from: item)
+                }
+
                 Spacer(minLength: 2)
 
                 // Secondary Icon-Toggles: Pin, Read/Unread, Copy
@@ -1799,7 +1808,7 @@ private struct TickerItemInspectView: View {
             }
         }
         .padding(14)
-        .frame(width: 386)
+        .frame(width: 422)
         .background(
             ZStack {
                 VisualEffectBackdrop(

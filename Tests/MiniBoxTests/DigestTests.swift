@@ -1,32 +1,59 @@
+import DigestTool
 import Foundation
 import MiniBoxCore
-import PrismTool
 import Testing
 
-@Suite("Unified Prism Digest Queue Tests")
+@Suite("Standalone Digest Mini-App Tests")
 struct DigestTests {
 
-    @Test("Unified PrismMiniApp exposes silent Digest drop (⌘⇧D), briefing action, and MiniBoxHandoff wiring")
+    @Test("DigestMiniApp passes contract validation, exposes ⌘⇧D hotkey, and registers MiniBoxHandoff 'digest.enqueue'")
     @MainActor
-    func contractValidation() throws {
+    func contractValidationAndHandoff() throws {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("minibox-prism-digest-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("minibox-digest-app-\(UUID().uuidString)", isDirectory: true)
         let storageURL = tempDir.appendingPathComponent("digest-queue.json", isDirectory: false)
         defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "com.tiago.minibox.digest.contract.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let previousHandler = MiniBoxHandoff.shared.onTextForDigest
         defer { MiniBoxHandoff.shared.onTextForDigest = previousHandler }
 
         let store = DigestStore(storageURL: storageURL)
-        let app = PrismMiniApp(digestStore: store)
+        let config = DigestConfigStore(defaults: defaults)
+        config.autoProcess = false
+
+        let app = DigestMiniApp(store: store, config: config)
         let violations = MiniAppContractValidator.validate([app])
         #expect(violations.isEmpty, "Violations: \(violations)")
+        #expect(app.id == "digest")
+        #expect(app.category == .productivity)
+        #expect(app.defaultHotkey?.displayString == "⇧⌘D")
         #expect(app.supportsStandaloneWindow == false)
-
-        let dropShortcut = try #require(app.additionalShortcuts.first(where: { $0.id == PrismMiniApp.digestDropActionID }))
-        #expect(dropShortcut.defaultHotkey?.displayString == "⇧⌘D")
-        #expect(app.additionalShortcuts.contains(where: { $0.id == PrismMiniApp.digestBriefingActionID }))
+        #expect(app.makeMainView() != nil)
+        #expect(app.makeSettingsView() != nil)
         #expect(MiniBoxHandoff.shared.canQueueDigest == true)
+
+        // Verify discoverable entity action "digest.enqueue"
+        let actions = MiniBoxHandoff.shared.actions(for: .text)
+        let enqueueAction = try #require(actions.first(where: { $0.id == DigestMiniApp.entityEnqueueActionID }))
+        #expect(enqueueAction.targetAppID == "digest")
+        #expect(enqueueAction.acceptedKinds.contains(.text))
+        #expect(enqueueAction.acceptedKinds.contains(.link))
+
+        let entity = MiniBoxEntity.text(
+            "Ship v2 billing migration before 5pm UTC.",
+            title: "Billing Migration",
+            sourceAppID: "prism",
+            sourceName: "Prism"
+        )
+        let dispatched = MiniBoxHandoff.shared.dispatch(entity: entity, toActionID: DigestMiniApp.entityEnqueueActionID)
+        #expect(dispatched == true)
+        #expect(store.activeItems.count == 1)
+        #expect(store.activeItems.first?.sourceName == "Prism")
+        #expect(store.activeItems.first?.rawText.contains("Billing Migration") == true)
     }
 
     @Test("DigestStore persists enqueue, analysis update, archive, briefing, and reload round-trip")
@@ -168,23 +195,135 @@ struct DigestTests {
         }
     }
 
-    @Test("DigestPreferences keys follow minibox.digest.* namespace and persist cleanly")
-    func preferencesNamespaceAndPersistence() throws {
+    @Test("DigestPreferences & DigestConfigStore obey minibox.digest.* namespace and persist multi-provider AI profiles")
+    @MainActor
+    func configStoreMultiProviderPersistence() throws {
+        #expect(DigestPreferences.aiProfileKey.hasPrefix("minibox.digest."))
         #expect(DigestPreferences.endpointURLKey.hasPrefix("minibox.digest."))
         #expect(DigestPreferences.autoProcessKey.hasPrefix("minibox.digest."))
 
-        let suiteName = "com.tiago.minibox.digest.\(UUID().uuidString)"
+        let suiteName = "com.tiago.minibox.digest.config.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        DigestPreferences.registerDefaults(in: defaults)
-        #expect(DigestPreferences.endpointURL(in: defaults) == DigestPreferences.defaultEndpointURL)
-        #expect(DigestPreferences.autoProcess(in: defaults) == true)
+        // Default Splash local profile
+        let store = DigestConfigStore(defaults: defaults)
+        #expect(store.aiProfile.backend == .splashLocal)
+        #expect(store.aiProfile.model == "auto")
+        #expect(store.aiProfile.effort == .low)
+        #expect(store.autoProcess == true)
 
-        DigestPreferences.setEndpointURL("http://127.0.0.1:9000/v1", in: defaults)
-        DigestPreferences.setAutoProcess(false, in: defaults)
+        // Switch to OpenAI API
+        store.aiProfile = MiniBoxAIProfile(
+            backend: .openAI,
+            model: "gpt-4.1-mini",
+            effort: .medium,
+            apiKey: "sk-test-openai"
+        )
+        store.autoProcess = false
 
+        let reloadedOpenAI = DigestConfigStore(defaults: defaults)
+        #expect(reloadedOpenAI.aiProfile.backend == .openAI)
+        #expect(reloadedOpenAI.aiProfile.model == "gpt-4.1-mini")
+        #expect(reloadedOpenAI.aiProfile.effort == .medium)
+        #expect(reloadedOpenAI.aiProfile.apiKey == "sk-test-openai")
+        #expect(reloadedOpenAI.autoProcess == false)
+
+        // Switch to Anthropic API
+        reloadedOpenAI.aiProfile = MiniBoxAIProfile(
+            backend: .anthropic,
+            model: "claude-sonnet-4-5",
+            effort: .high
+        )
+
+        let reloadedAnthropic = DigestConfigStore(defaults: defaults)
+        #expect(reloadedAnthropic.aiProfile.backend == .anthropic)
+        #expect(reloadedAnthropic.aiProfile.model == "claude-sonnet-4-5")
+        #expect(reloadedAnthropic.aiProfile.effort == .high)
+
+        // Switch back to Splash with custom endpoint (verifies backwards-compatible endpointURLKey sync)
+        reloadedAnthropic.aiProfile = MiniBoxAIProfile(
+            backend: .splashLocal,
+            model: "auto",
+            effort: .low,
+            endpointURL: "http://127.0.0.1:9000/v1"
+        )
         #expect(DigestPreferences.endpointURL(in: defaults) == "http://127.0.0.1:9000/v1")
-        #expect(DigestPreferences.autoProcess(in: defaults) == false)
+    }
+
+    @Test("DigestMiniApp registers digest_enqueue & digest_list MCP tools and Command Palette provider")
+    @MainActor
+    func mcpToolsAndCommandSearchRegistration() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-digest-mcp-\(UUID().uuidString)", isDirectory: true)
+        let storageURL = tempDir.appendingPathComponent("digest-queue.json", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "com.tiago.minibox.digest.mcp.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DigestStore(storageURL: storageURL)
+        let config = DigestConfigStore(defaults: defaults)
+        config.autoProcess = false
+
+        let app = DigestMiniApp(store: store, config: config)
+        _ = app // retain during test
+
+        // Verify MCP tool registration
+        let enqueueTool = try #require(MiniBoxMCPRegistry.shared.tool(named: DigestMiniApp.mcpEnqueueToolName))
+        let listTool = try #require(MiniBoxMCPRegistry.shared.tool(named: DigestMiniApp.mcpListToolName))
+        #expect(enqueueTool.ownerAppID == "digest")
+        #expect(listTool.ownerAppID == "digest")
+
+        // Invoke digest_enqueue via MiniBoxMCPRegistry
+        let enqueueResult = try #require(await MiniBoxMCPRegistry.shared.invoke(
+            name: DigestMiniApp.mcpEnqueueToolName,
+            arguments: [
+                "text": "Urgent RFC: Rotate signing keys before Friday 18:00 UTC.",
+                "source": "Claude Code",
+                "auto_process": false
+            ]
+        ))
+        #expect(enqueueResult.isError == false)
+        #expect(store.activeItems.count == 1)
+
+        // Apply analysis & briefing so digest_list returns rich structured data
+        let itemID = try #require(store.activeItems.first?.id)
+        store.applyAnalysis(
+            DigestAnalysis(
+                title: "Rotate Signing Keys Before Friday",
+                priority: .actToday,
+                tldr: "Rotate production signing keys before Friday 18:00 UTC.",
+                keyPoints: ["Zero-downtime dual-key window"],
+                actionRequired: "Execute key rotation runbook"
+            ),
+            to: itemID
+        )
+        store.saveBriefing(
+            ExecutiveBriefing(
+                itemCount: 1,
+                markdown: "## Act Today\n- **Rotate Signing Keys** before Friday."
+            )
+        )
+
+        // Invoke digest_list filtered by priority
+        let listResult = try #require(await MiniBoxMCPRegistry.shared.invoke(
+            name: DigestMiniApp.mcpListToolName,
+            arguments: [
+                "priority": "actToday",
+                "limit": 10
+            ]
+        ))
+        #expect(listResult.isError == false)
+        #expect(listResult.text.contains("Rotate Signing Keys Before Friday"))
+        #expect(listResult.text.contains("latestBriefing"))
+
+        // Verify Command Palette search provider returns matching item & quick actions
+        let itemMatches = MiniBoxCommandSearch.shared.search(query: "Signing Keys", category: .digest)
+        #expect(itemMatches.contains(where: { $0.title == "Rotate Signing Keys Before Friday" }))
+
+        let actionMatches = MiniBoxCommandSearch.shared.search(query: "Executive Briefing", category: .action)
+        #expect(actionMatches.contains(where: { $0.title == "Generate Executive Briefing" }))
     }
 }

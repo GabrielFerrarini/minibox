@@ -390,7 +390,8 @@ public final class PrismCardSession {
                     turn.visualArtifact = result.visualArtifact
                     turn.deSlopReport = result.deSlopReport
                     turn.status = ""
-                    turn.metrics = "\(result.profile.badgeLabel) · TTFT \(result.ttftMs)ms · \(result.totalMs)ms"
+                    let fallbackPrefix = result.usedFallback ? "Fallback → " : ""
+                    turn.metrics = "\(fallbackPrefix)\(result.profile.badgeLabel) · TTFT \(result.ttftMs)ms · \(result.totalMs)ms"
                     turn.isRunning = false
                 }
                 if let artifact = result.visualArtifact {
@@ -1529,7 +1530,7 @@ private struct PrismFloatingCardView: View {
                         symbol: "tray.and.arrow.down",
                         label: "Drop to Digest",
                         detail: headerDigestScopeDetail,
-                        accent: DigestAccent.emeraldTeal,
+                        accent: Color(red: 0.08, green: 0.72, blue: 0.65),
                         disabled: digestTextForHandoff.isEmpty
                     ) {
                         sendToDigest()
@@ -1547,6 +1548,22 @@ private struct PrismFloatingCardView: View {
                     ) {
                         broadcastToTicker()
                     }
+                }
+
+                MiniAppEntityShareMenu(
+                    kind: .text,
+                    excludingAppID: "prism",
+                    compact: true,
+                    darkChrome: true
+                ) {
+                    let body = digestTextForHandoff
+                    guard !body.isEmpty else { return nil }
+                    return MiniBoxEntity.text(
+                        body,
+                        title: session.title,
+                        sourceAppID: "prism",
+                        sourceName: session.ingested.sourceAppName
+                    )
                 }
             }
             .padding(2.5)

@@ -151,6 +151,18 @@ public struct HotkeyDescriptor: Codable, Equatable, Hashable, Sendable {
         keyCode: UInt32(kVK_ANSI_2),
         carbonModifiers: UInt32(cmdKey | shiftKey)
     )
+
+    /// ⌘⇧K — default shortcut for MiniBox Unified Command Palette.
+    public static let cmdShiftK = HotkeyDescriptor(
+        keyCode: UInt32(kVK_ANSI_K),
+        carbonModifiers: UInt32(cmdKey | shiftKey)
+    )
+
+    /// ⌘⇧D — default shortcut for Digest silent drop.
+    public static let cmdShiftD = HotkeyDescriptor(
+        keyCode: UInt32(kVK_ANSI_D),
+        carbonModifiers: UInt32(cmdKey | shiftKey)
+    )
 }
 
 @MainActor

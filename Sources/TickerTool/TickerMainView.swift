@@ -13,7 +13,44 @@ public struct TickerMainView: View {
     let onResetFloatingPosition: () -> Void
     let onRestartServer: () -> Void
 
-    @State private var activeTab: TickerTab = .board
+    private enum AgentPackKind: String, CaseIterable, Identifiable {
+        case claudeMD = "CLAUDE.md / AGENTS.md"
+        case universalPrompt = "Universal AI Prompt"
+        case curlUrgent = "Urgent curl Webhook"
+        case mcpConfig = "MCP Server Config JSON"
+
+        var id: String { rawValue }
+
+        var shortTitle: String {
+            switch self {
+            case .claudeMD: return "CLAUDE.md"
+            case .universalPrompt: return "Universal Prompt"
+            case .curlUrgent: return "Urgent curl"
+            case .mcpConfig: return "MCP Config JSON"
+            }
+        }
+
+        var symbolName: String {
+            switch self {
+            case .claudeMD: return "doc.text.fill"
+            case .universalPrompt: return "sparkles"
+            case .curlUrgent: return "terminal.fill"
+            case .mcpConfig: return "curlybraces"
+            }
+        }
+
+        var toastTitle: String {
+            switch self {
+            case .claudeMD: return "CLAUDE.md Block Copied"
+            case .universalPrompt: return "Universal Prompt Copied"
+            case .curlUrgent: return "Urgent curl Copied"
+            case .mcpConfig: return "MCP Config JSON Copied"
+            }
+        }
+    }
+
+    // Agents tab state
+    @State private var selectedPackKind: AgentPackKind = .claudeMD
 
     // Board tab composer state
     @State private var draftText = ""
@@ -76,10 +113,22 @@ public struct TickerMainView: View {
         store.activeItems.contains(where: { $0.isRead })
     }
 
+    private var allHubTools: [TickerMCPToolSummary] {
+        let extra = MiniBoxMCPRegistry.shared.tools.map(TickerMCPToolSummary.init(from:))
+        return TickerInstructionPackBuilder.allToolSummaries(extraTools: extra)
+    }
+
+    private var currentPackSnapshot: TickerInstructionPackSnapshot {
+        TickerInstructionPackSnapshot(
+            config: config,
+            extraMCPTools: MiniBoxMCPRegistry.shared.tools
+        )
+    }
+
     public var body: some View {
         MiniAppStageContainer(
             title: "Ticker",
-            subtitle: "Customizable macOS desktop news HUD, live RSS/Atom feeds, and MCP broadcast board.",
+            subtitle: "Desktop news HUD, live RSS/Atom feeds, AI Agent Instructions Studio, and Unified MiniBox MCP Hub.",
             symbolName: "dot.radiowaves.left.and.right",
             statusColor: server.status.isRunning ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
             statusHelp: server.status.summaryText,
@@ -100,7 +149,7 @@ public struct TickerMainView: View {
         } content: {
             VStack(spacing: 0) {
                 MiniAppTabBar(
-                    selection: $activeTab,
+                    selection: $config.activeTab,
                     items: [
                         MiniAppTabItem(
                             .board,
@@ -115,7 +164,18 @@ public struct TickerMainView: View {
                             symbolName: "dot.radiowaves.up.forward",
                             badge: store.feeds.isEmpty ? nil : "\(store.feeds.count)"
                         ),
-                        MiniAppTabItem(.mcp, title: "MCP Server", symbolName: "network")
+                        MiniAppTabItem(
+                            .agents,
+                            title: "AI Agents",
+                            symbolName: "sparkles.rectangle.stack",
+                            badge: config.recentMCPActivity.isEmpty ? nil : "\(config.recentMCPActivity.count)"
+                        ),
+                        MiniAppTabItem(
+                            .mcp,
+                            title: "MCP Hub",
+                            symbolName: "network",
+                            badge: "\(allHubTools.count)"
+                        )
                     ],
                     accent: TickerTheme.accent,
                     horizontalPadding: 28
@@ -123,7 +183,7 @@ public struct TickerMainView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: MiniAppContentDensity.regular.sectionSpacing) {
-                        switch activeTab {
+                        switch config.activeTab {
                         case .board:
                             composerSection
                             channelAndFocusFilterBar
@@ -139,6 +199,8 @@ public struct TickerMainView: View {
                             customFeedFormSection
                             subscribedFeedsSection
                             channelMuteControlsSection
+                        case .agents:
+                            agentsTabContent
                         case .mcp:
                             mcpOverviewSection
                             mcpConfigCopySection
@@ -158,7 +220,7 @@ public struct TickerMainView: View {
                     Circle()
                         .fill(server.status.isRunning ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
                         .frame(width: 6, height: 6)
-                    Text(server.status.isRunning ? "MCP · \(config.mcpEndpointURL)" : server.status.summaryText)
+                    Text(server.status.isRunning ? "MCP Hub · \(config.mcpEndpointURL)" : server.status.summaryText)
                         .font(MiniBoxTheme.fontMonoCaption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -167,7 +229,7 @@ public struct TickerMainView: View {
                 Spacer()
 
                 HStack(spacing: 6) {
-                    Text("\(store.activeItems.count) items · \(store.feeds.count) feeds · \(server.requestCount) MCP calls")
+                    Text("\(store.activeItems.count) items · \(allHubTools.count) MCP tools · \(server.requestCount) calls")
                         .font(MiniBoxTheme.fontRowSubtitle)
                         .foregroundStyle(.secondary)
                     KeycapPill("⌘⇧T", compact: true, accent: TickerTheme.accent)
@@ -1512,7 +1574,510 @@ public struct TickerMainView: View {
         }
     }
 
-    // MARK: - Tab 4: MCP & Agents
+    // MARK: - Tab 4: AI Agents Instructions Studio
+
+    @ViewBuilder
+    private var agentsTabContent: some View {
+        agentPresetsSection
+        agentStandingInstructionsSection
+        agentQuickTestSection
+        agentInstructionPacksSection
+        agentConnectedToolsSection
+        agentLiveActivitySection
+    }
+
+    private var agentPresetsSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Quick Presets") {
+                Text(config.agentInstructions.preset.displayName)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(TickerTheme.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(TickerTheme.accent.opacity(0.14)))
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 155, maximum: 280), spacing: 10)],
+                spacing: 10
+            ) {
+                ForEach(TickerAgentPreset.quickPresets) { preset in
+                    let isSelected = config.agentInstructions.preset == preset
+                    Button {
+                        withAnimation(MiniBoxTheme.hoverAnimation) {
+                            config.agentInstructions = TickerAgentInstructions.preset(preset)
+                        }
+                        ToastHUD.shared.show(
+                            title: "\(preset.displayName) Applied",
+                            subtitle: "Live MCP instructions & copy packs updated",
+                            symbolName: preset.symbolName,
+                            accent: TickerTheme.accent
+                        )
+                    } label: {
+                        MiniAppSurface(
+                            cornerRadius: MiniBoxTheme.radiusMD,
+                            padding: 12,
+                            elevated: isSelected,
+                            highlighted: isSelected
+                        ) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 7) {
+                                    Image(systemName: preset.symbolName)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(isSelected ? TickerTheme.accent : .secondary)
+                                    Text(preset.displayName)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2)
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(TickerTheme.accent)
+                                    }
+                                }
+                                Text(preset.subtitle)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var agentStandingInstructionsSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Standing AI Instructions") {
+                Button {
+                    copyText(config.instructionsEndpointURL, toastTitle: "Live Instructions URL Copied")
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "link")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("GET /api/v1/instructions")
+                            .font(MiniBoxTheme.fontMonoCaption)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(MiniBoxTheme.subtleFill))
+                    .overlay(Capsule().strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .help("Copy live REST endpoint for standing rules")
+            }
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Saved automatically and served live via MCP tool `minibox_agent_instructions` and `GET /api/v1/instructions`.")
+                        .font(MiniBoxTheme.fontRowSubtitle)
+                        .foregroundStyle(.secondary)
+
+                    instructionEditorField(
+                        title: "What I want to hear about",
+                        placeholder: "AI launches, build/deploy status, PR reviews needing approval, urgent blockers…",
+                        text: customInstructionBinding(\.topicsOfInterest)
+                    )
+
+                    instructionEditorField(
+                        title: "Urgency rules (Breaking vs Urgent vs Normal)",
+                        placeholder: "Use priority='breaking' ONLY for incidents, failed builds, or blocked agents…",
+                        text: customInstructionBinding(\.urgentCriteria)
+                    )
+
+                    HStack(alignment: .top, spacing: 12) {
+                        instructionEditorField(
+                            title: "Preferred Channels",
+                            placeholder: "agents, deploy, alerts, ai-news, work",
+                            text: customInstructionBinding(\.preferredChannels),
+                            monospaced: true,
+                            minLines: 1
+                        )
+                        .frame(maxWidth: 230)
+
+                        instructionEditorField(
+                            title: "Language & Tone",
+                            placeholder: "Concise 1-line headline (<90 chars) in pt-BR or English, rich details…",
+                            text: customInstructionBinding(\.languageAndStyle),
+                            minLines: 2
+                        )
+                    }
+
+                    instructionEditorField(
+                        title: "Extra Rules",
+                        placeholder: "Optional standing rules (e.g. quiet hours, always dismiss resolved alerts by dedupe_key…)",
+                        text: customInstructionBinding(\.customNotes),
+                        minLines: 2
+                    )
+                }
+            }
+        }
+    }
+
+    private func instructionEditorField(
+        title: String,
+        placeholder: String,
+        text: Binding<String>,
+        monospaced: Bool = false,
+        minLines: Int = 2
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.88))
+
+            TextField(placeholder, text: text, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .font(monospaced ? MiniBoxTheme.fontMonoCaption : .system(size: 12))
+                .lineLimit(minLines...4)
+        }
+    }
+
+    private func customInstructionBinding(_ keyPath: WritableKeyPath<TickerAgentInstructions, String>) -> Binding<String> {
+        Binding(
+            get: { config.agentInstructions[keyPath: keyPath] },
+            set: { newValue in
+                var copy = config.agentInstructions
+                if copy[keyPath: keyPath] != newValue {
+                    copy[keyPath: keyPath] = newValue
+                    copy.preset = .custom
+                    config.agentInstructions = copy
+                }
+            }
+        )
+    }
+
+    private var agentQuickTestSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Interactive Quick Test") {
+                Text("Preview each priority live on the Ticker HUD")
+                    .font(MiniBoxTheme.fontRowSubtitle)
+                    .foregroundStyle(.secondary)
+            }
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
+                HStack(spacing: 8) {
+                    MiniAppActionButton(
+                        "Test Breaking Urgent",
+                        symbolName: "exclamationmark.octagon.fill",
+                        variant: .primary,
+                        size: .compact,
+                        accent: TickerTheme.breaking
+                    ) {
+                        postTestHeadline(
+                            text: "Action needed: production deploy approval waiting",
+                            details: "Canary #412 passed all smoke tests and is blocked waiting for your confirmation to roll out to 100%.",
+                            source: "Deploy Agent",
+                            channel: "alerts",
+                            priority: .breaking,
+                            dedupeKey: "test-breaking-alert"
+                        )
+                    }
+
+                    MiniAppActionButton(
+                        "Test Agent Update",
+                        symbolName: "checkmark.seal.fill",
+                        variant: .secondary,
+                        size: .compact,
+                        accent: TickerTheme.urgent
+                    ) {
+                        postTestHeadline(
+                            text: "Claude Code finished MiniBox MCP Hub refactor (all tests green)",
+                            details: "Updated TickerTool with unified MCP Hub bridging, live standing instructions, and 100% passing Swift Testing suite.",
+                            source: "Claude Code",
+                            channel: "agents",
+                            priority: .urgent,
+                            dedupeKey: "test-agent-update"
+                        )
+                    }
+
+                    MiniAppActionButton(
+                        "Test News Item",
+                        symbolName: "newspaper.fill",
+                        variant: .secondary,
+                        size: .compact,
+                        accent: TickerTheme.accent
+                    ) {
+                        postTestHeadline(
+                            text: "AI Radar: Swift 6.2 & MCP Streamable HTTP adoption surges on macOS",
+                            details: "Local-first desktop agent hubs are replacing fragmented CLI plugins with unified localhost MCP endpoints.",
+                            source: "AI Radar",
+                            channel: "ai-news",
+                            priority: .normal,
+                            dedupeKey: "test-news-item"
+                        )
+                    }
+
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private var agentInstructionPacksSection: some View {
+        let snapshot = currentPackSnapshot
+        let activeContent = packContent(for: selectedPackKind, snapshot: snapshot)
+
+        return VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("1-Click Copyable Agent Instruction Packs") {
+                MiniAppActionButton(
+                    "Copy \(selectedPackKind.shortTitle)",
+                    symbolName: "doc.on.doc",
+                    variant: .primary,
+                    size: .compact
+                ) {
+                    copyText(activeContent, toastTitle: selectedPackKind.toastTitle)
+                }
+            }
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                VStack(alignment: .leading, spacing: 12) {
+                    // Quick 1-click pack selector + instant copy strip
+                    HStack(spacing: 6) {
+                        ForEach(AgentPackKind.allCases) { kind in
+                            let isSelected = selectedPackKind == kind
+                            Button {
+                                withAnimation(MiniBoxTheme.hoverAnimation) {
+                                    selectedPackKind = kind
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: kind.symbolName)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(kind.shortTitle)
+                                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(isSelected ? .white : .primary.opacity(0.84))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM - 1, style: .continuous)
+                                        .fill(isSelected ? TickerTheme.accent : MiniBoxTheme.subtleFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM - 1, style: .continuous)
+                                        .strokeBorder(isSelected ? Color.white.opacity(0.2) : MiniBoxTheme.hairline, lineWidth: 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+
+                    // Live formatted preview
+                    ScrollView {
+                        Text(activeContent)
+                            .font(MiniBoxTheme.fontMonoCaption)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(11)
+                    }
+                    .frame(minHeight: 140, maxHeight: 230)
+                    .background(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .fill(MiniBoxTheme.subtleFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.7)
+                    )
+
+                    // Direct 1-click copy buttons for every pack
+                    HStack(spacing: 6) {
+                        Text("Quick Copy:")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+
+                        ForEach(AgentPackKind.allCases) { kind in
+                            MiniAppActionButton(
+                                kind.shortTitle,
+                                symbolName: "doc.on.doc",
+                                variant: .ghost,
+                                size: .compact
+                            ) {
+                                copyText(packContent(for: kind, snapshot: snapshot), toastTitle: kind.toastTitle)
+                            }
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+    }
+
+    private func packContent(for kind: AgentPackKind, snapshot: TickerInstructionPackSnapshot) -> String {
+        switch kind {
+        case .claudeMD:
+            return TickerInstructionPackBuilder.claudeMarkdownSnippet(snapshot: snapshot)
+        case .universalPrompt:
+            return TickerInstructionPackBuilder.universalSystemPrompt(snapshot: snapshot)
+        case .curlUrgent:
+            return TickerInstructionPackBuilder.curlUrgentExample(snapshot: snapshot)
+        case .mcpConfig:
+            return TickerInstructionPackBuilder.mcpConfigJSON(snapshot: snapshot)
+        }
+    }
+
+    private var agentConnectedToolsSection: some View {
+        let tools = allHubTools
+        return VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Connected MiniBox MCP Hub Tools", count: tools.count) {
+                Text(config.mcpEndpointURL)
+                    .font(MiniBoxTheme.fontMonoCaption)
+                    .foregroundStyle(.secondary)
+            }
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(tools.enumerated()), id: \.element.id) { idx, tool in
+                        if idx > 0 {
+                            hairline
+                        }
+                        hubToolRow(tool)
+                    }
+                }
+            }
+        }
+    }
+
+    private var agentLiveActivitySection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Live Incoming Agent Activity", count: config.recentMCPActivity.count) {
+                if !config.recentMCPActivity.isEmpty {
+                    MiniAppActionButton("Clear Log", symbolName: "trash", variant: .ghost, size: .compact) {
+                        config.clearMCPActivity()
+                    }
+                }
+            }
+
+            if config.recentMCPActivity.isEmpty {
+                MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 16))
+                            .foregroundStyle(TickerTheme.accent.opacity(0.8))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Waiting for agent tool calls")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text("The last 25 calls to \(config.mcpEndpointURL) (Ticker, Prism, Digest, SnapShot, and /api/v1/instructions) appear here live.")
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+            } else {
+                MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
+                    VStack(spacing: 8) {
+                        ForEach(Array(config.recentMCPActivity.enumerated()), id: \.element.id) { idx, entry in
+                            if idx > 0 {
+                                hairline
+                            }
+                            HStack(alignment: .center, spacing: 10) {
+                                Circle()
+                                    .fill(entry.isError ? MiniBoxTheme.signalRed : MiniBoxTheme.signalGreen)
+                                    .frame(width: 6.5, height: 6.5)
+
+                                Text(entry.toolName)
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(entry.isError ? MiniBoxTheme.signalRed : TickerTheme.accent)
+                                    .frame(width: 178, alignment: .leading)
+                                    .lineLimit(1)
+
+                                Text(entry.summary)
+                                    .font(MiniBoxTheme.fontRowSubtitle)
+                                    .foregroundStyle(entry.isError ? MiniBoxTheme.signalRed : .primary.opacity(0.86))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+
+                                Spacer(minLength: 6)
+
+                                Text(shortRelativeAge(from: entry.timestamp))
+                                    .font(MiniBoxTheme.fontMonoCaption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func hubToolRow(_ tool: TickerMCPToolSummary) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(tool.ownerAppID.uppercased())
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundStyle(ownerAccent(for: tool.ownerAppID))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(ownerAccent(for: tool.ownerAppID).opacity(0.14)))
+                .frame(width: 72, alignment: .leading)
+
+            Text(tool.name)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(TickerTheme.accent)
+                .frame(width: 176, alignment: .leading)
+
+            Text(tool.description)
+                .font(MiniBoxTheme.fontRowSubtitle)
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func ownerAccent(for ownerAppID: String) -> Color {
+        switch ownerAppID.lowercased() {
+        case "ticker": return TickerTheme.accent
+        case "prism": return Color(red: 0.44, green: 0.48, blue: 0.94)
+        case "digest": return MiniBoxTheme.signalGreen
+        case "snapshot": return MiniBoxTheme.vermilion
+        default: return MiniBoxTheme.signalAmber
+        }
+    }
+
+    private func postTestHeadline(
+        text: String,
+        details: String,
+        source: String,
+        channel: String,
+        priority: TickerPriority,
+        dedupeKey: String
+    ) {
+        store.post(
+            text: text,
+            details: details,
+            source: source,
+            channel: channel,
+            priority: priority,
+            dedupeKey: dedupeKey
+        )
+        config.recordMCPActivity(
+            toolName: "studio_test",
+            summary: "[\(priority.rawValue)] #\(channel): \(text)",
+            isError: false
+        )
+        if !config.isHUDVisible {
+            onToggleHUD()
+        }
+        ToastHUD.shared.show(
+            title: "\(priority.displayName) Test Sent",
+            subtitle: "#\(channel) · \(source)",
+            symbolName: "dot.radiowaves.left.and.right",
+            accent: priority.accentColor
+        )
+    }
+
+    // MARK: - Tab 5: MCP Hub & Server
 
     private var mcpOverviewSection: some View {
         VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
@@ -1626,35 +2191,20 @@ public struct TickerMainView: View {
     }
 
     private var mcpToolsReferenceSection: some View {
-        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
-            MiniAppSectionHeader("Exposed MCP Tools", count: 9)
+        let tools = allHubTools
+        return VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Exposed MiniBox MCP Hub Tools", count: tools.count)
 
             MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
                 VStack(alignment: .leading, spacing: 8) {
-                    toolRow("ticker_post", "Post or upsert headline (text, details, source, channel, priority, url, dedupe_key, ttl_minutes, pinned)")
-                    toolRow("ticker_update", "Update an existing item in place by id or dedupe_key (text, details, priority, channel, pinned, is_read)")
-                    toolRow("ticker_list", "List active headlines filtered by channel, source, unread state, or limit")
-                    toolRow("ticker_dismiss", "Remove a headline by UUID or dedupe_key")
-                    toolRow("ticker_clear", "Clear board (optionally keeping pinned items or targeting a channel)")
-                    toolRow("ticker_channels", "List channels with item counts or mute/unmute a channel on the HUD")
-                    toolRow("ticker_subscribe_feed", "Subscribe to, list, or remove live RSS / Atom feeds")
-                    toolRow("ticker_set_visible", "Show or hide the live desktop Ticker HUD overlay")
-                    toolRow("ticker_status", "Read HUD status, theme, motion mode, channels, feeds, and port")
+                    ForEach(Array(tools.enumerated()), id: \.element.id) { idx, tool in
+                        if idx > 0 {
+                            hairline
+                        }
+                        hubToolRow(tool)
+                    }
                 }
             }
-        }
-    }
-
-    private func toolRow(_ name: String, _ desc: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(name)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(TickerTheme.accent)
-                .frame(width: 162, alignment: .leading)
-            Text(desc)
-                .font(MiniBoxTheme.fontRowSubtitle)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
         }
     }
 

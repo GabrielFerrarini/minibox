@@ -365,6 +365,78 @@ struct MiniBoxTests {
         )
         #expect(geminiAltEnv == "gem-google-key")
     }
+
+    @MainActor
+    @Test func aiFallbackResolvesConfiguredOrAutoDiscoveredCloudProvider() {
+        let suiteName = "minibox.tests.aifallback.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = MiniBoxAIFallbackStore(defaults: defaults)
+        store.isEnabled = true
+        store.fallbackProfile = MiniBoxAIProfile(backend: .openAI, model: "gpt-4.1-mini", effort: .low)
+
+        // When configured fallback has a key, it is selected
+        let configured = MiniBoxAIFallbackStore.resolveUsableFallback(
+            excluding: .splashLocal,
+            defaults: defaults,
+            environment: ["OPENAI_API_KEY": "sk-test"]
+        )
+        #expect(configured?.backend == .openAI)
+        #expect(configured?.model == "gpt-4.1-mini")
+
+        // When configured fallback has no key, auto-discovers another configured cloud provider key
+        let autoDiscovered = MiniBoxAIFallbackStore.resolveUsableFallback(
+            excluding: .splashLocal,
+            defaults: defaults,
+            environment: ["ANTHROPIC_API_KEY": "sk-ant-test"]
+        )
+        #expect(autoDiscovered?.backend == .anthropic)
+
+        // When disabled and no cloud keys exist, returns nil
+        store.isEnabled = false
+        let none = MiniBoxAIFallbackStore.resolveUsableFallback(
+            excluding: .splashLocal,
+            defaults: defaults,
+            environment: [:]
+        )
+        #expect(none == nil)
+    }
+
+    @MainActor
+    @Test func commandSearchAggregatesFiltersAndSortsProviders() {
+        let providerID = "test.search.\(UUID().uuidString)"
+        defer { MiniBoxCommandSearch.shared.unregisterProvider(id: providerID) }
+
+        var triggered = false
+        MiniBoxCommandSearch.shared.registerProvider(id: providerID) { query in
+            guard let score = MiniBoxCommandSearch.matchScore(
+                query: query,
+                title: "Quantum Release Plan",
+                subtitle: "Prism session memory"
+            ) else { return [] }
+            return [
+                MiniBoxSearchResult(
+                    id: "\(providerID).item",
+                    title: "Quantum Release Plan",
+                    subtitle: "Prism session memory",
+                    category: .prism,
+                    symbolName: "diamond.fill",
+                    score: score
+                ) {
+                    triggered = true
+                }
+            ]
+        }
+
+        let hits = MiniBoxCommandSearch.shared.search(query: "quantum", category: .prism)
+        #expect(hits.contains(where: { $0.id == "\(providerID).item" }))
+        hits.first(where: { $0.id == "\(providerID).item" })?.perform()
+        #expect(triggered)
+
+        let wrongCategory = MiniBoxCommandSearch.shared.search(query: "quantum", category: .ticker)
+        #expect(!wrongCategory.contains(where: { $0.id == "\(providerID).item" }))
+    }
 }
 
 @MainActor

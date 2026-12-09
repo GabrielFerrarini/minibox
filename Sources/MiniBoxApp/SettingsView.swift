@@ -1,5 +1,6 @@
 import AppKit
 import MiniBoxCore
+import Observation
 import ServiceManagement
 import SwiftUI
 
@@ -17,15 +18,22 @@ enum AppPreferences {
     }
 }
 
-private enum SettingsPane: Hashable {
+enum SettingsPane: Hashable {
     case shortcuts
     case aiProviders
     case general
     case appSettings(String)
 }
 
+@MainActor
+@Observable
+final class SettingsNavigationModel {
+    var selectedPane: SettingsPane = .shortcuts
+}
+
 struct SettingsView: View {
     let registry: MiniAppRegistry
+    @Bindable var navigation: SettingsNavigationModel
     let onDockPolicyChanged: (Bool) -> Void
     let onMenuBarStyleChanged: () -> Void
 
@@ -33,7 +41,7 @@ struct SettingsView: View {
     @AppStorage(AppPreferences.openHubOnLaunchKey) private var openHubOnLaunch = true
     @AppStorage(AppPreferences.showMenuBarTitleKey) private var showMenuBarTitle = true
     @Bindable private var aiKeyVault = MiniBoxAIKeyVault.shared
-    @State private var selectedPane: SettingsPane = .shortcuts
+    @Bindable private var fallbackStore = MiniBoxAIFallbackStore.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginItemError: String?
     @State private var keyDrafts: [MiniBoxAIKeyProvider: String] = [:]
@@ -52,7 +60,7 @@ struct SettingsView: View {
                 .frame(height: 1)
 
             Group {
-                switch selectedPane {
+                switch navigation.selectedPane {
                 case .shortcuts:
                     miniAppsTab
                 case .aiProviders:
@@ -68,13 +76,13 @@ struct SettingsView: View {
                     }
                 }
             }
-            .id(selectedPane)
+            .id(navigation.selectedPane)
             .transition(.opacity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(MiniBoxTheme.canvasBackground)
         }
         .frame(minWidth: 660, minHeight: 520)
-        .animation(MiniBoxTheme.stageTransitionAnimation, value: selectedPane)
+        .animation(MiniBoxTheme.stageTransitionAnimation, value: navigation.selectedPane)
         .onAppear {
             for provider in MiniBoxAIKeyProvider.allCases {
                 keyDrafts[provider] = aiKeyVault.savedKey(for: provider)
@@ -91,27 +99,27 @@ struct SettingsView: View {
                     title: "Shortcuts & Apps",
                     symbolName: "command.square",
                     accent: MiniBoxTheme.vermilion,
-                    isSelected: selectedPane == .shortcuts
+                    isSelected: navigation.selectedPane == .shortcuts
                 ) {
-                    selectedPane = .shortcuts
+                    navigation.selectedPane = .shortcuts
                 }
 
                 SettingsTabButton(
                     title: "AI Providers",
                     symbolName: "key.horizontal",
                     accent: Color(red: 0.36, green: 0.44, blue: 0.96),
-                    isSelected: selectedPane == .aiProviders
+                    isSelected: navigation.selectedPane == .aiProviders
                 ) {
-                    selectedPane = .aiProviders
+                    navigation.selectedPane = .aiProviders
                 }
 
                 SettingsTabButton(
                     title: "General",
                     symbolName: "gearshape",
                     accent: MiniBoxTheme.vermilion,
-                    isSelected: selectedPane == .general
+                    isSelected: navigation.selectedPane == .general
                 ) {
-                    selectedPane = .general
+                    navigation.selectedPane = .general
                 }
 
                 if !appsWithSettings.isEmpty {
@@ -125,9 +133,9 @@ struct SettingsView: View {
                             title: app.name,
                             symbolName: app.symbolName,
                             accent: app.accentColor,
-                            isSelected: selectedPane == .appSettings(app.id)
+                            isSelected: navigation.selectedPane == .appSettings(app.id)
                         ) {
-                            selectedPane = .appSettings(app.id)
+                            navigation.selectedPane = .appSettings(app.id)
                         }
                     }
                 }
@@ -141,24 +149,213 @@ struct SettingsView: View {
 
     // MARK: - AI Providers Key Vault Pane
 
+    private var fallbackBackends: [MiniBoxAIBackend] {
+        MiniBoxAIBackend.allCases.filter { !$0.isLocal }
+    }
+
     private var aiProvidersTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: MiniBoxTheme.spaceMD) {
-                MiniAppSectionHeader("Shared AI Provider Keys")
+            VStack(alignment: .leading, spacing: MiniBoxTheme.spaceLG) {
+                VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+                    MiniAppSectionHeader("Automatic Local → Cloud Fallback")
+                    localToCloudFallbackCard
+                }
 
-                Text("Configure cloud API keys once here (or export them in your shell environment). Every MiniBox mini-app — Prism Card, Visuals, Audio Brief, Digest, and future community apps — automatically shares these credentials alongside local servers (Splash, Ollama, LM Studio) and CLI harnesses (Codex, Claude, Pi).")
-                    .font(MiniBoxTheme.fontRowSubtitle)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+                    MiniAppSectionHeader("Shared AI Provider Keys")
 
-                VStack(spacing: 12) {
-                    ForEach(MiniBoxAIKeyProvider.allCases) { provider in
-                        aiProviderKeyCard(provider)
+                    Text("Configure cloud API keys once here (or export them in your shell environment). Every MiniBox mini-app — Prism Card, Visuals, Audio Brief, Digest, and future community apps — automatically shares these credentials alongside local servers (Splash, Ollama, LM Studio) and CLI harnesses (Codex, Claude, Pi).")
+                        .font(MiniBoxTheme.fontRowSubtitle)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(spacing: 12) {
+                        ForEach(MiniBoxAIKeyProvider.allCases) { provider in
+                            aiProviderKeyCard(provider)
+                        }
                     }
+                    .padding(.top, 2)
                 }
             }
             .padding(22)
         }
+    }
+
+    private var localToCloudFallbackCard: some View {
+        let profile = fallbackStore.fallbackProfile
+        let readiness = fallbackReadinessStatus(for: profile.backend)
+
+        let backendBinding = Binding<MiniBoxAIBackend>(
+            get: { fallbackStore.fallbackProfile.backend },
+            set: { newBackend in
+                var updated = fallbackStore.fallbackProfile
+                updated.backend = newBackend
+                updated.model = newBackend.defaultModel
+                updated.endpointURL = newBackend.defaultEndpointURL
+                updated.apiKeyEnvVar = newBackend.defaultAPIKeyEnvVar
+                fallbackStore.fallbackProfile = updated
+            }
+        )
+
+        let modelBinding = Binding<String>(
+            get: { fallbackStore.fallbackProfile.model },
+            set: { newModel in
+                var updated = fallbackStore.fallbackProfile
+                updated.model = newModel
+                fallbackStore.fallbackProfile = updated
+            }
+        )
+
+        let effortBinding = Binding<MiniBoxAIEffort>(
+            get: { fallbackStore.fallbackProfile.effort },
+            set: { newEffort in
+                var updated = fallbackStore.fallbackProfile
+                updated.effort = newEffort
+                fallbackStore.fallbackProfile = updated
+            }
+        )
+
+        return MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Auto-fallback to cloud when local server is offline")
+                            .font(MiniBoxTheme.fontRowTitle)
+                        Text("When Splash, Ollama, or LM Studio isn't running, MiniBox seamlessly switches to the cloud provider below (or any configured key below) instead of failing.")
+                            .font(MiniBoxTheme.fontRowSubtitle)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    Toggle("", isOn: $fallbackStore.isEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                }
+
+                if fallbackStore.isEnabled {
+                    Rectangle()
+                        .fill(MiniBoxTheme.hairline)
+                        .frame(height: 1)
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Fallback Provider")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+
+                            Picker("Fallback Provider", selection: backendBinding) {
+                                ForEach(fallbackBackends) { backend in
+                                    Text(backend.displayName).tag(backend)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Effort")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+
+                            Picker("Effort", selection: effortBinding) {
+                                ForEach(MiniBoxAIEffort.allCases) { effort in
+                                    Text(effort.label).tag(effort)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 112)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Model")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+
+                            Spacer()
+
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(readiness.isReady ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                                    .frame(width: 6, height: 6)
+                                Text(readiness.label)
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(readiness.isReady ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        (readiness.isReady ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                                            .opacity(0.12)
+                                    )
+                            )
+                        }
+
+                        TextField(profile.backend.defaultModel, text: modelBinding)
+                            .textFieldStyle(.roundedBorder)
+                            .font(MiniBoxTheme.fontMonoMeta)
+
+                        if !profile.backend.suggestedModels.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(profile.backend.suggestedModels, id: \.self) { suggested in
+                                        let isCurrent = profile.model == suggested
+                                        Button {
+                                            var updated = fallbackStore.fallbackProfile
+                                            updated.model = suggested
+                                            fallbackStore.fallbackProfile = updated
+                                        } label: {
+                                            Text(suggested)
+                                                .font(.system(size: 10, weight: isCurrent ? .semibold : .medium, design: .monospaced))
+                                                .foregroundStyle(isCurrent ? Color.white : Color.primary.opacity(0.76))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3.5)
+                                                .background(
+                                                    Capsule(style: .continuous)
+                                                        .fill(isCurrent ? Color(red: 0.36, green: 0.44, blue: 0.96) : MiniBoxTheme.subtleFill)
+                                                )
+                                                .overlay(
+                                                    Capsule(style: .continuous)
+                                                        .strokeBorder(
+                                                            isCurrent ? Color.clear : MiniBoxTheme.hairline,
+                                                            lineWidth: 0.75
+                                                        )
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func fallbackReadinessStatus(for backend: MiniBoxAIBackend) -> (isReady: Bool, label: String) {
+        if let vaultProvider = backend.vaultProvider {
+            let source = aiKeyVault.keySource(for: vaultProvider)
+            if source.isConfigured {
+                return (true, "Ready · \(source.badgeText)")
+            }
+            if let alternate = MiniBoxAIKeyProvider.allCases.first(where: { aiKeyVault.keySource(for: $0).isConfigured }) {
+                return (false, "No \(vaultProvider.displayName) key · auto-uses \(alternate.displayName)")
+            }
+            return (false, "Missing \(vaultProvider.displayName) key — add below")
+        }
+        if backend.usesHTTP {
+            return (true, "Ready · Custom HTTP")
+        }
+        return (true, "Ready · Local CLI Harness")
     }
 
     private func aiProviderKeyCard(_ provider: MiniBoxAIKeyProvider) -> some View {
@@ -290,7 +487,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(action.title)
                             .font(MiniBoxTheme.fontRowTitle)
-                        Text("Summon or hide the MiniBox Hub from anywhere on macOS.")
+                        Text(systemShortcutSubtitle(for: action))
                             .font(MiniBoxTheme.fontRowSubtitle)
                             .foregroundStyle(.secondary)
                     }
@@ -316,6 +513,17 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
+        }
+    }
+
+    private func systemShortcutSubtitle(for action: MiniAppShortcutAction) -> String {
+        switch action.id {
+        case MiniBoxCommandSearch.openPaletteActionID:
+            return "Search Prism, Digest, Screenshots, Ticker, and run actions from anywhere."
+        case MiniAppRegistry.openHubActionID:
+            return "Summon or hide the MiniBox Hub from anywhere on macOS."
+        default:
+            return "Trigger \(action.title) from anywhere on macOS."
         }
     }
 

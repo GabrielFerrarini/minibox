@@ -12,13 +12,14 @@ Its architecture separates the host shell from pluggable mini-apps:
 
 ```
 Sources/
-├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer UI primitives, MiniBoxHandoff bus, MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
-├── SnapShotTool/     # Mini-app #1: Flameshot-style capture + annotations + auto-save gallery + Ask Prism (⌘I)
-├── PrismTool/        # Mini-app #2: Unified AI Comprehension Studio (⌘⇧E card, ⌃⇧E clipboard, ⌘⇧L 30s neural Audio Brief + MP3 export, ⌘⇧D silent Digest queue + 1-page Executive Briefing, Vision, De-Slop, Auto-Visual, scalable History + Per-Item Memory + System Context loader, L1/L2/L3 harness router, Benchmark Lab)
-├── TickerTool/       # Mini-app #3: Live 120Hz Apple-glass scrolling desktop news HUD (⌘⇧T) + RSS/Atom feeds + embedded Streamable HTTP MCP v2 server (`127.0.0.1:4789/mcp`)
+├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer & MiniAppTabBar, MiniBoxAI (12 providers + automatic Local→Cloud fallback), MiniBoxAIKeyVault, MiniBoxHandoff & MiniAppEntityShareMenu, MiniBoxMCPRegistry, MiniBoxCommandSearch, MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
+├── SnapShotTool/     # Mini-app #1: Flameshot-style capture + annotations + auto-save gallery + Ask Prism (⌘I) + MCP snapshot_latest
+├── PrismTool/        # Mini-app #2: Interactive AI Studio (⌘⇧E card, ⌃⇧E clipboard, ⌘⇧L 30s neural Audio Brief + MP3 export, Vision, De-Slop, Auto-Visual + Mermaid self-heal, scalable History + Per-Item Memory + System Context loader, Benchmark Lab, MCP prism_open/prism_latest/audiobrief_speak)
+├── DigestTool/       # Mini-app #3: Silent AI reading queue (⌘⇧D) & calm 1-page Executive Briefing (multi-provider + auto-fallback, MCP digest_enqueue/digest_list)
+├── TickerTool/       # Mini-app #4: Live 120Hz Apple-glass desktop news HUD (⌘⇧T) + RSS/Atom feeds + AI Agents Instructions Studio + Unified MiniBox MCP Hub (`127.0.0.1:4789/mcp`)
 ├── <YourName>Tool/   # Every community/AI mini-app lives in its own isolated module here
 ├── MiniBoxCatalog/   # Single testable registration point for ALL mini-apps
-└── MiniBoxApp/       # Host shell: top Menu Bar item, native sidebar Hub, Settings, Shortcut Recorder
+└── MiniBoxApp/       # Host shell: top Menu Bar item, native sidebar Hub (⌘⇧M), Unified Command Palette (⌘K / ⌘⇧K), Settings (AI Providers & Fallback, Shortcuts)
 Tests/
 └── MiniBoxTests/     # Unit tests + automated MiniAppContractTests (validates every registered mini-app)
 ```
@@ -79,12 +80,14 @@ When asked to add a new mini-app or feature to MiniBox, execute these steps in e
 
 ### Step 4 — Implement Cleanly (Container Pattern + Pure Logic)
 - Keep pure logic in `Sendable` types separate from SwiftUI/AppKit views so logic is 100% unit-testable without UI harnesses.
-- **Shared AI Provider Key Vault (`Sources/MiniBoxCore/MiniBoxAIKeyVault.swift`):**
-  - Any mini-app calling cloud AI providers (`OpenAI`, `Anthropic`, `Google Gemini`, `OpenRouter`) should resolve credentials via `MiniBoxAIKeyVault.resolveKey(for:inlineKey:customEnvVar:)` so users enter API keys once in **MiniBox Settings → AI Providers** (or export standard env vars) and every mini-app supports Cloud, Local, and CLI providers seamlessly.
-- **Shared Entity & Cross-App Action Bus (`Sources/MiniBoxCore/MiniBoxHandoff.swift`):**
+- **Shared AI Engine & Key Vault (`Sources/MiniBoxCore/MiniBoxAI.swift`, `MiniBoxAIKeyVault.swift`):**
+  - Any mini-app needing AI inference should call `MiniBoxAIRunner.shared.complete(profile:systemPrompt:userPrompt:allowFallback:true)` using `MiniBoxAIProfile` so it works out-of-the-box with all 12 Cloud, Local, and CLI providers plus automatic Local → Cloud fallback (`MiniBoxAIFallbackStore`) and shared API keys (`MiniBoxAIKeyVault`).
+- **Shared Entity Bus & Dynamic `Send To…` Menu (`MiniBoxHandoff.swift`, `MiniBoxEntityShareMenu.swift`):**
   - Mini-apps stay 100% isolated (Rule R01 — zero cross-tool imports) while collaborating through `MiniBoxEntity` (`.text`, `.image`, `.audio`, `.link`) and `MiniBoxEntityAction`.
-  - In `init()`, register your mini-app's capabilities via `MiniBoxHandoff.shared.registerEntityAction(...)` so any other mini-app can discover and dispatch entities to yours (`actions(for:excludingAppID:)`, `dispatch(entity:toActionID:)`).
-  - Use direct capability probes (`canAnalyzeImages`, `canOpenInPrism`, `canListenAudioBrief`, `canQueueDigest`, `canBroadcastToTicker`, `canCaptureScreen`) to show optional cross-app buttons cleanly.
+  - Register your app's actions via `MiniBoxHandoff.shared.registerEntityAction(...)` and embed `MiniAppEntityShareMenu(kind:excludingAppID:entity:)` so any new mini-app automatically appears in `"Send To…"` menus across the entire suite.
+- **Unified MiniBox MCP Hub & Command Palette Search (`MiniBoxMCPRegistry.swift`, `MiniBoxCommandSearch.swift`):**
+  - Register external-agent MCP tools via `MiniBoxMCPRegistry.shared.register(...)` — they are automatically served on `http://127.0.0.1:4789/mcp` and included in Ticker's AI Agent Instruction Packs.
+  - Register searchable items via `MiniBoxCommandSearch.shared.registerProvider(id:search:)` so your mini-app's data and actions are instantly searchable via `⌘K` / `⌘⇧K`.
 - **UI Container Pattern (`Sources/MiniBoxCore/MiniBoxContainer.swift`):**
   - Wrap windowed mini-apps in `MiniAppStageContainer(title:subtitle:symbolName:accent:...)` so every tool converges on MiniBox's Swiss-macOS chrome, typography, and spacing while keeping its own signature `accent` color and bespoke inner layout!
   - Use `MiniAppSectionHeader`, `MiniAppSurface`, `MiniAppActionButton`, `MiniAppIconButton`, and `KeycapPill` instead of ad-hoc borders/gradients.

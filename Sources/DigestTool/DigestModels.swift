@@ -1,10 +1,15 @@
 import Foundation
 import MiniBoxCore
+import Observation
 import SwiftUI
 
 public enum DigestAccent {
     /// Digest's signature Emerald Teal accent — calm, distinct identity inside MiniBoxContainer.
     public static let emeraldTeal = Color(red: 0.08, green: 0.72, blue: 0.65)
+    /// Matching Prism accent tint for 1-click handoff icon button (zero cross-module import).
+    public static let prismIndigo = Color(red: 0.36, green: 0.44, blue: 0.96)
+    /// Matching Audio Brief accent tint for 1-click listen icon button (zero cross-module import).
+    public static let audioAmber = Color(red: 0.96, green: 0.62, blue: 0.12)
 }
 
 public enum DigestPriority: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -232,11 +237,20 @@ public enum DigestQueueFilter: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+// MARK: - Scoped Preferences (Rule R06: minibox.digest.*)
+
 public enum DigestPreferences {
+    public static let aiProfileKey = "minibox.digest.aiProfile"
     public static let endpointURLKey = "minibox.digest.endpointURL"
     public static let autoProcessKey = "minibox.digest.autoProcess"
 
     public static let defaultEndpointURL = "http://127.0.0.1:8000/v1"
+    public static let defaultAIProfile = MiniBoxAIProfile(
+        backend: .splashLocal,
+        model: "auto",
+        effort: .low,
+        endpointURL: defaultEndpointURL
+    )
 
     public static func registerDefaults(in defaults: UserDefaults = .standard) {
         defaults.register(defaults: [
@@ -265,5 +279,60 @@ public enum DigestPreferences {
 
     public static func setAutoProcess(_ enabled: Bool, in defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: autoProcessKey)
+    }
+
+    public static func aiProfile(in defaults: UserDefaults = .standard) -> MiniBoxAIProfile {
+        if let data = defaults.data(forKey: aiProfileKey),
+           let decoded = try? JSONDecoder().decode(MiniBoxAIProfile.self, from: data) {
+            return decoded
+        }
+        return MiniBoxAIProfile(
+            backend: .splashLocal,
+            model: "auto",
+            effort: .low,
+            endpointURL: endpointURL(in: defaults)
+        )
+    }
+
+    public static func setAIProfile(_ profile: MiniBoxAIProfile, in defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(profile) {
+            defaults.set(data, forKey: aiProfileKey)
+        }
+        if profile.backend == .splashLocal {
+            setEndpointURL(profile.resolvedEndpointURL, in: defaults)
+        }
+    }
+}
+
+// MARK: - Reactive Digest Configuration Store
+
+@MainActor
+@Observable
+public final class DigestConfigStore {
+    public static let shared = DigestConfigStore()
+
+    public var aiProfile: MiniBoxAIProfile {
+        didSet {
+            DigestPreferences.setAIProfile(aiProfile, in: defaults)
+        }
+    }
+
+    public var autoProcess: Bool {
+        didSet {
+            DigestPreferences.setAutoProcess(autoProcess, in: defaults)
+        }
+    }
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        DigestPreferences.registerDefaults(in: defaults)
+        self.aiProfile = DigestPreferences.aiProfile(in: defaults)
+        self.autoProcess = DigestPreferences.autoProcess(in: defaults)
+    }
+
+    public func resetToDefaultProfile() {
+        aiProfile = DigestPreferences.defaultAIProfile
     }
 }
