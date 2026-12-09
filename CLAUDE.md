@@ -12,7 +12,7 @@ Its architecture separates the host shell from pluggable mini-apps:
 
 ```
 Sources/
-├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer & MiniAppTabBar, MiniBoxAI (12 providers + automatic Local→Cloud fallback), MiniBoxAIKeyVault, MiniBoxHandoff & MiniAppEntityShareMenu, MiniBoxMCPRegistry, MiniBoxCommandSearch, MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
+├── MiniBoxCore/      # Shared SDK: MiniApp protocol, MiniBoxContainer & MiniAppTabBar, MiniBoxAI (12 providers + automatic Local→Cloud fallback), MiniBoxAIKeyVault, MiniBoxHandoff & MiniAppEntityShareMenu, MiniBoxMCPRegistry, MiniBoxCommandSearch, MiniBoxUpdater (GitHub Releases auto-update + SHA-256 verification + atomic swap/relaunch), MiniAppRegistry, HotkeyManager, ToastHUD, Permissions, ContractValidator
 ├── SnapShotTool/     # Mini-app #1: Flameshot-style capture + annotations + auto-save gallery + Ask Prism (⌘I) + MCP snapshot_latest
 ├── PrismTool/        # Mini-app #2: Interactive AI Studio (⌘⇧E card, ⌃⇧E clipboard, ⌘⇧L 30s neural Audio Brief + MP3 export, Vision, De-Slop, Auto-Visual + Mermaid self-heal, scalable History + Per-Item Memory + System Context loader, Benchmark Lab, MCP prism_open/prism_latest/audiobrief_speak)
 ├── DigestTool/       # Mini-app #3: Silent AI reading queue (⌘⇧D) & calm 1-page Executive Briefing (multi-provider + auto-fallback, MCP digest_enqueue/digest_list)
@@ -50,8 +50,13 @@ Every PR is checked by `./scripts/validate-structure.sh`, `MiniAppContractTests`
 - **R10 — Mandatory Tests:** Every new mini-app or bug fix MUST include deterministic unit tests in `Tests/MiniBoxTests/<Name>Tests.swift` covering core logic AND `MiniAppContractValidator.validate([app])`.
 - **R11 — Protected Files:** A mini-app PR MUST NOT weaken or modify `.github/workflows/*`, `scripts/validate-structure.sh`, `scripts/ai-verify.sh`, or `Sources/MiniBoxCore/MiniAppContractValidator.swift`.
 - **R12 — No Tracked Build/Local Artifacts:** Never commit `.build/`, `dist/`, `.DS_Store`, `.env`, or `project.yaml`.
-- **R13 — Mandatory Local Verification Gate:** Before opening or updating a PR, the agent MUST run `./scripts/ai-verify.sh` and confirm `AI_VERIFY=PASS`.
+- **R13 — Mandatory Local Verification Gate:** Before opening or updating a PR (or pushing to `main`), the agent MUST run `./scripts/ai-verify.sh` and confirm `AI_VERIFY=PASS`.
 - **R14 — Mandatory Visual Proof on PR:** Any PR adding a mini-app or changing UI MUST include at least one **screenshot, GIF, or screen recording** in the PR description (enforced by CI).
+- **R15 — Small, Frequent Atomic Commits & Sync-First Hygiene:** ALWAYS run `git fetch origin && git pull --rebase origin main` before starting work. Ship **one cohesive feature or fix per commit/PR** and commit immediately once `./scripts/ai-verify.sh` passes — NEVER pile up large multi-feature branches that cause merge conflicts with other contributors/agents.
+- **R16 — Auto-Update & Release Integrity:**
+  - Never break `CFBundleIdentifier` (`com.tiago.minibox`), `CFBundleShortVersionString` (read from `VERSION`), or `Sources/MiniBoxCore/MiniBoxUpdater.swift`.
+  - Every push/merge to `main` touching app code (`Sources/`, `Package.swift`, `VERSION`, `scripts/build-app.sh`) **automatically builds and publishes a new GitHub Release** (`v<major>.<minor>.<next-patch>`) via `.github/workflows/release.yml`, which users receive automatically in MiniBox's Auto-Updater.
+  - For intentional minor/major bumps (e.g. `2.2.0`), update `VERSION` or run `./scripts/release.sh <version> --push`. To skip a binary release on a non-shippable commit, include `[skip release]` in the commit message.
 
 ---
 
@@ -109,15 +114,32 @@ This runs:
 
 Do NOT open a PR unless `./scripts/ai-verify.sh` exits `0` with `AI_VERIFY=PASS`.
 
-### Step 7 — Capture Visual Proof & Open PR
+### Step 7 — Capture Visual Proof, Commit Small & Ship
 - Capture a screenshot of the new mini-app or UI change:
   - Interactive macOS: run `./scripts/build-app.sh --install && open /Applications/MiniBox.app`, open your mini-app, and capture it (e.g., `screencapture` or MiniBox's own `⌘⇧X`).
   - Programmatic SwiftUI snapshot (useful in automated environments): render your view with `ImageRenderer` at `scale = 2.0` to a temporary PNG and attach it to the PR description (do NOT commit temporary PNGs to the repo unless intentionally documenting in `docs/`).
+- **Commit immediately** once verified (one focused feature/fix per commit — never batch unrelated features).
 - Fill out `.github/PULL_REQUEST_TEMPLATE.md` completely: descriptive title, Summary, How to Test, Screenshots/Demo embedded in the PR body, and checked Checklist.
+- Once merged to `main`, `.github/workflows/release.yml` automatically builds, signs, SHA-256 hashes, and publishes the next patch GitHub Release so every installed MiniBox user receives an in-app update notification and 1-click **Update & Relaunch**.
 
 ---
 
-## 4. Platform Gotchas (Save Yourself Debugging Cycles)
+## 4. Auto-Update & Release Playbook (For AI Agents)
+
+MiniBox ships a zero-dependency native auto-updater (`Sources/MiniBoxCore/MiniBoxUpdater.swift`) wired into the Menu Bar, Hub banner, Command Palette (`⌘⇧K`), and **Settings → General → Software Updates**.
+
+| Action | Exact Command / Rule for AI Agents |
+|--------|------------------------------------|
+| Start any new task | `git fetch origin && git pull --rebase origin main` |
+| Ship a normal feature / fix | Run `./scripts/ai-verify.sh` → commit small immediately → open PR (or push to `main`). Merging to `main` automatically publishes the next patch release (`v2.1.x`) for all users' Auto-Updater. |
+| Bump minor / major version | Update `VERSION` (e.g. `2.2.0`) in your PR **or** run `./scripts/release.sh 2.2.0 --push`. |
+| Skip release on a WIP/docs commit | Docs-only commits skip automatically; for code commits that should not ship a release, add `[skip release]` to the commit message. |
+| Rebuild & install locally on macOS | `./scripts/build-app.sh --install` (auto-signs with `MiniBox Local Dev` when installed so macOS TCC preserves Screen Recording permission). |
+| Package a local release archive | `./scripts/build-app.sh --release-zip` → writes `dist/MiniBox-v<VERSION>-macos-arm64.zip` + `.sha256`. |
+
+---
+
+## 5. Platform Gotchas (Save Yourself Debugging Cycles)
 
 | Area | Pitfall | Correct Pattern |
 |------|---------|-----------------|

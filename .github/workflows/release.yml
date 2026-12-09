@@ -2,14 +2,20 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to publish (e.g. 2.1.0, without leading v)'
-        required: true
+        description: 'Explicit version to publish (e.g. 2.2.0, without leading v). Leave empty to auto-bump patch.'
+        required: false
         type: string
+
+concurrency:
+  group: minibox-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -24,31 +30,78 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve release version
+      - name: Resolve release version & check skip conditions
         id: meta
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+          COMMIT_MSG="$(git log -1 --pretty=%B)"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            if echo "$COMMIT_MSG" | grep -qiE '\[skip release\]|\[no release\]'; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "Skipping release due to [skip release] in commit message."
+              exit 0
+            fi
+
+            EXISTING_TAG="$(git tag --points-at HEAD 'v*' | head -n 1 || true)"
+            if [[ -n "$EXISTING_TAG" ]]; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "HEAD is already tagged as ${EXISTING_TAG}; skipping main auto-release."
+              exit 0
+            fi
+
+            # Skip creating a binary release for purely docs/rules-only commits on main
+            CHANGED_FILES="$(git diff-tree --no-commit-id --name-only -r HEAD || true)"
+            APP_CHANGES="$(echo "$CHANGED_FILES" | grep -E '^(Sources/|Package\.swift$|VERSION$|scripts/build-app\.sh$|scripts/generate-icon\.swift$)' || true)"
+            if [[ -z "$APP_CHANGES" ]]; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "No app binary changes in commit; skipping binary release."
+              exit 0
+            fi
+          fi
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
             VERSION="${{ inputs.version }}"
             VERSION="${VERSION#v}"
             TAG="v${VERSION}"
-          else
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             VERSION="${TAG#v}"
+          else
+            BASE_VERSION="$(tr -d '[:space:]' < VERSION)"
+            BASE_VERSION="${BASE_VERSION#v}"
+            BASE_MAJOR="$(echo "$BASE_VERSION" | cut -d. -f1)"
+            BASE_MINOR="$(echo "$BASE_VERSION" | cut -d. -f2)"
+
+            LATEST_SERIES_TAG="$(git tag -l "v${BASE_MAJOR}.${BASE_MINOR}.*" --sort=-v:refname | head -n 1 || true)"
+            if [[ -z "$LATEST_SERIES_TAG" ]]; then
+              VERSION="$BASE_VERSION"
+            else
+              LATEST_VER="${LATEST_SERIES_TAG#v}"
+              LATEST_PATCH="$(echo "$LATEST_VER" | cut -d. -f3 | sed 's/[^0-9].*$//')"
+              NEXT_PATCH=$((LATEST_PATCH + 1))
+              VERSION="${BASE_MAJOR}.${BASE_MINOR}.${NEXT_PATCH}"
+            fi
+            TAG="v${VERSION}"
           fi
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Release version: ${VERSION} (tag: ${TAG})"
+          echo "Publishing MiniBox ${TAG} (commit ${GITHUB_SHA})"
 
       - name: Validate structure & run unit tests
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           ./scripts/validate-structure.sh
           ./scripts/test.sh
 
       - name: Build, sign & archive MiniBox.app
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           ./scripts/build-app.sh --version "${{ steps.meta.outputs.version }}" --release-zip
 
       - name: Verify app bundle & release zip
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           test -x dist/MiniBox.app/Contents/MacOS/MiniBox
           test -f dist/MiniBox.app/Contents/Resources/AppIcon.icns
@@ -57,6 +110,7 @@ jobs:
           ls -lh dist/MiniBox-v*.zip dist/MiniBox-v*.zip.sha256
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -69,6 +123,7 @@ jobs:
             gh release upload "$TAG" "$ZIP_FILE" "$SHA_FILE" --clobber
           else
             gh release create "$TAG" "$ZIP_FILE" "$SHA_FILE" \
+              --target "${GITHUB_SHA}" \
               --title "MiniBox v${VERSION}" \
               --generate-notes
           fi

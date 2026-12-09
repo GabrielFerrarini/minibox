@@ -1,11 +1,14 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "project": "MiniBox",
   "repository": "tyagow/minibox",
+  "bundle_identifier": "com.tiago.minibox",
+  "version_file": "VERSION",
   "swift_language_mode": "6.0",
   "min_macos_version": "14.0",
   "verification_command": "./scripts/ai-verify.sh",
   "scaffolder_command": "./scripts/new-miniapp.sh <PascalCaseName> --category <cat> --symbol <sf-symbol> --tagline \"<one-liner>\"",
+  "release_command": "./scripts/release.sh <major.minor.patch> --push",
   "categories": [
     "capture",
     "developer",
@@ -32,12 +35,26 @@
       "MiniBoxCatalog"
     ]
   },
+  "commit_hygiene": {
+    "sync_before_starting": "git fetch origin && git pull --rebase origin main",
+    "commit_granularity": "Commit and open a PR (or push) immediately after each cohesive feature or fix passes ./scripts/ai-verify.sh to avoid merge conflicts.",
+    "never_batch_unrelated_features": true
+  },
+  "auto_update": {
+    "engine_file": "Sources/MiniBoxCore/MiniBoxUpdater.swift",
+    "release_workflow": ".github/workflows/release.yml",
+    "auto_release_on_main_push": true,
+    "skip_release_commit_token": "[skip release]",
+    "checksum_algorithm": "SHA-256",
+    "must_preserve_bundle_identifier": "com.tiago.minibox"
+  },
   "protected_paths_do_not_modify_for_new_miniapp": [
     ".github/workflows/",
     "scripts/build-app.sh",
     "scripts/validate-structure.sh",
     "scripts/ai-verify.sh",
-    "Sources/MiniBoxCore/MiniAppContractValidator.swift"
+    "Sources/MiniBoxCore/MiniAppContractValidator.swift",
+    "Sources/MiniBoxCore/MiniBoxUpdater.swift"
   ],
   "pr_requirements": {
     "must_pass_ai_verify": true,

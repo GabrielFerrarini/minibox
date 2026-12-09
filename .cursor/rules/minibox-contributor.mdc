@@ -9,12 +9,15 @@ alwaysApply: true
 Before making any change, read `CLAUDE.md` and `minibox.rules.json`.
 
 ## Non-Negotiable Rules
-1. Every new mini-app MUST be scaffolded with `./scripts/new-miniapp.sh <PascalCaseName> --category <cat> --symbol <sf-symbol> --tagline "<text>"` and live in `Sources/<Name>Tool/`.
-2. `*Tool` modules may ONLY import `MiniBoxCore` and Apple system frameworks — NEVER import sibling `*Tool` modules, `MiniBoxCatalog`, or `MiniBoxApp`.
-3. `MiniBoxCore` MUST NEVER import any `*Tool` module.
-4. Register every mini-app in `Sources/MiniBoxCatalog/MiniBoxCatalog.swift` and `Package.swift`.
-5. Keep `defaultHotkey = nil` for new mini-apps unless explicitly requested (`SnapShot` uses `⌘⇧X`, and every shortcut is user-configurable in MiniBox).
-6. Prefix all `UserDefaults`/`@AppStorage` keys with `minibox.<id>.*`.
-7. Write unit tests under `Tests/MiniBoxTests/` covering both logic and `MiniAppContractValidator`.
-8. Run `./scripts/ai-verify.sh` and confirm `AI_VERIFY=PASS` before finishing or opening a PR.
-9. Every PR adding a mini-app or changing UI MUST include a screenshot or demo GIF in the PR description.
+1. **Sync first:** Always run `git fetch origin && git pull --rebase origin main` before starting work.
+2. **Small, frequent commits:** Commit and open a PR/push **immediately** after each cohesive feature or fix passes `./scripts/ai-verify.sh` — never accumulate giant multi-feature branches that cause conflicts.
+3. Every new mini-app MUST be scaffolded with `./scripts/new-miniapp.sh <PascalCaseName> --category <cat> --symbol <sf-symbol> --tagline "<text>"` and live in `Sources/<Name>Tool/`.
+4. `*Tool` modules may ONLY import `MiniBoxCore` and Apple system frameworks — NEVER import sibling `*Tool` modules, `MiniBoxCatalog`, or `MiniBoxApp`. Communicate across tools using `MiniBoxHandoff` / `MiniBoxEntity` and `MiniBoxMCPRegistry`.
+5. `MiniBoxCore` MUST NEVER import any `*Tool` module.
+6. Register every mini-app in `Sources/MiniBoxCatalog/MiniBoxCatalog.swift` and `Package.swift`.
+7. Keep `defaultHotkey = nil` for new mini-apps unless explicitly requested (`SnapShot` uses `⌘⇧X`, and every shortcut is user-configurable in MiniBox).
+8. Prefix all `UserDefaults`/`@AppStorage` keys with `minibox.<id>.*`.
+9. Write unit tests under `Tests/MiniBoxTests/` covering both logic and `MiniAppContractValidator`.
+10. Run `./scripts/ai-verify.sh` and confirm `AI_VERIFY=PASS` before committing or opening a PR.
+11. **Auto-Update & Releases:** Every merge to `main` touching app code automatically builds and publishes the next patch GitHub Release (`v2.1.x`) via `.github/workflows/release.yml`, which MiniBox's `MiniBoxUpdater` delivers to all users automatically. Never break `CFBundleIdentifier` (`com.tiago.minibox`), `VERSION`, or `MiniBoxUpdater.swift`. Use `[skip release]` only if a code commit should not cut a release.
+12. Every PR adding a mini-app or changing UI MUST include a screenshot or demo GIF in the PR description.
