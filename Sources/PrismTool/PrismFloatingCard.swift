@@ -1275,6 +1275,16 @@ private struct PrismFloatingCardView: View {
                 PrismItemMemoryPopover(session: session)
             }
 
+            // 1-Click SnapShot Capture Button (SnapShot <-> Prism mesh)
+            if MiniBoxHandoff.shared.canCaptureScreen {
+                headerIconButton(
+                    symbol: "camera.viewfinder",
+                    help: "Capture screen region with SnapShot"
+                ) {
+                    MiniBoxHandoff.shared.requestScreenCapture()
+                }
+            }
+
             // 1-Click Audio Brief Button
             headerIconButton(
                 symbol: "waveform",
@@ -1285,7 +1295,7 @@ private struct PrismFloatingCardView: View {
                 triggerAudioBrief(text: audioTextForHandoff)
             }
 
-            // Compact Right Cluster: Digest, Glass, Pin Window, Maximize
+            // Compact Right Cluster: Digest, Ticker Broadcast, Glass, Pin Window, Maximize
             if MiniBoxHandoff.shared.canQueueDigest {
                 headerIconButton(
                     symbol: "tray.and.arrow.down",
@@ -1293,6 +1303,16 @@ private struct PrismFloatingCardView: View {
                     disabled: digestTextForHandoff.isEmpty
                 ) {
                     sendToDigest()
+                }
+            }
+
+            if MiniBoxHandoff.shared.canBroadcastToTicker {
+                headerIconButton(
+                    symbol: "dot.radiowaves.left.and.right",
+                    help: "Broadcast to Ticker HUD",
+                    disabled: digestTextForHandoff.isEmpty
+                ) {
+                    broadcastToTicker()
                 }
             }
 
@@ -1401,6 +1421,34 @@ private struct PrismFloatingCardView: View {
                 subtitle: session.ingested.sourceAppName,
                 symbolName: "tray.and.arrow.down.fill",
                 accent: MiniBoxTheme.signalGreen
+            )
+        }
+    }
+
+    private func broadcastToTicker() {
+        let body = digestTextForHandoff
+        guard !body.isEmpty else { return }
+        let firstLine = body
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? "Prism Insight"
+        let headline = firstLine
+            .replacingOccurrences(of: #"^[#>*\-\s]+"#, with: "", options: .regularExpression)
+            .prefix(120)
+        let entity = MiniBoxEntity.text(
+            String(headline),
+            title: String(headline),
+            details: body,
+            sourceAppID: "prism",
+            sourceName: "Prism"
+        )
+        let sent = MiniBoxHandoff.shared.broadcastToTicker(entity)
+        if sent {
+            ToastHUD.shared.show(
+                title: "Broadcasted to Ticker",
+                subtitle: String(headline.prefix(48)),
+                symbolName: "dot.radiowaves.left.and.right",
+                accent: prismAccent
             )
         }
     }

@@ -63,6 +63,22 @@ public final class TickerMiniApp: MiniApp {
         self.mcpHandler = handler
         self.mcpServer = TickerMCPServer(handler: handler)
 
+        MiniBoxHandoff.shared.onBroadcastToTicker = { [weak self] entity in
+            self?.receiveBroadcastEntity(entity)
+        }
+
+        MiniBoxHandoff.shared.registerEntityAction(
+            MiniBoxEntityAction(
+                id: "ticker.broadcast",
+                targetAppID: "ticker",
+                title: "Broadcast to Ticker HUD",
+                symbolName: "dot.radiowaves.left.and.right",
+                acceptedKinds: [.text, .link]
+            ) { [weak self] entity in
+                self?.receiveBroadcastEntity(entity)
+            }
+        )
+
         // Start embedded MCP server & feed poller only when running inside the live macOS app (not headless tests)
         if startServerAutomatically && NSApp != nil {
             if config.mcpEnabled {
@@ -145,6 +161,26 @@ public final class TickerMiniApp: MiniApp {
 
     public func openQuickPost() {
         hudController.presentQuickPost()
+    }
+
+    public func receiveBroadcastEntity(_ entity: MiniBoxEntity) {
+        let headline = (entity.title ?? entity.text ?? entity.combinedText)
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !headline.isEmpty else { return }
+        let cappedHeadline = headline.count > 180 ? String(headline.prefix(177)) + "…" : headline
+        let details = entity.details ?? (headline.count > 180 ? entity.text : nil)
+        store.post(
+            text: cappedHeadline,
+            details: details,
+            source: entity.sourceName,
+            channel: entity.sourceAppID,
+            priority: .normal,
+            urlString: entity.urlString
+        )
+        if config.autoShowOnIncoming && NSApp != nil {
+            hudController.showHUD()
+        }
     }
 
     public func restartServer() {

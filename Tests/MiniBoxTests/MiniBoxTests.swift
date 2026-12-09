@@ -261,6 +261,62 @@ struct MiniBoxTests {
         #expect(reloaded.height == 80)
         #expect(storage.loadThumbnail(for: first) != nil)
     }
+
+    @MainActor
+    @Test func sharedEntityBusDiscoveryAndDispatch() {
+        let bus = MiniBoxHandoff.shared
+        let actionID = "test.entity-bus.consumer"
+        defer { bus.unregisterEntityAction(id: actionID) }
+
+        var received: [MiniBoxEntity] = []
+        bus.registerEntityAction(
+            MiniBoxEntityAction(
+                id: actionID,
+                targetAppID: "test-consumer",
+                title: "Consume Text",
+                symbolName: "sparkles",
+                acceptedKinds: [.text, .link],
+                handler: { entity in
+                    received.append(entity)
+                }
+            )
+        )
+
+        let textActions = bus.actions(for: .text, excludingAppID: "sender-app")
+        #expect(textActions.contains(where: { $0.id == actionID }))
+
+        let selfExcluded = bus.actions(for: .text, excludingAppID: "test-consumer")
+        #expect(!selfExcluded.contains(where: { $0.id == actionID }))
+
+        let imageActions = bus.actions(for: .image)
+        #expect(!imageActions.contains(where: { $0.id == actionID }))
+
+        let textEntity = MiniBoxEntity.text(
+            "Ship MiniBox entity bus",
+            title: "Release Note",
+            details: "Decoupled cross-app entities",
+            urlString: "https://example.com/release",
+            sourceAppID: "sender-app",
+            sourceName: "Sender"
+        )
+        #expect(textEntity.combinedText.contains("Release Note"))
+        #expect(textEntity.combinedText.contains("Ship MiniBox entity bus"))
+        #expect(textEntity.combinedText.contains("https://example.com/release"))
+
+        #expect(bus.dispatch(entity: textEntity, toActionID: actionID))
+        #expect(received.count == 1)
+        #expect(received.first?.id == textEntity.id)
+
+        let imageEntity = MiniBoxEntity.image(
+            pngData: Data([0x89, 0x50, 0x4E, 0x47]),
+            pixelWidth: 10,
+            pixelHeight: 10,
+            sourceAppID: "sender-app",
+            sourceName: "Sender"
+        )
+        #expect(!bus.dispatch(entity: imageEntity, toActionID: actionID))
+        #expect(received.count == 1)
+    }
 }
 
 @MainActor

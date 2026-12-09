@@ -27,6 +27,9 @@ public final class SnapShotMiniApp: MiniApp {
         overlayController.onCaptureCompleted = { [weak self] image in
             self?.lastCapturedImage = image
         }
+        MiniBoxHandoff.shared.onRequestScreenCapture = { [weak self] in
+            self?.captureRegion()
+        }
     }
 
     public var additionalShortcuts: [MiniAppShortcutAction] {

@@ -93,6 +93,60 @@ public final class PrismMiniApp: MiniApp {
         MiniBoxHandoff.shared.onTextForDigest = { [weak self] payload in
             self?.enqueueDigestAndProcess(text: payload.text, source: payload.sourceName)
         }
+
+        MiniBoxHandoff.shared.onTextForPrism = { [weak self] entity in
+            let text = entity.combinedText
+            guard !text.isEmpty else { return }
+            self?.presentCard(for: text, source: entity.sourceName)
+        }
+
+        MiniBoxHandoff.shared.onTextForAudioBrief = { [weak self] entity in
+            let text = entity.combinedText
+            guard !text.isEmpty else { return }
+            self?.briefText(text, source: entity.sourceName)
+        }
+
+        MiniBoxHandoff.shared.registerEntityAction(
+            MiniBoxEntityAction(
+                id: "prism.open",
+                targetAppID: "prism",
+                title: "Ask Prism",
+                symbolName: "diamond.fill",
+                acceptedKinds: [.text, .link]
+            ) { [weak self] entity in
+                let text = entity.combinedText
+                guard !text.isEmpty else { return }
+                self?.presentCard(for: text, source: entity.sourceName)
+            }
+        )
+
+        MiniBoxHandoff.shared.registerEntityAction(
+            MiniBoxEntityAction(
+                id: "prism.audiobrief",
+                targetAppID: "prism",
+                title: "Listen (Audio Brief)",
+                symbolName: "waveform",
+                acceptedKinds: [.text, .link]
+            ) { [weak self] entity in
+                let text = entity.combinedText
+                guard !text.isEmpty else { return }
+                self?.briefText(text, source: entity.sourceName)
+            }
+        )
+
+        MiniBoxHandoff.shared.registerEntityAction(
+            MiniBoxEntityAction(
+                id: "prism.digest",
+                targetAppID: "prism",
+                title: "Queue in Digest",
+                symbolName: "tray.and.arrow.down.fill",
+                acceptedKinds: [.text, .link]
+            ) { [weak self] entity in
+                let text = entity.combinedText
+                guard !text.isEmpty else { return }
+                self?.enqueueDigestAndProcess(text: text, source: entity.sourceName)
+            }
+        )
     }
 
     public var additionalShortcuts: [MiniAppShortcutAction] {

@@ -1742,6 +1742,26 @@ private struct TickerItemInspectView: View {
                     }
                 }
 
+                if MiniBoxHandoff.shared.canOpenInPrism {
+                    inspectActionButton(
+                        title: "Prism",
+                        symbol: "diamond.fill",
+                        tint: Color(red: 0.36, green: 0.44, blue: 0.96)
+                    ) {
+                        sendToPrism(item)
+                    }
+                }
+
+                if MiniBoxHandoff.shared.canListenAudioBrief {
+                    inspectIconButton(
+                        symbol: "waveform",
+                        active: false,
+                        help: "Listen as 30s Audio Brief"
+                    ) {
+                        sendToAudioBrief(item)
+                    }
+                }
+
                 inspectActionButton(
                     title: "Digest",
                     symbol: "text.quote",
@@ -1869,6 +1889,43 @@ private struct TickerItemInspectView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+
+    private func makeEntity(from item: TickerItem) -> MiniBoxEntity {
+        MiniBoxEntity.text(
+            item.text,
+            title: item.text,
+            details: item.details,
+            urlString: item.urlString,
+            sourceAppID: "ticker",
+            sourceName: "Ticker · \(item.source)"
+        )
+    }
+
+    private func sendToPrism(_ item: TickerItem) {
+        let sent = MiniBoxHandoff.shared.sendTextForPrism(makeEntity(from: item))
+        onClose()
+        if !sent {
+            ToastHUD.shared.show(
+                title: "Prism Unavailable",
+                subtitle: "Enable Prism in MiniBox Settings",
+                symbolName: "exclamationmark.triangle",
+                accent: TickerTheme.urgent
+            )
+        }
+    }
+
+    private func sendToAudioBrief(_ item: TickerItem) {
+        let sent = MiniBoxHandoff.shared.sendTextForAudioBrief(makeEntity(from: item))
+        onClose()
+        if !sent {
+            ToastHUD.shared.show(
+                title: "Audio Brief Unavailable",
+                subtitle: "Enable Prism in MiniBox Settings",
+                symbolName: "exclamationmark.triangle",
+                accent: TickerTheme.urgent
+            )
+        }
     }
 
     private func sendToDigest(_ item: TickerItem) {

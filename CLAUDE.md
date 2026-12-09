@@ -79,6 +79,10 @@ When asked to add a new mini-app or feature to MiniBox, execute these steps in e
 
 ### Step 4 — Implement Cleanly (Container Pattern + Pure Logic)
 - Keep pure logic in `Sendable` types separate from SwiftUI/AppKit views so logic is 100% unit-testable without UI harnesses.
+- **Shared Entity & Cross-App Action Bus (`Sources/MiniBoxCore/MiniBoxHandoff.swift`):**
+  - Mini-apps stay 100% isolated (Rule R01 — zero cross-tool imports) while collaborating through `MiniBoxEntity` (`.text`, `.image`, `.audio`, `.link`) and `MiniBoxEntityAction`.
+  - In `init()`, register your mini-app's capabilities via `MiniBoxHandoff.shared.registerEntityAction(...)` so any other mini-app can discover and dispatch entities to yours (`actions(for:excludingAppID:)`, `dispatch(entity:toActionID:)`).
+  - Use direct capability probes (`canAnalyzeImages`, `canOpenInPrism`, `canListenAudioBrief`, `canQueueDigest`, `canBroadcastToTicker`, `canCaptureScreen`) to show optional cross-app buttons cleanly.
 - **UI Container Pattern (`Sources/MiniBoxCore/MiniBoxContainer.swift`):**
   - Wrap windowed mini-apps in `MiniAppStageContainer(title:subtitle:symbolName:accent:...)` so every tool converges on MiniBox's Swiss-macOS chrome, typography, and spacing while keeping its own signature `accent` color and bespoke inner layout!
   - Use `MiniAppSectionHeader`, `MiniAppSurface`, `MiniAppActionButton`, `MiniAppIconButton`, and `KeycapPill` instead of ad-hoc borders/gradients.
