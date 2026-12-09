@@ -98,7 +98,7 @@ public struct PrismMainView: View {
     public var body: some View {
         MiniAppStageContainer(
             title: "Prism",
-            subtitle: "⌘⇧E card · ⌘⇧L 30s Audio Brief · ⌘⇧D silent Digest queue · memory & visuals.",
+            subtitle: "AI comprehension studio — interactive card, 30s neural Audio Brief, Digest queue, memory & visuals.",
             symbolName: "diamond.fill",
             statusColor: splashModelDetected != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
             statusHelp: splashModelDetected != nil ? "Splash local engine reachable at 127.0.0.1:8000" : "Splash local engine offline",
@@ -106,44 +106,79 @@ public struct PrismMainView: View {
             scrollable: false,
             showsHeaderDivider: true
         ) {
-            Picker("", selection: $activeTab) {
-                ForEach(PrismHubTab.allCases) { tab in
-                    if tab == .digest, !digestStore.activeItems.isEmpty {
-                        Text("Digest (\(digestStore.activeItems.count))").tag(tab)
-                    } else {
-                        Text(tab.rawValue).tag(tab)
-                    }
+            HStack(spacing: 8) {
+                MiniAppActionButton(
+                    "Clipboard",
+                    symbolName: "doc.on.clipboard",
+                    keycap: "⌃⇧E",
+                    variant: .secondary,
+                    size: .compact
+                ) {
+                    onLaunchFromClipboard()
+                }
+
+                MiniAppActionButton(
+                    "Open Card",
+                    symbolName: "diamond.fill",
+                    keycap: "⌘⇧E",
+                    variant: .primary,
+                    size: .compact
+                ) {
+                    onLaunchWithText("")
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 440)
         } content: {
-            Group {
-                switch activeTab {
-                case .sessions:
-                    sessionsTab
-                case .digest:
-                    DigestMainView(
-                        store: digestStore,
-                        engine: digestEngine,
-                        embedded: true,
-                        onDropClipboard: onDropClipboardToDigest,
-                        onDropText: onDropTextToDigest,
-                        onProcessItem: onProcessDigestItem,
-                        onGenerateBriefing: onGenerateDigestBriefing,
-                        onOpenInPrism: onOpenDigestItemInPrism,
-                        onListenText: { text, source in
-                            onAudioBriefText(text, source, nil)
-                        }
-                    )
-                case .workspace:
-                    workspaceTab
-                case .routing:
-                    routingTab
-                case .benchmark:
-                    benchmarkTab
+            VStack(spacing: 0) {
+                MiniAppTabBar(
+                    selection: $activeTab,
+                    items: [
+                        MiniAppTabItem(
+                            .sessions,
+                            title: "Sessions",
+                            symbolName: "clock.arrow.circlepath",
+                            badge: sessionStore.index.isEmpty ? nil : "\(sessionStore.index.count)"
+                        ),
+                        MiniAppTabItem(
+                            .digest,
+                            title: "Digest",
+                            symbolName: "tray.full",
+                            badge: digestStore.activeItems.isEmpty ? nil : "\(digestStore.activeItems.count)"
+                        ),
+                        MiniAppTabItem(.workspace, title: "Studio & Audio", symbolName: "waveform"),
+                        MiniAppTabItem(.routing, title: "Routing", symbolName: "slider.horizontal.3"),
+                        MiniAppTabItem(.benchmark, title: "Benchmark", symbolName: "gauge.with.dots.needle.67percent")
+                    ],
+                    accent: Self.prismAccent,
+                    horizontalPadding: 24
+                )
+
+                Group {
+                    switch activeTab {
+                    case .sessions:
+                        sessionsTab
+                    case .digest:
+                        DigestMainView(
+                            store: digestStore,
+                            engine: digestEngine,
+                            embedded: true,
+                            onDropClipboard: onDropClipboardToDigest,
+                            onDropText: onDropTextToDigest,
+                            onProcessItem: onProcessDigestItem,
+                            onGenerateBriefing: onGenerateDigestBriefing,
+                            onOpenInPrism: onOpenDigestItemInPrism,
+                            onListenText: { text, source in
+                                onAudioBriefText(text, source, nil)
+                            }
+                        )
+                    case .workspace:
+                        workspaceTab
+                    case .routing:
+                        routingTab
+                    case .benchmark:
+                        benchmarkTab
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -247,8 +247,12 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
             onPopOutTool: { [weak self] app in self?.openStandaloneWindow(for: app) }
         )
 
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let defaultWidth = min(1160, max(980, visible.width * 0.88))
+        let defaultHeight = min(740, max(640, visible.height * 0.86))
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 840, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: defaultWidth, height: defaultHeight),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -258,7 +262,9 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 980, height: 640)
         window.center()
+        window.setFrameAutosaveName("MiniBoxHubWindowV2")
         window.contentView = NSHostingView(rootView: view)
 
         self.hubWindow = window
@@ -284,13 +290,14 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         )
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 460),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 560),
+            styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "MiniBox Settings"
         window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 660, height: 520)
         window.center()
         window.contentView = NSHostingView(rootView: view)
 
@@ -308,14 +315,19 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
             return
         }
 
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let width = min(980, max(820, visible.width * 0.80))
+        let height = min(680, max(560, visible.height * 0.80))
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "\(app.name) — MiniBox"
         window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 820, height: 560)
         window.center()
         window.contentView = NSHostingView(rootView: view)
 

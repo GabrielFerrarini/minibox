@@ -299,12 +299,15 @@ public struct MiniAppStageContainer<HeaderActions: View, Content: View, Footer: 
                         .font(MiniBoxTheme.fontStageSubtitle)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .layoutPriority(1)
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 16)
 
             actions
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, density.horizontalPadding)
         .padding(.top, density.headerTopPadding)
@@ -523,8 +526,8 @@ public struct MiniAppActionButton: View {
 
     public var body: some View {
         let radius: CGFloat = size == .compact ? MiniBoxTheme.radiusSM - 1 : MiniBoxTheme.radiusSM
-        let hPad: CGFloat = size == .compact ? 9.5 : 13
-        let vPad: CGFloat = size == .compact ? 4.5 : 7
+        let hPad: CGFloat = size == .compact ? 11 : 14
+        let vPad: CGFloat = size == .compact ? 5.5 : 7.5
 
         Button(action: action) {
             HStack(spacing: size == .compact ? 5 : 6.5) {
@@ -568,6 +571,7 @@ public struct MiniAppActionButton: View {
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
         .buttonStyle(MiniBoxTactilePressStyle())
+        .fixedSize(horizontal: !fullWidth, vertical: false)
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.45 : 1.0)
         .onHover { hovering in
@@ -819,5 +823,137 @@ private struct MiniBoxTactilePressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.92 : 1.0)
             .animation(MiniBoxTheme.pressAnimation, value: configuration.isPressed)
+    }
+}
+
+// MARK: - MiniAppTabBar (Dedicated Studio Sub-Navigation Bar)
+
+public struct MiniAppTabItem<Tab: Hashable>: Identifiable {
+    public let tab: Tab
+    public let title: String
+    public let symbolName: String?
+    public let badge: String?
+
+    public var id: Tab { tab }
+
+    public init(
+        _ tab: Tab,
+        title: String,
+        symbolName: String? = nil,
+        badge: String? = nil
+    ) {
+        self.tab = tab
+        self.title = title
+        self.symbolName = symbolName
+        self.badge = badge
+    }
+}
+
+/// Clean full-width macOS studio tab strip that sits below a `MiniAppStageContainer` header divider,
+/// keeping the stage header uncluttered and giving every tab generous breathing room.
+@MainActor
+public struct MiniAppTabBar<Tab: Hashable>: View {
+    @Environment(\.miniAppAccent) private var envAccent
+
+    @Binding public var selection: Tab
+    public let items: [MiniAppTabItem<Tab>]
+    public let accent: Color?
+    public let horizontalPadding: CGFloat
+
+    @State private var hoveredTab: Tab?
+
+    public init(
+        selection: Binding<Tab>,
+        items: [MiniAppTabItem<Tab>],
+        accent: Color? = nil,
+        horizontalPadding: CGFloat = 24
+    ) {
+        self._selection = selection
+        self.items = items
+        self.accent = accent
+        self.horizontalPadding = horizontalPadding
+    }
+
+    private var resolvedAccent: Color {
+        accent ?? envAccent
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(items) { item in
+                        let isSelected = selection == item.tab
+                        let isHovered = hoveredTab == item.tab
+
+                        Button {
+                            withAnimation(MiniBoxTheme.hoverAnimation) {
+                                selection = item.tab
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if let symbolName = item.symbolName {
+                                    Image(systemName: symbolName)
+                                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                        .foregroundStyle(isSelected ? resolvedAccent : .secondary)
+                                }
+
+                                Text(item.title)
+                                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? .primary : .secondary)
+                                    .lineLimit(1)
+
+                                if let badge = item.badge, !badge.isEmpty {
+                                    Text(badge)
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(isSelected ? resolvedAccent : .secondary)
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            Capsule().fill(
+                                                isSelected
+                                                    ? resolvedAccent.opacity(0.16)
+                                                    : MiniBoxTheme.subtleFill
+                                            )
+                                        )
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                    .fill(
+                                        isSelected
+                                            ? resolvedAccent.opacity(0.13)
+                                            : (isHovered ? MiniBoxTheme.subtleHover : Color.clear)
+                                    )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? resolvedAccent.opacity(0.32) : Color.clear,
+                                        lineWidth: 0.75
+                                    )
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .onHover { hovering in
+                            withAnimation(MiniBoxTheme.hoverAnimation) {
+                                hoveredTab = hovering ? item.tab : (hoveredTab == item.tab ? nil : hoveredTab)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, 9)
+            }
+            .background(MiniBoxTheme.subtleFill.opacity(0.35))
+
+            Rectangle()
+                .fill(MiniBoxTheme.hairline)
+                .frame(height: 1)
+        }
     }
 }

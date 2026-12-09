@@ -24,7 +24,7 @@ struct LauncherHubView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 218)
+                .frame(width: 224)
 
             Rectangle()
                 .fill(MiniBoxTheme.hairline)
@@ -36,7 +36,7 @@ struct LauncherHubView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(MiniBoxTheme.canvasBackground)
         }
-        .frame(minWidth: 780, minHeight: 520)
+        .frame(minWidth: 980, minHeight: 640)
         .animation(MiniBoxTheme.stageTransitionAnimation, value: selection)
         .task {
             if case .tool(let id) = selection, registry.app(withID: id) == nil, let first = registry.apps.first {

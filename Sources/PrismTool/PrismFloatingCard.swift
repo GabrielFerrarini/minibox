@@ -794,11 +794,12 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         let host = PrismCardHostState(initialSession: newSession)
         self.hostState = host
 
-        let width: CGFloat = host.showHistorySidebar ? 760 : 720
-        let height: CGFloat = 580
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let desiredWidth: CGFloat = host.showHistorySidebar ? 1080 : 900
+        let width: CGFloat = min(desiredWidth, max(740, visible.width - 48))
+        let height: CGFloat = min(650, max(500, visible.height - 64))
 
         var x = mouse.x - width / 2
         var y = mouse.y - height - 24
@@ -824,7 +825,7 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         // Window dragging is handled explicitly by WindowDragHandleView in the top titlebar.
         cardPanel.isMovableByWindowBackground = false
         cardPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        cardPanel.minSize = NSSize(width: 540, height: 400)
+        cardPanel.minSize = NSSize(width: 740, height: 480)
         cardPanel.delegate = self
         cardPanel.onEscape = { [weak self] in
             self?.dismiss()
@@ -844,10 +845,10 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     host.showHistorySidebar = willShow
                 }
-                if willShow, let cardPanel, cardPanel.frame.width < 820 {
+                if willShow, let cardPanel, cardPanel.frame.width < 1040 {
                     let screenFrame = cardPanel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
                     let maxW = (screenFrame?.width ?? 1440) - 48
-                    let targetW = min(maxW, max(820, cardPanel.frame.width + 160))
+                    let targetW = min(maxW, max(1040, cardPanel.frame.width + 200))
                     var frame = cardPanel.frame
                     frame.size.width = targetW
                     if let screenFrame, frame.maxX > screenFrame.maxX - 16 {
@@ -1103,7 +1104,7 @@ private struct PrismFloatingCardView: View {
         .overlay(alignment: .topTrailing) {
             if let hint = hoverHint, hint.placement == .top {
                 hoverLabelPill(hint)
-                    .padding(.top, 50)
+                    .padding(.top, 54)
                     .padding(.trailing, 14)
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
             }
@@ -1440,100 +1441,121 @@ private struct PrismFloatingCardView: View {
                 PrismItemMemoryPopover(session: session)
             }
 
-            // 1-Click SnapShot Capture Button (SnapShot <-> Prism mesh)
-            if MiniBoxHandoff.shared.canCaptureScreen {
+            // Entity Actions Group: Capture, Audio Brief, Digest, Ticker Broadcast
+            HStack(spacing: 3) {
+                if MiniBoxHandoff.shared.canCaptureScreen {
+                    headerIconButton(
+                        id: "header.capture",
+                        symbol: "camera.viewfinder",
+                        label: "Capture Screen",
+                        detail: "Snap region with SnapShot → Ask Prism",
+                        accent: MiniBoxTheme.vermilion
+                    ) {
+                        MiniBoxHandoff.shared.requestScreenCapture()
+                    }
+                }
+
                 headerIconButton(
-                    id: "header.capture",
-                    symbol: "camera.viewfinder",
-                    label: "Capture Screen",
-                    detail: "Snap region with SnapShot → Ask Prism",
-                    accent: MiniBoxTheme.vermilion
+                    id: "header.audio",
+                    symbol: "waveform",
+                    tint: session.audioFilePath != nil ? MiniBoxTheme.signalGreen : .white.opacity(0.84),
+                    label: "Audio Brief",
+                    detail: headerAudioScopeDetail,
+                    accent: AudioBriefTheme.accent,
+                    disabled: !canTriggerAudioBrief() || audioTextForHandoff.isEmpty
                 ) {
-                    MiniBoxHandoff.shared.requestScreenCapture()
+                    triggerAudioBrief(text: audioTextForHandoff)
+                }
+
+                if MiniBoxHandoff.shared.canQueueDigest {
+                    headerIconButton(
+                        id: "header.digest",
+                        symbol: "tray.and.arrow.down",
+                        label: "Drop to Digest",
+                        detail: headerDigestScopeDetail,
+                        accent: DigestAccent.emeraldTeal,
+                        disabled: digestTextForHandoff.isEmpty
+                    ) {
+                        sendToDigest()
+                    }
+                }
+
+                if MiniBoxHandoff.shared.canBroadcastToTicker {
+                    headerIconButton(
+                        id: "header.ticker",
+                        symbol: "dot.radiowaves.left.and.right",
+                        label: "Broadcast to Ticker",
+                        detail: "Send headline & insight to desktop HUD",
+                        accent: prismAccent,
+                        disabled: broadcastSourceText.isEmpty
+                    ) {
+                        broadcastToTicker()
+                    }
                 }
             }
+            .padding(2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.65)
+            )
 
-            // 1-Click Audio Brief Button (Full Original Source Text)
-            headerIconButton(
-                id: "header.audio",
-                symbol: "waveform",
-                tint: session.audioFilePath != nil ? MiniBoxTheme.signalGreen : .white.opacity(0.82),
-                label: "Audio Brief",
-                detail: headerAudioScopeDetail,
-                accent: AudioBriefTheme.accent,
-                disabled: !canTriggerAudioBrief() || audioTextForHandoff.isEmpty
-            ) {
-                triggerAudioBrief(text: audioTextForHandoff)
-            }
-
-            // Compact Right Cluster: Digest, Ticker Broadcast, Glass, Pin Window, Maximize
-            if MiniBoxHandoff.shared.canQueueDigest {
+            // Window Controls Group: Glass, Pin, Maximize
+            HStack(spacing: 3) {
                 headerIconButton(
-                    id: "header.digest",
-                    symbol: "tray.and.arrow.down",
-                    label: "Drop to Digest",
-                    detail: headerDigestScopeDetail,
-                    accent: DigestAccent.emeraldTeal,
-                    disabled: digestTextForHandoff.isEmpty
+                    id: "header.glass",
+                    symbol: session.isTranslucent ? "circle.lefthalf.filled" : "circle.fill",
+                    tint: .white.opacity(0.82),
+                    label: session.isTranslucent ? "Glass Mode" : "Solid Mode",
+                    detail: session.isTranslucent ? "Switch to solid opaque card" : "Switch to translucent glass card"
                 ) {
-                    sendToDigest()
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        session.isTranslucent.toggle()
+                    }
                 }
-            }
 
-            if MiniBoxHandoff.shared.canBroadcastToTicker {
                 headerIconButton(
-                    id: "header.ticker",
-                    symbol: "dot.radiowaves.left.and.right",
-                    label: "Broadcast to Ticker",
-                    detail: "Send headline & insight to desktop HUD",
-                    accent: prismAccent,
-                    disabled: broadcastSourceText.isEmpty
+                    id: "header.pin",
+                    symbol: session.isPinned ? "pin.fill" : "pin",
+                    tint: session.isPinned ? prismAccent : .white.opacity(0.80),
+                    label: session.isPinned ? "Unpin Window" : "Pin on Top",
+                    detail: session.isPinned ? "Allow other windows in front" : "Keep floating above all apps"
                 ) {
-                    broadcastToTicker()
+                    session.isPinned.toggle()
+                    onTogglePin(session.isPinned)
+                }
+
+                headerIconButton(
+                    id: "header.zoom",
+                    symbol: "arrow.up.left.and.arrow.down.right",
+                    label: "Maximize / Restore",
+                    detail: "Expand card or restore compact size"
+                ) {
+                    onToggleZoom()
                 }
             }
-
-            headerIconButton(
-                id: "header.glass",
-                symbol: session.isTranslucent ? "circle.lefthalf.filled" : "circle.fill",
-                tint: .white.opacity(0.80),
-                label: session.isTranslucent ? "Glass Mode" : "Solid Mode",
-                detail: session.isTranslucent ? "Switch to solid opaque card" : "Switch to translucent glass card"
-            ) {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    session.isTranslucent.toggle()
-                }
-            }
-
-            headerIconButton(
-                id: "header.pin",
-                symbol: session.isPinned ? "pin.fill" : "pin",
-                tint: session.isPinned ? prismAccent : .white.opacity(0.78),
-                label: session.isPinned ? "Unpin Window" : "Pin on Top",
-                detail: session.isPinned ? "Allow other windows in front" : "Keep floating above all apps"
-            ) {
-                session.isPinned.toggle()
-                onTogglePin(session.isPinned)
-            }
-
-            headerIconButton(
-                id: "header.zoom",
-                symbol: "arrow.up.left.and.arrow.down.right",
-                label: "Maximize / Restore",
-                detail: "Expand card or restore compact size"
-            ) {
-                onToggleZoom()
-            }
+            .padding(2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.65)
+            )
         }
-        .padding(.trailing, 12)
-        .frame(height: 44)
+        .padding(.trailing, 14)
+        .frame(height: 48)
         .background(WindowDragHandleView())
     }
 
     private func headerIconButton(
         id: String,
         symbol: String,
-        tint: Color = .white.opacity(0.78),
+        tint: Color = .white.opacity(0.80),
         label: String,
         detail: String,
         accent: Color = prismAccent,
@@ -1543,16 +1565,16 @@ private struct PrismFloatingCardView: View {
         let isHovered = hoveredControlID == id && !disabled
         return Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(disabled ? .white.opacity(0.24) : (isHovered ? .white : tint))
-                .frame(width: 25, height: 25)
+                .frame(width: 27, height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHovered ? accent.opacity(0.26) : Color.white.opacity(0.06))
+                        .fill(isHovered ? accent.opacity(0.30) : Color.clear)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isHovered ? accent.opacity(0.55) : Color.clear, lineWidth: 0.75)
+                        .strokeBorder(isHovered ? accent.opacity(0.58) : Color.clear, lineWidth: 0.75)
                 )
         }
         .buttonStyle(.plain)

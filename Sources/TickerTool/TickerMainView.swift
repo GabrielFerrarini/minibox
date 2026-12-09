@@ -85,51 +85,73 @@ public struct TickerMainView: View {
             statusHelp: server.status.summaryText,
             accent: TickerTheme.accent,
             density: .regular,
-            scrollable: true,
+            scrollable: false,
             showsHeaderDivider: true
         ) {
-            HStack(spacing: 8) {
-                Picker("", selection: $activeTab) {
-                    ForEach(TickerTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 268)
-
-                MiniAppActionButton(
-                    config.isHUDVisible ? "Hide HUD" : "Show HUD",
-                    symbolName: config.isHUDVisible ? "eye.slash" : "dot.radiowaves.left.and.right",
-                    keycap: "⌘⇧T",
-                    variant: config.isHUDVisible ? .secondary : .primary,
-                    size: .compact
-                ) {
-                    onToggleHUD()
-                }
+            MiniAppActionButton(
+                config.isHUDVisible ? "Hide HUD" : "Show HUD",
+                symbolName: config.isHUDVisible ? "eye.slash" : "dot.radiowaves.left.and.right",
+                keycap: "⌘⇧T",
+                variant: config.isHUDVisible ? .secondary : .primary,
+                size: .compact
+            ) {
+                onToggleHUD()
             }
         } content: {
-            switch activeTab {
-            case .board:
-                composerSection
-                channelAndFocusFilterBar
-                liveQueueSection
-            case .design:
-                liveMiniPreviewSection
-                themeAndAccentSection
-                placementAndGeometrySection
-                typographyAndDisplaySection
-                motionAndReadingSection
-            case .feeds:
-                starterPresetsSection
-                customFeedFormSection
-                subscribedFeedsSection
-                channelMuteControlsSection
-            case .mcp:
-                mcpOverviewSection
-                mcpConfigCopySection
-                mcpToolsReferenceSection
+            VStack(spacing: 0) {
+                MiniAppTabBar(
+                    selection: $activeTab,
+                    items: [
+                        MiniAppTabItem(
+                            .board,
+                            title: "Board",
+                            symbolName: "newspaper",
+                            badge: store.activeItems.isEmpty ? nil : "\(store.activeItems.count)"
+                        ),
+                        MiniAppTabItem(.design, title: "Design Studio", symbolName: "paintpalette"),
+                        MiniAppTabItem(
+                            .feeds,
+                            title: "RSS Feeds",
+                            symbolName: "dot.radiowaves.up.forward",
+                            badge: store.feeds.isEmpty ? nil : "\(store.feeds.count)"
+                        ),
+                        MiniAppTabItem(.mcp, title: "MCP Server", symbolName: "network")
+                    ],
+                    accent: TickerTheme.accent,
+                    horizontalPadding: 28
+                )
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: MiniAppContentDensity.regular.sectionSpacing) {
+                        switch activeTab {
+                        case .board:
+                            composerSection
+                            channelAndFocusFilterBar
+                            liveQueueSection
+                        case .design:
+                            liveMiniPreviewSection
+                            themeAndAccentSection
+                            placementAndGeometrySection
+                            typographyAndDisplaySection
+                            motionAndReadingSection
+                        case .feeds:
+                            starterPresetsSection
+                            customFeedFormSection
+                            subscribedFeedsSection
+                            channelMuteControlsSection
+                        case .mcp:
+                            mcpOverviewSection
+                            mcpConfigCopySection
+                            mcpToolsReferenceSection
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, MiniAppContentDensity.regular.horizontalPadding)
+                    .padding(.top, MiniAppContentDensity.regular.contentTopPadding)
+                    .padding(.bottom, MiniAppContentDensity.regular.contentBottomPadding)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } footer: {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
