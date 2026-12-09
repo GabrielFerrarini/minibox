@@ -10,11 +10,11 @@ public enum DigestEngineError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .serverUnreachable(let url):
-            return "Could not reach local Splash server at \(url)."
+            return "Could not reach AI provider endpoint at \(url)."
         case .httpError(let code, let body):
-            return "Splash HTTP \(code): \(body.prefix(220))"
+            return code == 0 ? body : "Provider HTTP \(code): \(body.prefix(220))"
         case .emptyResponse:
-            return "Local model returned an empty response."
+            return "AI provider returned an empty response."
         case .invalidAnalysisPayload(let detail):
             return "Could not parse Digest analysis JSON: \(detail)"
         case .noActiveItems:
@@ -55,11 +55,15 @@ public actor DigestEngine {
 
     public func analyzeItem(
         _ rawText: String,
+        profile: PrismProfile? = nil,
         endpointURL: String? = nil
     ) async throws -> DigestAnalysis {
-        let resolvedEndpoint = endpointURL ?? DigestPreferences.endpointURL()
+        let effectiveProfile = await resolveDigestProfile(explicit: profile, endpointOverride: endpointURL)
+        let budget = effectiveProfile.backend.isLocal ? PrismContextBudget.localMaxCharacters : PrismContextBudget.remoteMaxCharacters
+        let budgeted = PrismContextBudget.windowedText(rawText, maxCharacters: budget)
+
         let systemPrompt = """
-        You are Digest, a calm, razor-sharp executive assistant running locally inside MiniBox.
+        You are Digest, a calm, razor-sharp executive assistant inside MiniBox.
         Given a wall of text (AI output, thread, document, or note — in English or Portuguese; write your response in the SAME language as the input), extract a structured executive summary.
 
         Respond with ONLY a single valid JSON object matching this exact schema (no markdown fences, no commentary):
@@ -81,16 +85,15 @@ public actor DigestEngine {
         Analyze and classify the following text into the JSON schema:
 
         \"\"\"
-        \(rawText)
+        \(budgeted.text)
         \"\"\"
         """
 
-        let content = try await completeChat(
-            endpointURL: resolvedEndpoint,
+        let content = try await completeWithProfile(
+            effectiveProfile,
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
-            temperature: 0.2,
-            timeoutSeconds: 60
+            temperature: 0.2
         )
 
         return try Self.parseAnalysisJSON(content)
@@ -100,6 +103,7 @@ public actor DigestEngine {
 
     public func synthesizeBriefing(
         items: [DigestItem],
+        profile: PrismProfile? = nil,
         endpointURL: String? = nil
     ) async throws -> String {
         let active = items.filter { !$0.isArchived }
@@ -107,9 +111,9 @@ public actor DigestEngine {
             throw DigestEngineError.noActiveItems
         }
 
-        let resolvedEndpoint = endpointURL ?? DigestPreferences.endpointURL()
+        let effectiveProfile = await resolveDigestProfile(explicit: profile, endpointOverride: endpointURL)
         let systemPrompt = """
-        You are Digest, an executive chief-of-staff running locally inside MiniBox.
+        You are Digest, an executive chief-of-staff inside MiniBox.
         Synthesize the user's queued items into ONE calm, scannable, 1-page executive briefing in clean Markdown.
         Match the primary language of the queued items (English or Portuguese).
 
@@ -132,12 +136,11 @@ public actor DigestEngine {
         \(dossier)
         """
 
-        let content = try await completeChat(
-            endpointURL: resolvedEndpoint,
+        let content = try await completeWithProfile(
+            effectiveProfile,
             systemPrompt: systemPrompt,
             userPrompt: userPrompt,
-            temperature: 0.25,
-            timeoutSeconds: 120
+            temperature: 0.25
         )
 
         let cleaned = Self.stripThinkBlocks(content)
@@ -147,70 +150,49 @@ public actor DigestEngine {
         return cleaned
     }
 
-    // MARK: - HTTP Chat Completion
+    private func resolveDigestProfile(
+        explicit: PrismProfile?,
+        endpointOverride: String?
+    ) async -> PrismProfile {
+        var resolved: PrismProfile
+        if let explicit {
+            resolved = explicit
+        } else {
+            resolved = await MainActor.run { PrismConfigStore.shared.routing.digest }
+        }
+        if let endpointOverride, !endpointOverride.isEmpty, resolved.backend == .splashLocal {
+            resolved.endpointURL = endpointOverride
+        }
+        return resolved
+    }
 
-    private func completeChat(
-        endpointURL: String,
+    private func completeWithProfile(
+        _ profile: PrismProfile,
         systemPrompt: String,
         userPrompt: String,
-        temperature: Double,
-        timeoutSeconds: TimeInterval
+        temperature: Double
     ) async throws -> String {
-        let base = Self.normalizedBaseURL(endpointURL)
-        guard let url = URL(string: "\(base)/chat/completions") else {
-            throw DigestEngineError.serverUnreachable(base)
-        }
-
-        guard let model = await probeSplashModel(endpointURL: base) else {
-            throw DigestEngineError.serverUnreachable(base)
-        }
-
-        let payload: [String: Any] = [
-            "model": model,
-            "stream": false,
-            "temperature": temperature,
-            "reasoning_effort": "low",
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userPrompt]
-            ]
-        ]
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = timeoutSeconds
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-
-        let data: Data
-        let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
-        } catch {
-            throw DigestEngineError.serverUnreachable(base)
+            let result = try await PrismHarnessRunner.shared.runRawChat(
+                profile: profile,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                temperature: temperature,
+                disableThinking: false
+            )
+            return result.text
+        } catch let runnerErr as PrismRunnerError {
+            switch runnerErr {
+            case .serverUnreachable(let url):
+                throw DigestEngineError.serverUnreachable(url)
+            case .httpError(let code, let body):
+                throw DigestEngineError.httpError(code, body)
+            case .emptyResponse:
+                throw DigestEngineError.emptyResponse
+            default:
+                throw DigestEngineError.httpError(0, runnerErr.localizedDescription)
+            }
         }
-
-        guard let http = response as? HTTPURLResponse else {
-            throw DigestEngineError.serverUnreachable(base)
-        }
-
-        guard http.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            throw DigestEngineError.httpError(http.statusCode, body)
-        }
-
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = obj["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any],
-              let content = message["content"] as? String else {
-            throw DigestEngineError.emptyResponse
-        }
-
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw DigestEngineError.emptyResponse
-        }
-        return trimmed
     }
 
     // MARK: - Resilient Parsing Helpers

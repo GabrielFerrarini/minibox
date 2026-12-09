@@ -1156,44 +1156,176 @@ public struct PrismMainView: View {
         }
     }
 
-    // MARK: - Tab 3: Routing (Per-Tier Backend + Model + Effort)
+    // MARK: - Tab 3: Routing (Per-Workflow Provider + Model + Effort)
 
     private var routingTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("Configure which harness, model, and effort level runs for each action tier.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Configure any cloud API, local server, or CLI harness independently for every workflow.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                        Text("Shared cloud API keys (OpenAI, Anthropic, Gemini, OpenRouter) can be saved once in MiniBox Settings → AI Providers or set via env vars.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
                     Spacer()
-                    Button("Reset Defaults") {
+                    MiniAppActionButton("Reset Defaults", symbolName: "arrow.counterclockwise", variant: .secondary, size: .compact) {
                         config.resetDefaults()
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
 
-                tierEditorCard(tier: .quickSummary, profile: $config.routing.summary)
-                tierEditorCard(tier: .visualCanvas, profile: $config.routing.visual)
-                tierEditorCard(tier: .agentAction, profile: $config.routing.agent)
+                // 1-Click Apply Provider Across All Apps & Workflows
+                MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("QUICK SWITCH ALL WORKFLOWS")
+                                .miniBoxSectionLabelStyle()
+                            Spacer()
+                            Text("Applies provider & default model to L1, L2, L3, Audio Brief & Digest")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                quickSwitchChip(.openAI)
+                                quickSwitchChip(.anthropic)
+                                quickSwitchChip(.gemini)
+                                quickSwitchChip(.openRouter)
+                                quickSwitchChip(.splashLocal)
+                                quickSwitchChip(.ollama)
+                                quickSwitchChip(.lmStudio)
+                                quickSwitchChip(.codexCLI)
+                                quickSwitchChip(.claudeCLI)
+                            }
+                        }
+                    }
+                }
+
+                profileEditorCard(
+                    title: PrismTier.quickSummary.label,
+                    subtitle: PrismTier.quickSummary.description,
+                    symbol: "bolt.fill",
+                    accent: Self.prismAccent,
+                    profile: $config.routing.summary
+                )
+                profileEditorCard(
+                    title: PrismTier.visualCanvas.label,
+                    subtitle: PrismTier.visualCanvas.description,
+                    symbol: "wand.and.stars",
+                    accent: Color.purple,
+                    profile: $config.routing.visual
+                )
+                profileEditorCard(
+                    title: PrismTier.agentAction.label,
+                    subtitle: PrismTier.agentAction.description,
+                    symbol: "terminal.fill",
+                    accent: MiniBoxTheme.vermilion,
+                    profile: $config.routing.agent
+                )
+                profileEditorCard(
+                    title: "Audio Brief · Spoken Condensation",
+                    subtitle: "Provider used by ⌘⇧L and Prism Audio Brief to condense long text into a crisp 30s spoken script.",
+                    symbol: "waveform",
+                    accent: AudioBriefTheme.accent,
+                    profile: $config.routing.audioBrief
+                )
+                profileEditorCard(
+                    title: "Digest · Silent Triage & Executive Briefing",
+                    subtitle: "Provider used by ⌘⇧D background triage (Act Today / Decide / FYI) and 1-page Executive Briefing synthesis.",
+                    symbol: "tray.full.fill",
+                    accent: DigestAccent.emeraldTeal,
+                    profile: $config.routing.digest
+                )
             }
             .padding(24)
         }
     }
 
-    private func tierEditorCard(tier: PrismTier, profile: Binding<PrismProfile>) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(tier.label)
-                    .font(.system(size: 13.5, weight: .bold))
-                Text(tier.description)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+    private func quickSwitchChip(_ backend: PrismBackend) -> some View {
+        Button {
+            let profile = PrismProfile(backend: backend, model: backend.defaultModel, effort: .low)
+            config.routing.applyToAll(profile)
+            ToastHUD.shared.show(
+                title: "All Workflows → \(backend.shortName)",
+                subtitle: backend.defaultModel,
+                symbolName: "checkmark.circle.fill",
+                accent: Self.prismAccent
+            )
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(backend.isLocal ? MiniBoxTheme.signalGreen : (backend.usesHTTP ? Self.prismAccent : MiniBoxTheme.vermilion))
+                    .frame(width: 5.5, height: 5.5)
+                Text(backend.shortName)
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(Capsule().fill(MiniBoxTheme.subtleFill))
+            .overlay(Capsule().strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func profileEditorCard(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        accent: Color,
+        profile: Binding<PrismProfile>
+    ) -> some View {
+        let currentBackend = profile.wrappedValue.backend
+        let keyStatus: MiniBoxAIKeySource? = currentBackend.vaultProvider.map {
+            MiniBoxAIKeyVault.shared.keySource(for: $0, customEnvVar: profile.wrappedValue.apiKeyEnvVar)
+        }
+        let hasInlineKey = !profile.wrappedValue.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(accent.opacity(0.14))
+                        .frame(width: 28, height: 28)
+                    Image(systemName: symbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(accent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .bold))
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if currentBackend.requiresAPIKey {
+                    let configured = hasInlineKey || (keyStatus?.isConfigured == true)
+                    let badgeLabel = hasInlineKey ? "Inline Key" : (keyStatus?.badgeText ?? "Key Required")
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(configured ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                            .frame(width: 5.5, height: 5.5)
+                        Text(badgeLabel)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(configured ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill((configured ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber).opacity(0.12))
+                    )
+                }
             }
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("HARNESS / PROVIDER")
+                    Text("PROVIDER / HARNESS")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Picker("", selection: profile.backend) {
@@ -1204,6 +1336,8 @@ public struct PrismMainView: View {
                     .labelsHidden()
                     .onChange(of: profile.wrappedValue.backend) { _, newBackend in
                         profile.wrappedValue.model = newBackend.defaultModel
+                        profile.wrappedValue.endpointURL = newBackend.defaultEndpointURL
+                        profile.wrappedValue.apiKeyEnvVar = newBackend.defaultAPIKeyEnvVar
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -1233,38 +1367,44 @@ public struct PrismMainView: View {
             }
 
             // Quick model preset chips for the chosen backend
-            HStack(spacing: 6) {
-                Text("Presets:")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                ForEach(profile.wrappedValue.backend.suggestedModels, id: \.self) { suggestion in
-                    Button(suggestion) {
-                        profile.wrappedValue.model = suggestion
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Text("Presets:")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    ForEach(currentBackend.suggestedModels, id: \.self) { suggestion in
+                        Button(suggestion) {
+                            profile.wrappedValue.model = suggestion
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(MiniBoxTheme.subtleFill))
+                        .overlay(Capsule().strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.7))
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill(MiniBoxTheme.subtleFill))
-                    .overlay(Capsule().strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.7))
                 }
             }
 
-            if profile.wrappedValue.backend == .splashLocal || profile.wrappedValue.backend == .openAICompatible {
+            if currentBackend.usesHTTP {
                 HStack(spacing: 10) {
-                    TextField("Endpoint URL (e.g. http://127.0.0.1:8000/v1)", text: profile.endpointURL)
+                    TextField(currentBackend.defaultEndpointURL.isEmpty ? "Endpoint URL" : currentBackend.defaultEndpointURL, text: profile.endpointURL)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
-                    if profile.wrappedValue.backend == .openAICompatible {
-                        TextField("API Key Env Var (optional)", text: profile.apiKeyEnvVar)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .frame(width: 190)
+
+                    if !currentBackend.isLocal {
+                        SecureField(
+                            currentBackend.vaultProvider.map { "Key override (or Settings → AI Providers / \($0.defaultEnvVar))" } ?? "API Key (optional)",
+                            text: profile.apiKey
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(width: 250)
                     }
                 }
             }
 
-            if profile.wrappedValue.backend == .customCLI {
+            if currentBackend == .customCLI {
                 TextField("Shell command (reads stdin; env: PRISM_PROMPT_FILE, PRISM_MODEL, PRISM_EFFORT)", text: profile.customCommand)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5, design: .monospaced))
@@ -1272,11 +1412,11 @@ public struct PrismMainView: View {
         }
         .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(MiniBoxTheme.subtleFill)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(MiniBoxTheme.subtleFill.opacity(0.65))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
         )
     }

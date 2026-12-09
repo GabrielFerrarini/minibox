@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 public struct AudioBriefSettingsView: View {
     @Bindable private var config: AudioBriefConfigStore
+    @Bindable private var prismConfig = PrismConfigStore.shared
     let speechEngine: SpeechEngine
 
     @State private var ptMacVoices: [VoiceOption] = []
@@ -400,50 +401,98 @@ public struct AudioBriefSettingsView: View {
         }
     }
 
-    // MARK: - Local Splash Engine Section
+    // MARK: - AI Condensation Provider Section (Any Cloud, Local, or CLI)
 
     private var splashEngineSection: some View {
-        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
-            MiniAppSectionHeader("Local Splash Engine") {
-                MiniAppActionButton(
-                    isProbing ? "Probing…" : "Probe",
-                    symbolName: "antenna.radiowaves.left.and.right",
-                    variant: .secondary,
-                    size: .compact,
-                    isDisabled: isProbing
-                ) {
-                    Task { await probeSplash() }
+        let profile = prismConfig.routing.audioBrief
+        return VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Script Condensation AI Provider") {
+                if profile.backend.isLocal {
+                    MiniAppActionButton(
+                        isProbing ? "Probing…" : "Probe",
+                        symbolName: "antenna.radiowaves.left.and.right",
+                        variant: .secondary,
+                        size: .compact,
+                        isDisabled: isProbing
+                    ) {
+                        Task { await probeSplash() }
+                    }
                 }
             }
 
             MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
-                        Image(systemName: splashModel != nil ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(splashModel != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(splashModel != nil ? "Splash reachable" : "Splash offline — direct excerpt fallback active")
-                                .font(MiniBoxTheme.fontRowTitle)
-                            Text(splashModel ?? "AudioBrief auto-probes /v1/models with low reasoning effort.")
-                                .font(MiniBoxTheme.fontMonoCaption)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("PROVIDER / HARNESS")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .tracking(0.6)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            Picker("", selection: $prismConfig.routing.audioBrief.backend) {
+                                ForEach(PrismBackend.allCases) { backend in
+                                    Text(backend.displayName).tag(backend)
+                                }
+                            }
+                            .labelsHidden()
+                            .onChange(of: prismConfig.routing.audioBrief.backend) { _, newBackend in
+                                prismConfig.routing.audioBrief.model = newBackend.defaultModel
+                                prismConfig.routing.audioBrief.endpointURL = newBackend.defaultEndpointURL
+                                prismConfig.routing.audioBrief.apiKeyEnvVar = newBackend.defaultAPIKeyEnvVar
+                            }
                         }
-                        Spacer()
+                        .frame(maxWidth: .infinity)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("MODEL")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .tracking(0.6)
+                                .foregroundStyle(.secondary)
+                            TextField("Model ID", text: $prismConfig.routing.audioBrief.model)
+                                .textFieldStyle(.roundedBorder)
+                                .font(MiniBoxTheme.fontMonoMeta)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("ENDPOINT URL")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .tracking(0.6)
-                            .foregroundStyle(.secondary)
+                    if profile.backend.usesHTTP {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("ENDPOINT URL")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .tracking(0.6)
+                                .foregroundStyle(.secondary)
 
-                        TextField("http://127.0.0.1:8000/v1", text: $config.endpointURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(MiniBoxTheme.fontMonoMeta)
+                            TextField(profile.backend.defaultEndpointURL, text: $prismConfig.routing.audioBrief.endpointURL)
+                                .textFieldStyle(.roundedBorder)
+                                .font(MiniBoxTheme.fontMonoMeta)
+                        }
+
+                        if !profile.backend.isLocal {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("API KEY OVERRIDE (OPTIONAL — USES SETTINGS → AI PROVIDERS / ENV IF BLANK)")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .tracking(0.6)
+                                    .foregroundStyle(.secondary)
+                                SecureField("Shared key from MiniBox Settings → AI Providers", text: $prismConfig.routing.audioBrief.apiKey)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(MiniBoxTheme.fontMonoMeta)
+                            }
+                        } else {
+                            HStack(spacing: 10) {
+                                Image(systemName: splashModel != nil ? "bolt.circle.fill" : "exclamationmark.triangle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(splashModel != nil ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(splashModel != nil ? "Local server reachable" : "Local server offline — switch Provider above or use excerpt fallback")
+                                        .font(MiniBoxTheme.fontRowTitle)
+                                    Text(splashModel ?? "Endpoint: \(profile.resolvedEndpointURL)")
+                                        .font(MiniBoxTheme.fontMonoCaption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                        }
                     }
                 }
             }

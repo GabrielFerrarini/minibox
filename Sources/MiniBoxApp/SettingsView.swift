@@ -19,6 +19,7 @@ enum AppPreferences {
 
 private enum SettingsPane: Hashable {
     case shortcuts
+    case aiProviders
     case general
     case appSettings(String)
 }
@@ -31,9 +32,12 @@ struct SettingsView: View {
     @AppStorage(AppPreferences.showInDockKey) private var showInDock = false
     @AppStorage(AppPreferences.openHubOnLaunchKey) private var openHubOnLaunch = true
     @AppStorage(AppPreferences.showMenuBarTitleKey) private var showMenuBarTitle = true
+    @Bindable private var aiKeyVault = MiniBoxAIKeyVault.shared
     @State private var selectedPane: SettingsPane = .shortcuts
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginItemError: String?
+    @State private var keyDrafts: [MiniBoxAIKeyProvider: String] = [:]
+    @State private var revealedProviders: Set<MiniBoxAIKeyProvider> = []
 
     private var appsWithSettings: [any MiniApp] {
         registry.apps.filter { $0.makeSettingsView() != nil }
@@ -51,6 +55,8 @@ struct SettingsView: View {
                 switch selectedPane {
                 case .shortcuts:
                     miniAppsTab
+                case .aiProviders:
+                    aiProvidersTab
                 case .general:
                     generalTab
                 case .appSettings(let id):
@@ -67,8 +73,13 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(MiniBoxTheme.canvasBackground)
         }
-        .frame(width: 660, height: 540)
+        .frame(minWidth: 660, minHeight: 520)
         .animation(MiniBoxTheme.stageTransitionAnimation, value: selectedPane)
+        .onAppear {
+            for provider in MiniBoxAIKeyProvider.allCases {
+                keyDrafts[provider] = aiKeyVault.savedKey(for: provider)
+            }
+        }
     }
 
     // MARK: - Studio Tab Strip
@@ -83,6 +94,15 @@ struct SettingsView: View {
                     isSelected: selectedPane == .shortcuts
                 ) {
                     selectedPane = .shortcuts
+                }
+
+                SettingsTabButton(
+                    title: "AI Providers",
+                    symbolName: "key.horizontal",
+                    accent: Color(red: 0.36, green: 0.44, blue: 0.96),
+                    isSelected: selectedPane == .aiProviders
+                ) {
+                    selectedPane = .aiProviders
                 }
 
                 SettingsTabButton(
@@ -117,6 +137,107 @@ struct SettingsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(MiniBoxTheme.subtleFill.opacity(0.65))
+    }
+
+    // MARK: - AI Providers Key Vault Pane
+
+    private var aiProvidersTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: MiniBoxTheme.spaceMD) {
+                MiniAppSectionHeader("Shared AI Provider Keys")
+
+                Text("Configure cloud API keys once here (or export them in your shell environment). Every MiniBox mini-app — Prism Card, Visuals, Audio Brief, Digest, and future community apps — automatically shares these credentials alongside local servers (Splash, Ollama, LM Studio) and CLI harnesses (Codex, Claude, Pi).")
+                    .font(MiniBoxTheme.fontRowSubtitle)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(spacing: 12) {
+                    ForEach(MiniBoxAIKeyProvider.allCases) { provider in
+                        aiProviderKeyCard(provider)
+                    }
+                }
+            }
+            .padding(22)
+        }
+    }
+
+    private func aiProviderKeyCard(_ provider: MiniBoxAIKeyProvider) -> some View {
+        let source = aiKeyVault.keySource(for: provider)
+        let isRevealed = revealedProviders.contains(provider)
+        let binding = Binding<String>(
+            get: { keyDrafts[provider] ?? aiKeyVault.savedKey(for: provider) },
+            set: { newValue in
+                keyDrafts[provider] = newValue
+                aiKeyVault.setSavedKey(newValue, for: provider)
+            }
+        )
+
+        return MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(provider.displayName)
+                            .font(MiniBoxTheme.fontRowTitle)
+                        Text("\(provider.defaultBaseURL) · env: \(provider.defaultEnvVar)")
+                            .font(MiniBoxTheme.fontMonoCaption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(source.isConfigured ? MiniBoxTheme.signalGreen : Color.secondary.opacity(0.4))
+                            .frame(width: 6, height: 6)
+                        Text(source.badgeText)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(source.isConfigured ? MiniBoxTheme.signalGreen : .secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill(
+                            source.isConfigured
+                                ? MiniBoxTheme.signalGreen.opacity(0.12)
+                                : MiniBoxTheme.subtleFill
+                        )
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    Group {
+                        if isRevealed {
+                            TextField(provider.placeholderKey, text: binding)
+                        } else {
+                            SecureField(provider.placeholderKey, text: binding)
+                        }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .font(MiniBoxTheme.fontMonoMeta)
+
+                    MiniAppIconButton(
+                        symbolName: isRevealed ? "eye.slash" : "eye",
+                        help: isRevealed ? "Hide key" : "Reveal key",
+                        size: 26
+                    ) {
+                        if isRevealed {
+                            revealedProviders.remove(provider)
+                        } else {
+                            revealedProviders.insert(provider)
+                        }
+                    }
+
+                    if !aiKeyVault.savedKey(for: provider).isEmpty {
+                        MiniAppActionButton("Clear", variant: .ghost, size: .compact) {
+                            keyDrafts[provider] = ""
+                            aiKeyVault.setSavedKey("", for: provider)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Shortcuts & Mini-Apps Pane

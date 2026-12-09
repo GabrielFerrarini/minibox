@@ -134,6 +134,7 @@ private struct DistilledMemoryPayload: Decodable {
 @Observable
 public final class PrismCardSession {
     public static let glassModeDefaultsKey = "minibox.prism.glassMode"
+    public static let autoScrollDefaultsKey = "minibox.prism.autoScrollOnFinish"
 
     public let sessionID: UUID
     public let createdAt: Date
@@ -1004,6 +1005,7 @@ private struct PrismFloatingCardView: View {
     let onTriggerAudioBrief: (_ text: String, _ source: String, _ sessionID: UUID?) -> Void
     let canTriggerAudioBrief: () -> Bool
 
+    @AppStorage(PrismCardSession.autoScrollDefaultsKey) private var autoScrollOnFinish: Bool = true
     @State private var historyQuery: String = ""
     @State private var showSystemPopover: Bool = false
     @State private var showMemoryPopover: Bool = false
@@ -1141,7 +1143,7 @@ private struct PrismFloatingCardView: View {
                             if let hint = hoverHint, hint.placement == .bottom {
                                 hoverLabelPill(hint)
                                     .padding(.trailing, 14)
-                                    .padding(.bottom, 10)
+                                    .padding(.bottom, session.turns.isEmpty ? 10 : 48)
                                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
                             }
                         }
@@ -1888,23 +1890,128 @@ private struct PrismFloatingCardView: View {
             emptySessionArea
         } else {
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(session.turns) { turn in
-                            turnCard(turn)
-                                .id(turn.id)
+                ZStack(alignment: .bottomTrailing) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            ForEach(session.turns) { turn in
+                                turnCard(turn)
+                                    .id(turn.id)
+                            }
+                            Color.clear
+                                .frame(height: 1)
+                                .id("prism-thread-bottom")
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 18)
+                        .padding(.bottom, 48)
+                    }
+
+                    // Easy 1-click Scroll-to-Bottom + Auto-Scroll on Finish toggle
+                    HStack(spacing: 4) {
+                        Button {
+                            autoScrollOnFinish.toggle()
+                        } label: {
+                            Image(systemName: autoScrollOnFinish ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(autoScrollOnFinish ? prismAccent : .white.opacity(0.60))
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    Circle().fill(
+                                        hoveredControlID == "thread.autoscroll"
+                                            ? prismAccent.opacity(0.24)
+                                            : Color.clear
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(autoScrollOnFinish ? "Auto-scroll on finish: On" : "Auto-scroll on finish: Off")
+                        .onHover { hovering in
+                            setHover(
+                                hovering,
+                                id: "thread.autoscroll",
+                                title: autoScrollOnFinish ? "Auto-Scroll: On" : "Auto-Scroll: Off",
+                                detail: autoScrollOnFinish
+                                    ? "Automatically jumps to bottom when a reply finishes"
+                                    : "Stay in place when a reply finishes (click to enable)",
+                                symbol: "arrow.down.to.line.circle",
+                                accent: prismAccent,
+                                placement: .bottom
+                            )
+                        }
+
+                        Rectangle()
+                            .fill(Color.white.opacity(0.14))
+                            .frame(width: 1, height: 14)
+
+                        Button {
+                            scrollToBottom(proxy: proxy, animated: true)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                Text("Bottom")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(.white.opacity(hoveredControlID == "thread.bottom" ? 1.0 : 0.86))
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(
+                                Capsule().fill(
+                                    hoveredControlID == "thread.bottom"
+                                        ? prismAccent.opacity(0.32)
+                                        : Color.clear
+                                )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Scroll to bottom of conversation")
+                        .onHover { hovering in
+                            setHover(
+                                hovering,
+                                id: "thread.bottom",
+                                title: "Scroll to Bottom",
+                                detail: "Jump directly to the latest reply",
+                                symbol: "arrow.down",
+                                accent: prismAccent,
+                                placement: .bottom
+                            )
                         }
                     }
-                    .padding(18)
+                    .padding(3)
+                    .background(
+                        Capsule()
+                            .fill(Color(red: 0.08, green: 0.085, blue: 0.11).opacity(0.92))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+                    )
+                    .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 10)
                 }
                 .onChange(of: session.turns.count) { _, _ in
-                    if let lastID = session.turns.last?.id {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(lastID, anchor: .bottom)
-                        }
+                    guard autoScrollOnFinish else { return }
+                    scrollToBottom(proxy: proxy, animated: true)
+                }
+                .onChange(of: session.isRunning) { wasRunning, isRunning in
+                    guard wasRunning && !isRunning && autoScrollOnFinish else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(50))
+                        scrollToBottom(proxy: proxy, animated: true)
                     }
                 }
             }
+        }
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.22)) {
+                proxy.scrollTo("prism-thread-bottom", anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo("prism-thread-bottom", anchor: .bottom)
         }
     }
 

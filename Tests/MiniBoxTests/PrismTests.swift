@@ -236,4 +236,57 @@ struct PrismTests {
         #expect(giantRes.text.contains("middle characters omitted"))
         #expect(giantRes.text.count <= 20_200)
     }
+
+    @Test("PrismRoutingTable decodes legacy 3-slot JSON cleanly and applies any provider across all 5 workflows")
+    func routingTableSupportsAllProvidersAndLegacyDecode() throws {
+        // Simulate legacy JSON saved before `audioBrief`, `digest`, and `apiKey` existed
+        let legacyJSON = """
+        {
+          "summary": { "backend": "openai", "model": "gpt-4.1-mini", "effort": "low", "endpointURL": "https://api.openai.com/v1", "apiKeyEnvVar": "OPENAI_API_KEY", "customCommand": "", "timeoutSeconds": 90 },
+          "visual": { "backend": "anthropic", "model": "claude-sonnet-4-5", "effort": "low", "endpointURL": "https://api.anthropic.com/v1", "apiKeyEnvVar": "ANTHROPIC_API_KEY", "customCommand": "", "timeoutSeconds": 90 },
+          "agent": { "backend": "gemini", "model": "gemini-2.5-flash", "effort": "medium", "endpointURL": "https://generativelanguage.googleapis.com/v1beta/openai", "apiKeyEnvVar": "GEMINI_API_KEY", "customCommand": "", "timeoutSeconds": 90 }
+        }
+        """
+        var table = try JSONDecoder().decode(PrismRoutingTable.self, from: Data(legacyJSON.utf8))
+        #expect(table.summary.backend == .openAI)
+        #expect(table.visual.backend == .anthropic)
+        #expect(table.agent.backend == .gemini)
+        // Legacy decode defaults audioBrief & digest to summary cleanly
+        #expect(table.audioBrief.backend == .openAI)
+        #expect(table.digest.backend == .openAI)
+
+        let openRouterProfile = PrismProfile(backend: .openRouter, model: "anthropic/claude-sonnet-4.5", effort: .low)
+        table.applyToAll(openRouterProfile)
+        #expect(table.summary.backend == .openRouter)
+        #expect(table.visual.backend == .openRouter)
+        #expect(table.agent.backend == .openRouter)
+        #expect(table.audioBrief.backend == .openRouter)
+        #expect(table.digest.backend == .openRouter)
+    }
+
+    @Test("anthropicMultiTurnMessages converts multimodal PNG and keeps Turn-0 prefix immutable")
+    func anthropicMultiTurnFormatting() {
+        let tinyPNG = Data([0x89, 0x50, 0x4E, 0x47])
+        let msgs = PrismMultimodalPayloadBuilder.anthropicMultiTurnMessages(
+            selectedText: "Production incident report.",
+            instruction: "List root causes",
+            priorTurns: [
+                (question: "Summarize the selected text.", answer: "DB pool exhausted.")
+            ],
+            imagePNGData: tinyPNG,
+            itemMemoryBlock: "- Owner: SRE",
+            optimizeForVision: false
+        )
+        // Turn 0 user (multimodal), Turn 0 assistant, Turn 1 user
+        #expect(msgs.count == 3)
+        #expect((msgs[0]["role"] as? String) == "user")
+        let blocks = msgs[0]["content"] as? [[String: Any]]
+        #expect(blocks?.count == 2)
+        #expect((blocks?[1]["type"] as? String) == "image")
+        let source = blocks?[1]["source"] as? [String: Any]
+        #expect((source?["type"] as? String) == "base64")
+        #expect((msgs[1]["role"] as? String) == "assistant")
+        #expect((msgs[2]["content"] as? String)?.contains("List root causes") == true)
+        #expect((msgs[2]["content"] as? String)?.contains("Owner: SRE") == true)
+    }
 }

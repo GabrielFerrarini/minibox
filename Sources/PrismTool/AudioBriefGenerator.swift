@@ -143,9 +143,11 @@ public actor AudioBriefGenerator {
         return firstID
     }
 
-    /// Condenses long text into a crisp ~25–40s spoken briefing via local Splash (`/v1/chat/completions`, `reasoning_effort: "low"`).
+    /// Condenses long text into a crisp ~25–40s spoken briefing via ANY configured AI provider
+    /// (OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, Splash Local, Codex CLI, Claude CLI, Pi CLI, Custom).
     public func generateBriefing(
         from text: String,
+        profile: PrismProfile? = nil,
         endpointURL: String = AudioBriefConfigStore.defaultEndpointURL,
         targetSeconds: Int = AudioBriefConfigStore.defaultTargetSeconds,
         rate: Float = AudioBriefConfigStore.defaultRate,
@@ -158,129 +160,62 @@ public actor AudioBriefGenerator {
         }
 
         let targetLanguage = languageMode.resolveLanguageCode(for: trimmed)
-        let base = normalizedBaseURL(endpointURL)
-        guard let completionsURL = URL(string: "\(base)/chat/completions") else {
-            throw AudioBriefGeneratorError.serverUnreachable(base)
+        var effectiveProfile: PrismProfile
+        if let profile {
+            effectiveProfile = profile
+        } else {
+            effectiveProfile = await MainActor.run { PrismConfigStore.shared.routing.audioBrief }
+            // Preserve custom endpoint override when using local Splash
+            let customEP = normalizedBaseURL(endpointURL)
+            if effectiveProfile.backend == .splashLocal,
+               customEP != normalizedBaseURL(AudioBriefConfigStore.defaultEndpointURL) {
+                effectiveProfile.endpointURL = customEP
+            }
         }
-
-        onStatus?("Connecting to local Splash…")
-        guard let modelID = await probeModel(endpointURL: base) else {
-            throw AudioBriefGeneratorError.serverUnreachable(base)
-        }
-
-        try Task.checkCancellation()
 
         let systemPrompt = AudioBriefPromptBuilder.systemPrompt(
             targetSeconds: targetSeconds,
             languageCode: targetLanguage,
             languageMode: languageMode
         )
-        let budgeted = PrismContextBudget.windowedText(trimmed, maxCharacters: 28_000)
+        let budgetChars = effectiveProfile.backend.isLocal ? 28_000 : 120_000
+        let budgeted = PrismContextBudget.windowedText(trimmed, maxCharacters: budgetChars)
         let userPrompt = AudioBriefPromptBuilder.userPrompt(for: budgeted.text)
 
-        // Disable chain-of-thought thinking for fast spoken condensation (cuts Audio Brief latency in half on local Splash).
-        let payload: [String: Any] = [
-            "model": modelID,
-            "stream": true,
-            "temperature": 0.35,
-            "reasoning_effort": "low",
-            "chat_template_kwargs": ["enable_thinking": false],
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userPrompt]
-            ]
-        ]
-
-        var request = URLRequest(url: completionsURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 45
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-
         let startTime = ContinuousClock.now
-        onStatus?("Condensing into a \(AudioBriefLengthPreset.nearest(to: targetSeconds).label) briefing…")
+        onStatus?("Condensing with \(effectiveProfile.backend.shortName)…")
 
-        let bytes: URLSession.AsyncBytes
-        let response: URLResponse
+        let rawText: String
+        let modelUsed: String
         do {
-            (bytes, response) = try await URLSession.shared.bytes(for: request)
+            let result = try await PrismHarnessRunner.shared.runRawChat(
+                profile: effectiveProfile,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                temperature: 0.35,
+                disableThinking: true,
+                onStatus: onStatus
+            )
+            rawText = result.text
+            modelUsed = result.modelUsed
         } catch is CancellationError {
             throw AudioBriefGeneratorError.cancelled
-        } catch {
-            modelCache.removeValue(forKey: base)
-            throw AudioBriefGeneratorError.serverUnreachable(base)
-        }
-
-        guard let http = response as? HTTPURLResponse else {
-            modelCache.removeValue(forKey: base)
-            throw AudioBriefGeneratorError.serverUnreachable(base)
-        }
-
-        if http.statusCode != 200 {
-            modelCache.removeValue(forKey: base)
-            var errorBody = ""
-            for try await line in bytes.lines {
-                errorBody += line
-                if errorBody.count > 300 { break }
+        } catch let runnerErr as PrismRunnerError {
+            switch runnerErr {
+            case .serverUnreachable(let url):
+                throw AudioBriefGeneratorError.serverUnreachable(url)
+            case .httpError(let code, let body):
+                throw AudioBriefGeneratorError.httpError(code, body)
+            case .emptyResponse:
+                throw AudioBriefGeneratorError.emptyResponse
+            case .cancelled:
+                throw AudioBriefGeneratorError.cancelled
+            default:
+                throw AudioBriefGeneratorError.httpError(0, runnerErr.localizedDescription)
             }
-            throw AudioBriefGeneratorError.httpError(http.statusCode, errorBody)
         }
 
-        var accumulated = ""
-        var rawLinesFallback = ""
-        var notifiedThinking = false
-        var notifiedDrafting = false
-
-        do {
-            for try await line in bytes.lines {
-                try Task.checkCancellation()
-                let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmedLine.isEmpty { continue }
-
-                if trimmedLine.hasPrefix("data:") {
-                    let jsonPart = trimmedLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                    if jsonPart == "[DONE]" { break }
-                    guard let data = jsonPart.data(using: .utf8),
-                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let choices = obj["choices"] as? [[String: Any]],
-                          let delta = choices.first?["delta"] as? [String: Any] else {
-                        continue
-                    }
-
-                    if let reasoning = delta["reasoning_content"] as? String,
-                       !reasoning.isEmpty,
-                       accumulated.isEmpty,
-                       !notifiedThinking {
-                        notifiedThinking = true
-                        onStatus?("Distilling key takeaways…")
-                    }
-
-                    if let content = delta["content"] as? String, !content.isEmpty {
-                        if !notifiedDrafting {
-                            notifiedDrafting = true
-                            onStatus?("Crafting spoken script…")
-                        }
-                        accumulated += content
-                    }
-                } else {
-                    rawLinesFallback += trimmedLine
-                }
-            }
-        } catch is CancellationError {
-            throw AudioBriefGeneratorError.cancelled
-        }
-
-        // Handle non-streaming JSON fallback if a proxy ignored `stream: true`
-        if accumulated.isEmpty, !rawLinesFallback.isEmpty,
-           let data = rawLinesFallback.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let choices = obj["choices"] as? [[String: Any]],
-           let message = choices.first?["message"] as? [String: Any],
-           let content = message["content"] as? String {
-            accumulated = content
-        }
-
-        let cleaned = AudioBriefSanitizer.cleanForSpeech(accumulated)
+        let cleaned = AudioBriefSanitizer.cleanForSpeech(rawText)
         guard !cleaned.isEmpty else {
             throw AudioBriefGeneratorError.emptyResponse
         }
@@ -302,7 +237,7 @@ public actor AudioBriefGenerator {
             script: cleaned,
             languageCode: outputLanguage,
             estimatedSeconds: estimatedSeconds,
-            modelID: modelID,
+            modelID: modelUsed,
             latencyMs: Self.elapsedMs(since: startTime),
             usedFallback: false
         )

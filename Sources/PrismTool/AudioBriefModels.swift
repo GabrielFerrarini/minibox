@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
+import MiniBoxCore
 import NaturalLanguage
 import Observation
 import SwiftUI
@@ -612,12 +613,13 @@ public final class AudioBriefConfigStore {
         }
     }
 
-    /// Returns the stored OpenAI API key, falling back to `OPENAI_API_KEY` from the process environment.
+    /// Returns the AudioBrief OpenAI API key, falling back to MiniBox's shared AI Provider Vault and `OPENAI_API_KEY`.
     public func effectiveOpenAIAPIKey() -> String? {
-        let local = openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !local.isEmpty { return local }
-        let env = ProcessInfo.processInfo.environment["OPENAI_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (env?.isEmpty == false) ? env : nil
+        MiniBoxAIKeyVault.resolveKey(
+            for: .openAI,
+            inlineKey: openAIAPIKey,
+            defaults: defaults
+        )
     }
 
     public func recordBriefing(_ record: AudioBriefRecord) {

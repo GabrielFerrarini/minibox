@@ -317,6 +317,54 @@ struct MiniBoxTests {
         #expect(!bus.dispatch(entity: imageEntity, toActionID: actionID))
         #expect(received.count == 1)
     }
+
+    @MainActor
+    @Test func aiKeyVaultResolvesInlineThenCustomEnvThenSavedThenDefaultEnv() {
+        let suiteName = "minibox.tests.aikeyvault.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vault = MiniBoxAIKeyVault(defaults: defaults)
+        #expect(vault.keySource(for: .openAI, environment: [:]) == .none)
+        #expect(vault.keySource(for: .openAI, environment: ["OPENAI_API_KEY": "env-key"]) == .environment("OPENAI_API_KEY"))
+
+        vault.setSavedKey("saved-key", for: .openAI)
+        #expect(vault.keySource(for: .openAI, environment: ["OPENAI_API_KEY": "env-key"]) == .saved)
+
+        // Precedence: inline > customEnv > saved > defaultEnv
+        let inlineHit = MiniBoxAIKeyVault.resolveKey(
+            for: .openAI,
+            inlineKey: "inline-key",
+            customEnvVar: "CUSTOM_KEY",
+            defaults: defaults,
+            environment: ["CUSTOM_KEY": "custom-env", "OPENAI_API_KEY": "default-env"]
+        )
+        #expect(inlineHit == "inline-key")
+
+        let customEnvHit = MiniBoxAIKeyVault.resolveKey(
+            for: .openAI,
+            inlineKey: "",
+            customEnvVar: "CUSTOM_KEY",
+            defaults: defaults,
+            environment: ["CUSTOM_KEY": "custom-env", "OPENAI_API_KEY": "default-env"]
+        )
+        #expect(customEnvHit == "custom-env")
+
+        let savedHit = MiniBoxAIKeyVault.resolveKey(
+            for: .openAI,
+            defaults: defaults,
+            environment: ["OPENAI_API_KEY": "default-env"]
+        )
+        #expect(savedHit == "saved-key")
+
+        vault.setSavedKey("", for: .openAI)
+        let geminiAltEnv = MiniBoxAIKeyVault.resolveKey(
+            for: .gemini,
+            defaults: defaults,
+            environment: ["GOOGLE_API_KEY": "gem-google-key"]
+        )
+        #expect(geminiAltEnv == "gem-google-key")
+    }
 }
 
 @MainActor

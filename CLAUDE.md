@@ -79,6 +79,8 @@ When asked to add a new mini-app or feature to MiniBox, execute these steps in e
 
 ### Step 4 — Implement Cleanly (Container Pattern + Pure Logic)
 - Keep pure logic in `Sendable` types separate from SwiftUI/AppKit views so logic is 100% unit-testable without UI harnesses.
+- **Shared AI Provider Key Vault (`Sources/MiniBoxCore/MiniBoxAIKeyVault.swift`):**
+  - Any mini-app calling cloud AI providers (`OpenAI`, `Anthropic`, `Google Gemini`, `OpenRouter`) should resolve credentials via `MiniBoxAIKeyVault.resolveKey(for:inlineKey:customEnvVar:)` so users enter API keys once in **MiniBox Settings → AI Providers** (or export standard env vars) and every mini-app supports Cloud, Local, and CLI providers seamlessly.
 - **Shared Entity & Cross-App Action Bus (`Sources/MiniBoxCore/MiniBoxHandoff.swift`):**
   - Mini-apps stay 100% isolated (Rule R01 — zero cross-tool imports) while collaborating through `MiniBoxEntity` (`.text`, `.image`, `.audio`, `.link`) and `MiniBoxEntityAction`.
   - In `init()`, register your mini-app's capabilities via `MiniBoxHandoff.shared.registerEntityAction(...)` so any other mini-app can discover and dispatch entities to yours (`actions(for:excludingAppID:)`, `dispatch(entity:toActionID:)`).

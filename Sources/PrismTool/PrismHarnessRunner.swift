@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 public enum PrismRunnerError: Error, LocalizedError, Sendable {
     case executableNotFound(String)
     case serverUnreachable(String)
+    case missingAPIKey(String)
     case httpError(Int, String)
     case processFailed(Int32, String)
     case emptyResponse
@@ -16,7 +17,9 @@ public enum PrismRunnerError: Error, LocalizedError, Sendable {
         case .executableNotFound(let bin):
             return "Harness CLI '\(bin)' not found on PATH."
         case .serverUnreachable(let url):
-            return "Could not reach local server at \(url). Is Splash running?"
+            return "Could not reach AI endpoint at \(url)."
+        case .missingAPIKey(let provider):
+            return "No API key configured for \(provider). Add it in MiniBox Settings → AI Providers or set its environment variable."
         case .httpError(let code, let body):
             return "HTTP \(code): \(body.prefix(240))"
         case .processFailed(let code, let stderr):
@@ -233,6 +236,61 @@ public enum PrismMultimodalPayloadBuilder {
         }
         messages.append(["role": "user", "content": latestUser])
         return messages
+    }
+
+    /// Builds a KV-cache optimal Anthropic Messages API `messages` array (excluding `system`,
+    /// which Anthropic passes as a top-level string field). Supports multimodal base64 image blocks.
+    public static func anthropicMultiTurnMessages(
+        selectedText: String,
+        instruction: String?,
+        priorTurns: [(question: String, answer: String)],
+        imagePNGData: Data?,
+        itemMemoryBlock: String? = nil,
+        optimizeForVision: Bool = true
+    ) -> [[String: Any]] {
+        let openAI = openAIMultiTurnMessages(
+            system: "",
+            selectedText: selectedText,
+            instruction: instruction,
+            priorTurns: priorTurns,
+            imagePNGData: imagePNGData,
+            itemMemoryBlock: itemMemoryBlock,
+            optimizeForVision: optimizeForVision
+        )
+
+        var anthropic: [[String: Any]] = []
+        for msg in openAI {
+            guard let role = msg["role"] as? String, role != "system" else { continue }
+            if let text = msg["content"] as? String {
+                anthropic.append(["role": role, "content": text])
+            } else if let parts = msg["content"] as? [[String: Any]] {
+                var blocks: [[String: Any]] = []
+                for part in parts {
+                    if (part["type"] as? String) == "text", let text = part["text"] as? String {
+                        blocks.append(["type": "text", "text": text])
+                    } else if (part["type"] as? String) == "image_url",
+                              let imgObj = part["image_url"] as? [String: Any],
+                              let dataURI = imgObj["url"] as? String,
+                              let commaIdx = dataURI.firstIndex(of: ",") {
+                        let header = String(dataURI[..<commaIdx])
+                        let b64 = String(dataURI[dataURI.index(after: commaIdx)...])
+                        let mediaType = header
+                            .replacingOccurrences(of: "data:", with: "")
+                            .replacingOccurrences(of: ";base64", with: "")
+                        blocks.append([
+                            "type": "image",
+                            "source": [
+                                "type": "base64",
+                                "media_type": mediaType.isEmpty ? "image/png" : mediaType,
+                                "data": b64
+                            ]
+                        ])
+                    }
+                }
+                anthropic.append(["role": role, "content": blocks])
+            }
+        }
+        return anthropic
     }
 }
 
@@ -475,16 +533,16 @@ public actor PrismHarnessRunner {
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> PrismExecutionResult {
         var effectiveProfile = profile
-        if (profile.backend == .splashLocal || profile.backend == .openAICompatible)
+        if effectiveProfile.backend.usesHTTP && effectiveProfile.backend != .anthropic
             && (profile.model.isEmpty || profile.model == "auto") {
-            if let detected = await probeSplashModel(endpointURL: profile.endpointURL) {
+            if let detected = await probeSplashModel(endpointURL: effectiveProfile.resolvedEndpointURL) {
                 effectiveProfile.model = detected
             }
         }
 
         let hasImage = !(imagePNGData?.isEmpty ?? true)
         let hasInstruction = !(instruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let isLocalEndpoint = effectiveProfile.backend == .splashLocal
+        let isLocalEndpoint = effectiveProfile.backend.isLocal
         let budgetLimit = isLocalEndpoint ? PrismContextBudget.localMaxCharacters : PrismContextBudget.remoteMaxCharacters
         let budgeted = PrismContextBudget.windowedText(selectedText, maxCharacters: budgetLimit)
         if budgeted.wasTruncated {
@@ -511,7 +569,7 @@ public actor PrismHarnessRunner {
 
         let (raw, ttftMs): (String, Int)
         switch effectiveProfile.backend {
-        case .splashLocal, .openAICompatible:
+        case .splashLocal, .ollama, .lmStudio, .openAI, .gemini, .openRouter, .openAICompatible:
             let messages = PrismMultimodalPayloadBuilder.openAIMultiTurnMessages(
                 system: system,
                 selectedText: budgeted.text,
@@ -523,6 +581,24 @@ public actor PrismHarnessRunner {
             )
             (raw, ttftMs) = try await runOpenAICompatibleStream(
                 profile: effectiveProfile,
+                messages: messages,
+                startTime: startTime,
+                onStatus: onStatus,
+                onPartial: onPartial
+            )
+
+        case .anthropic:
+            let messages = PrismMultimodalPayloadBuilder.anthropicMultiTurnMessages(
+                selectedText: budgeted.text,
+                instruction: instruction,
+                priorTurns: priorTurns,
+                imagePNGData: imagePNGData,
+                itemMemoryBlock: itemMemoryBlock,
+                optimizeForVision: true
+            )
+            (raw, ttftMs) = try await runAnthropicStream(
+                profile: effectiveProfile,
+                system: system,
                 messages: messages,
                 startTime: startTime,
                 onStatus: onStatus,
@@ -594,6 +670,111 @@ public actor PrismHarnessRunner {
         )
     }
 
+    /// Runs a raw `(systemPrompt, userPrompt)` completion through ANY configured provider
+    /// (OpenAI, Anthropic, Gemini, OpenRouter, Splash, Ollama, LM Studio, Codex CLI, Claude CLI, Pi CLI, Custom CLI).
+    /// Used by AudioBrief, Digest, and any future workflow that wants full provider portability.
+    public func runRawChat(
+        profile: PrismProfile,
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double = 0.3,
+        disableThinking: Bool = false,
+        onStatus: (@Sendable (String) -> Void)? = nil
+    ) async throws -> (text: String, modelUsed: String) {
+        var effective = profile
+        if disableThinking && effective.backend.isLocal {
+            effective.effort = .off
+        }
+        if effective.backend.usesHTTP && effective.backend != .anthropic
+            && (effective.model.isEmpty || effective.model == "auto") {
+            if let detected = await probeSplashModel(endpointURL: effective.resolvedEndpointURL) {
+                effective.model = detected
+            }
+        }
+
+        let startTime = ContinuousClock.now
+        let raw: String
+        switch effective.backend {
+        case .splashLocal, .ollama, .lmStudio, .openAI, .gemini, .openRouter, .openAICompatible:
+            let messages: [[String: Any]] = [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": userPrompt]
+            ]
+            (raw, _) = try await runOpenAICompatibleStream(
+                profile: effective,
+                messages: messages,
+                temperature: temperature,
+                startTime: startTime,
+                onStatus: onStatus,
+                onPartial: nil
+            )
+
+        case .anthropic:
+            let messages: [[String: Any]] = [
+                ["role": "user", "content": userPrompt]
+            ]
+            (raw, _) = try await runAnthropicStream(
+                profile: effective,
+                system: systemPrompt,
+                messages: messages,
+                temperature: temperature,
+                startTime: startTime,
+                onStatus: onStatus,
+                onPartial: nil
+            )
+
+        case .codexCLI:
+            onStatus?("Running Codex CLI (\(effective.model))…")
+            (raw, _) = try await runCodexCLI(
+                profile: effective,
+                system: systemPrompt,
+                user: userPrompt,
+                imagePNGData: nil,
+                startTime: startTime,
+                onPartial: nil
+            )
+
+        case .claudeCLI:
+            onStatus?("Running Claude CLI (\(effective.model))…")
+            (raw, _) = try await runClaudeCLI(
+                tier: .quickSummary,
+                profile: effective,
+                system: systemPrompt,
+                user: userPrompt,
+                startTime: startTime,
+                onPartial: nil
+            )
+
+        case .piCLI:
+            onStatus?("Running Pi CLI…")
+            (raw, _) = try await runPiCLI(
+                tier: .quickSummary,
+                profile: effective,
+                system: systemPrompt,
+                user: userPrompt,
+                startTime: startTime,
+                onPartial: nil
+            )
+
+        case .customCLI:
+            onStatus?("Running custom harness…")
+            (raw, _) = try await runCustomCLI(
+                profile: effective,
+                system: systemPrompt,
+                user: userPrompt,
+                imagePNGData: nil,
+                startTime: startTime,
+                onPartial: nil
+            )
+        }
+
+        let cleaned = PrismOutputParser.stripThinkBlocks(raw)
+        guard !cleaned.isEmpty else {
+            throw PrismRunnerError.emptyResponse
+        }
+        return (cleaned, "\(effective.backend.shortName) · \(effective.model)")
+    }
+
     // MARK: - Splash / OpenAI-Compatible SSE Streaming
 
     public func probeSplashModel(
@@ -629,54 +810,70 @@ public actor PrismHarnessRunner {
     private func runOpenAICompatibleStream(
         profile: PrismProfile,
         messages: [[String: Any]],
+        temperature: Double = 0.3,
         startTime: ContinuousClock.Instant,
         onStatus: (@Sendable (String) -> Void)?,
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> (String, Int) {
-        let base = profile.endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(base)/chat/completions") else {
+        let base = profile.resolvedEndpointURL
+        guard !base.isEmpty, let url = URL(string: "\(base)/chat/completions") else {
             throw PrismRunnerError.serverUnreachable(base)
+        }
+
+        let apiKey = profile.resolvedAPIKey()
+        if profile.backend.requiresAPIKey && (apiKey == nil || apiKey?.isEmpty == true) {
+            throw PrismRunnerError.missingAPIKey(profile.backend.displayName)
         }
 
         var resolvedModel = profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
         if resolvedModel.isEmpty || resolvedModel == "auto" {
             if let detected = await probeSplashModel(endpointURL: base) {
                 resolvedModel = detected
-            } else {
+            } else if profile.backend.isLocal {
                 throw PrismRunnerError.serverUnreachable(base)
+            } else {
+                resolvedModel = profile.backend.defaultModel
             }
         }
 
         var payload: [String: Any] = [
             "model": resolvedModel,
             "stream": true,
-            "temperature": 0.3,
+            "temperature": temperature,
             "messages": messages
         ]
 
-        // Effort / thinking control for Splash & OpenAI-compatible servers
-        switch profile.effort {
-        case .off:
-            payload["reasoning_effort"] = "low"
-            payload["chat_template_kwargs"] = ["enable_thinking": false]
-        case .low:
-            payload["reasoning_effort"] = "low"
-        case .medium:
-            payload["reasoning_effort"] = profile.backend == .splashLocal ? "low" : "medium"
-        case .high:
-            payload["reasoning_effort"] = "high"
-        case .xhigh:
-            payload["reasoning_effort"] = "xhigh"
+        // Effort / thinking control (only send Splash/MLX `chat_template_kwargs` to local endpoints;
+        // send standard `reasoning_effort` for Splash or reasoning models like o3/o4/gpt-5).
+        let lowerModel = resolvedModel.lowercased()
+        let isOpenAIReasoningModel = lowerModel.hasPrefix("o1") || lowerModel.hasPrefix("o3") || lowerModel.hasPrefix("o4") || lowerModel.hasPrefix("gpt-5")
+        if profile.backend == .splashLocal {
+            switch profile.effort {
+            case .off:
+                payload["reasoning_effort"] = "low"
+                payload["chat_template_kwargs"] = ["enable_thinking": false]
+            case .low, .medium:
+                payload["reasoning_effort"] = "low"
+            case .high:
+                payload["reasoning_effort"] = "high"
+            case .xhigh:
+                payload["reasoning_effort"] = "xhigh"
+            }
+        } else if isOpenAIReasoningModel && profile.effort != .off {
+            payload["reasoning_effort"] = profile.effort == .xhigh ? "high" : profile.effort.rawValue
+            payload.removeValue(forKey: "temperature")
         }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = TimeInterval(max(15, profile.timeoutSeconds))
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !profile.apiKeyEnvVar.isEmpty,
-           let key = ProcessInfo.processInfo.environment[profile.apiKeyEnvVar],
-           !key.isEmpty {
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if let apiKey, !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        if profile.backend == .openRouter {
+            request.setValue("https://github.com/tyagow/minibox", forHTTPHeaderField: "HTTP-Referer")
+            request.setValue("MiniBox", forHTTPHeaderField: "X-Title")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -747,6 +944,114 @@ public actor PrismHarnessRunner {
                 onPartial?(PrismOutputParser.stripThinkBlocks(accumulated))
                 lastPartialFlush = now
                 hasUnflushedDelta = false
+            }
+        }
+
+        if hasUnflushedDelta {
+            onPartial?(PrismOutputParser.stripThinkBlocks(accumulated))
+        }
+
+        return (accumulated, ttftMs ?? Self.elapsedMs(since: startTime))
+    }
+
+    // MARK: - Anthropic Messages API Streaming Adapter
+
+    private func runAnthropicStream(
+        profile: PrismProfile,
+        system: String,
+        messages: [[String: Any]],
+        temperature: Double = 0.3,
+        startTime: ContinuousClock.Instant,
+        onStatus: (@Sendable (String) -> Void)?,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> (String, Int) {
+        let base = profile.resolvedEndpointURL
+        let endpoint = base.hasSuffix("/messages") ? base : "\(base)/messages"
+        guard let url = URL(string: endpoint) else {
+            throw PrismRunnerError.serverUnreachable(base)
+        }
+
+        guard let apiKey = profile.resolvedAPIKey(), !apiKey.isEmpty else {
+            throw PrismRunnerError.missingAPIKey(profile.backend.displayName)
+        }
+
+        let resolvedModel = profile.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || profile.model == "auto"
+            ? PrismBackend.anthropic.defaultModel
+            : profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let payload: [String: Any] = [
+            "model": resolvedModel,
+            "max_tokens": 4096,
+            "stream": true,
+            "temperature": temperature,
+            "system": system,
+            "messages": messages
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = TimeInterval(max(20, profile.timeoutSeconds))
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        } catch {
+            throw PrismRunnerError.serverUnreachable(base)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw PrismRunnerError.serverUnreachable(base)
+        }
+
+        if http.statusCode != 200 {
+            var errBody = ""
+            for try await line in bytes.lines {
+                errBody += line
+                if errBody.count > 400 { break }
+            }
+            throw PrismRunnerError.httpError(http.statusCode, errBody)
+        }
+
+        var accumulated = ""
+        var ttftMs: Int?
+        let uiFlushInterval: Duration = .milliseconds(50)
+        var lastPartialFlush: ContinuousClock.Instant?
+        var hasUnflushedDelta = false
+
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("data:") else { continue }
+            let jsonPart = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard let data = jsonPart.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let type = obj["type"] as? String else {
+                continue
+            }
+
+            if type == "content_block_delta",
+               let delta = obj["delta"] as? [String: Any],
+               let text = delta["text"] as? String,
+               !text.isEmpty {
+                let now = ContinuousClock.now
+                if ttftMs == nil {
+                    ttftMs = Self.elapsedMs(since: startTime)
+                    onStatus?("")
+                }
+                accumulated += text
+                hasUnflushedDelta = true
+                if lastPartialFlush == nil || (now - lastPartialFlush!) >= uiFlushInterval {
+                    onPartial?(PrismOutputParser.stripThinkBlocks(accumulated))
+                    lastPartialFlush = now
+                    hasUnflushedDelta = false
+                }
+            } else if type == "message_stop" {
+                break
             }
         }
 

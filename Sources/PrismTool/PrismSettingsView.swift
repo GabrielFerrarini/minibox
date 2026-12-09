@@ -120,13 +120,29 @@ public struct PrismSettingsView: View {
                 }
             }
 
-            Section("Active Routing Summary") {
-                LabeledContent("L1 · Quick Summary", value: config.routing.summary.badgeLabel)
+            Section("Active Provider Routing (All Workflows)") {
+                LabeledContent("L1 · Prism Card & Chat", value: config.routing.summary.badgeLabel)
                 LabeledContent("L2 · Visual & Diagram", value: config.routing.visual.badgeLabel)
                 LabeledContent("L3 · Agent & MCP", value: config.routing.agent.badgeLabel)
+                LabeledContent("Audio Brief Script", value: config.routing.audioBrief.badgeLabel)
+                LabeledContent("Digest Triage & Briefing", value: config.routing.digest.badgeLabel)
                 Button("Reset Routing to Defaults") {
                     config.resetDefaults()
                 }
+            }
+
+            Section("Chat Display") {
+                Toggle(
+                    "Auto-scroll to bottom when response finishes",
+                    isOn: Binding(
+                        get: {
+                            UserDefaults.standard.object(forKey: PrismCardSession.autoScrollDefaultsKey) as? Bool ?? true
+                        },
+                        set: { newValue in
+                            UserDefaults.standard.set(newValue, forKey: PrismCardSession.autoScrollDefaultsKey)
+                        }
+                    )
+                )
             }
 
             Section("Audio Brief Quick Summary") {
