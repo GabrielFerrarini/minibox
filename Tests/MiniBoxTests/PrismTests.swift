@@ -102,4 +102,44 @@ struct PrismTests {
         #expect(prompt.contains("Explain bullet 2"))
         #expect(prompt.contains("Original snippet"))
     }
+
+    @MainActor
+    @Test("PrismCardSession prefers full original source text over summary for Audio Brief & Digest handoff")
+    func cardSessionPrefersFullSourceOverSummary() {
+        let original = "Full architectural specification with concrete latency numbers, rollout phases, and rollback thresholds."
+        let session = PrismCardSession(
+            ingested: IngestedText(text: original, sourceAppName: "Cursor", method: "Selection")
+        )
+        session.turns = [
+            PrismConversationTurn(
+                prompt: nil,
+                markdown: "Short TL;DR summary.",
+                isRunning: false,
+                tier: .quickSummary
+            )
+        ]
+
+        #expect(session.hasOriginalSourceText)
+        #expect(session.fullSourceHandoffText == original)
+
+        // When there is no source text (e.g. screenshot Vision), gracefully fall back to latestMarkdown
+        let imageOnlySession = PrismCardSession(
+            ingested: IngestedText(
+                text: "",
+                sourceAppName: "SnapShot",
+                method: "Vision",
+                imagePNGData: Data([0x89, 0x50, 0x4E, 0x47])
+            )
+        )
+        imageOnlySession.turns = [
+            PrismConversationTurn(
+                prompt: nil,
+                markdown: "Vision analysis of the architecture diagram.",
+                isRunning: false,
+                tier: .quickSummary
+            )
+        ]
+        #expect(!imageOnlySession.hasOriginalSourceText)
+        #expect(imageOnlySession.fullSourceHandoffText == "Vision analysis of the architecture diagram.")
+    }
 }

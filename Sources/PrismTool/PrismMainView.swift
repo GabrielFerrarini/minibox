@@ -409,6 +409,7 @@ public struct PrismMainView: View {
                         ) {
                             triggerAudioBriefForSession(item)
                         }
+                        .help("Generate 30s Audio Brief from full source text")
                     }
 
                     Spacer()
@@ -467,10 +468,11 @@ public struct PrismMainView: View {
     private func triggerAudioBriefForSession(_ summary: PrismSessionSummary) {
         if let loaded = sessionStore.loadSession(id: summary.id) {
             let preferredText: String
-            if let firstAnswer = loaded.record.turns.first(where: { !$0.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.markdown {
+            let rawSource = loaded.record.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawSource.isEmpty {
+                preferredText = rawSource
+            } else if let firstAnswer = loaded.record.turns.first(where: { !$0.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.markdown {
                 preferredText = firstAnswer
-            } else if !loaded.record.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                preferredText = loaded.record.sourceText
             } else {
                 preferredText = summary.memorySummary.isEmpty ? summary.preview : summary.memorySummary
             }

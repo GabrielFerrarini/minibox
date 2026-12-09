@@ -166,6 +166,19 @@ public final class PrismCardSession {
         return last.deSlopReport?.formattedMarkdown ?? last.markdown
     }
 
+    public var hasOriginalSourceText: Bool {
+        !ingested.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Canonical full-source handoff text used for header Audio Brief and Digest queue.
+    /// Always prefers the complete original selected text so Audio Brief / Digest never summarize a summary,
+    /// falling back to `latestMarkdown` only when no source text exists (e.g. screenshot Vision or scratchpad).
+    public var fullSourceHandoffText: String {
+        let raw = ingested.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return raw }
+        return latestMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var activeTask: Task<Void, Never>?
     private var distillTask: Task<Void, Never>?
     private var hasDerivedAnswerTitle: Bool = false
@@ -906,6 +919,20 @@ private struct PrismQuickChip: Identifiable {
     let accent: Color?
 }
 
+private enum PrismHoverPlacement: Equatable {
+    case top
+    case bottom
+}
+
+private struct PrismHoverHint: Equatable {
+    let id: String
+    let title: String
+    let detail: String
+    let symbol: String
+    let accent: Color
+    let placement: PrismHoverPlacement
+}
+
 // MARK: - Main Floating Card View
 
 private struct PrismFloatingCardView: View {
@@ -926,6 +953,8 @@ private struct PrismFloatingCardView: View {
     @State private var showSystemPopover: Bool = false
     @State private var showMemoryPopover: Bool = false
     @State private var scratchInputText: String = ""
+    @State private var hoverHint: PrismHoverHint?
+    @State private var hoveredControlID: String?
 
     private var session: PrismCardSession {
         hostState.activeSession
@@ -1053,6 +1082,14 @@ private struct PrismFloatingCardView: View {
 
                     contentArea
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay(alignment: .bottomTrailing) {
+                            if let hint = hoverHint, hint.placement == .bottom {
+                                hoverLabelPill(hint)
+                                    .padding(.trailing, 14)
+                                    .padding(.bottom, 10)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
+                            }
+                        }
 
                     Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1)
                     quickChipsBar
@@ -1063,12 +1100,82 @@ private struct PrismFloatingCardView: View {
             .animation(.easeInOut(duration: 0.18), value: hostState.showHistorySidebar)
         }
         .background(cardBackdrop)
+        .overlay(alignment: .topTrailing) {
+            if let hint = hoverHint, hint.placement == .top {
+                hoverLabelPill(hint)
+                    .padding(.top, 50)
+                    .padding(.trailing, 14)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.white.opacity(session.isTranslucent ? 0.16 : 0.12), lineWidth: 0.75)
                 .allowsHitTesting(false)
         )
+        .animation(.easeOut(duration: 0.12), value: hoverHint)
         .preferredColorScheme(.dark)
+    }
+
+    private func hoverLabelPill(_ hint: PrismHoverHint) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: hint.symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(hint.accent)
+            Text(hint.title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+            if !hint.detail.isEmpty {
+                Text("·")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.32))
+                Text(hint.detail)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            Capsule()
+                .fill(Color(red: 0.08, green: 0.085, blue: 0.105).opacity(0.94))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(hint.accent.opacity(0.38), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.36), radius: 10, y: 4)
+        .allowsHitTesting(false)
+    }
+
+    private func setHover(
+        _ hovering: Bool,
+        id: String,
+        title: String,
+        detail: String,
+        symbol: String,
+        accent: Color = prismAccent,
+        placement: PrismHoverPlacement = .top
+    ) {
+        if hovering {
+            hoveredControlID = id
+            hoverHint = PrismHoverHint(
+                id: id,
+                title: title,
+                detail: detail,
+                symbol: symbol,
+                accent: accent,
+                placement: placement
+            )
+        } else {
+            if hoveredControlID == id {
+                hoveredControlID = nil
+            }
+            if hoverHint?.id == id {
+                hoverHint = nil
+            }
+        }
     }
 
     @ViewBuilder
@@ -1113,6 +1220,15 @@ private struct PrismFloatingCardView: View {
             }
             .buttonStyle(.plain)
             .help("Toggle session history rail")
+            .onHover { hovering in
+                setHover(
+                    hovering,
+                    id: "header.history",
+                    title: "History Rail",
+                    detail: hostState.showHistorySidebar ? "Hide saved sessions" : "Browse & switch saved sessions",
+                    symbol: "sidebar.left"
+                )
+            }
 
             // Compact Back / Forward Navigation
             HStack(spacing: 1) {
@@ -1125,6 +1241,15 @@ private struct PrismFloatingCardView: View {
                 .buttonStyle(.plain)
                 .disabled(!hostState.canGoBack)
                 .help("Previous item")
+                .onHover { hovering in
+                    setHover(
+                        hovering,
+                        id: "header.back",
+                        title: "Previous Item",
+                        detail: hostState.canGoBack ? "Return to earlier session" : "No previous session",
+                        symbol: "chevron.left"
+                    )
+                }
 
                 Button(action: onGoForward) {
                     Image(systemName: "chevron.right")
@@ -1135,6 +1260,15 @@ private struct PrismFloatingCardView: View {
                 .buttonStyle(.plain)
                 .disabled(!hostState.canGoForward)
                 .help("Next item")
+                .onHover { hovering in
+                    setHover(
+                        hovering,
+                        id: "header.forward",
+                        title: "Next Item",
+                        detail: hostState.canGoForward ? "Move forward in history" : "At latest session",
+                        symbol: "chevron.right"
+                    )
+                }
             }
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.06)))
 
@@ -1176,10 +1310,21 @@ private struct PrismFloatingCardView: View {
                 .foregroundStyle(.white.opacity(0.78))
                 .padding(.horizontal, 7.5)
                 .padding(.vertical, 3.5)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
+                .background(
+                    Capsule().fill(Color.white.opacity(hoveredControlID == "header.source" ? 0.14 : 0.08))
+                )
             }
             .buttonStyle(.plain)
             .help(session.ingested.hasImage ? "Toggle captured screenshot preview" : "Toggle original selected text preview")
+            .onHover { hovering in
+                setHover(
+                    hovering,
+                    id: "header.source",
+                    title: session.ingested.hasImage ? "Captured Screenshot" : "Original Source Text",
+                    detail: session.showSourcePreview ? "Hide full input preview" : "Inspect full original input (\(session.ingested.wordCount)w)",
+                    symbol: session.ingested.hasImage ? "photo" : "doc.plaintext"
+                )
+            }
 
             Spacer(minLength: 4)
 
@@ -1225,6 +1370,15 @@ private struct PrismFloatingCardView: View {
             }
             .buttonStyle(.plain)
             .help(session.systemContext.map { "System Context: \($0.name)" } ?? "Load System Context (presets, .md/.txt file, or custom)")
+            .onHover { hovering in
+                setHover(
+                    hovering,
+                    id: "header.system",
+                    title: "System Context",
+                    detail: session.systemContext.map { "Active: \($0.name)" } ?? "Load preset, .md/.txt file, or custom instructions",
+                    symbol: "cpu"
+                )
+            }
             .popover(isPresented: $showSystemPopover, arrowEdge: .bottom) {
                 PrismSystemContextPopover(
                     activeContext: session.systemContext,
@@ -1271,6 +1425,17 @@ private struct PrismFloatingCardView: View {
             }
             .buttonStyle(.plain)
             .help("Persistent memory for this item")
+            .onHover { hovering in
+                setHover(
+                    hovering,
+                    id: "header.memory",
+                    title: "Item Memory",
+                    detail: session.memory.isEmpty
+                        ? "Save persistent facts & notes for this item"
+                        : "\(session.memory.noteCount) saved note(s) injected into every turn",
+                    symbol: session.memory.isEmpty ? "bookmark" : "bookmark.fill"
+                )
+            }
             .popover(isPresented: $showMemoryPopover, arrowEdge: .bottom) {
                 PrismItemMemoryPopover(session: session)
             }
@@ -1278,18 +1443,24 @@ private struct PrismFloatingCardView: View {
             // 1-Click SnapShot Capture Button (SnapShot <-> Prism mesh)
             if MiniBoxHandoff.shared.canCaptureScreen {
                 headerIconButton(
+                    id: "header.capture",
                     symbol: "camera.viewfinder",
-                    help: "Capture screen region with SnapShot"
+                    label: "Capture Screen",
+                    detail: "Snap region with SnapShot → Ask Prism",
+                    accent: MiniBoxTheme.vermilion
                 ) {
                     MiniBoxHandoff.shared.requestScreenCapture()
                 }
             }
 
-            // 1-Click Audio Brief Button
+            // 1-Click Audio Brief Button (Full Original Source Text)
             headerIconButton(
+                id: "header.audio",
                 symbol: "waveform",
                 tint: session.audioFilePath != nil ? MiniBoxTheme.signalGreen : .white.opacity(0.82),
-                help: "Generate / Play Audio Brief",
+                label: "Audio Brief",
+                detail: headerAudioScopeDetail,
+                accent: AudioBriefTheme.accent,
                 disabled: !canTriggerAudioBrief() || audioTextForHandoff.isEmpty
             ) {
                 triggerAudioBrief(text: audioTextForHandoff)
@@ -1298,8 +1469,11 @@ private struct PrismFloatingCardView: View {
             // Compact Right Cluster: Digest, Ticker Broadcast, Glass, Pin Window, Maximize
             if MiniBoxHandoff.shared.canQueueDigest {
                 headerIconButton(
+                    id: "header.digest",
                     symbol: "tray.and.arrow.down",
-                    help: "Drop to Digest queue",
+                    label: "Drop to Digest",
+                    detail: headerDigestScopeDetail,
+                    accent: DigestAccent.emeraldTeal,
                     disabled: digestTextForHandoff.isEmpty
                 ) {
                     sendToDigest()
@@ -1308,18 +1482,23 @@ private struct PrismFloatingCardView: View {
 
             if MiniBoxHandoff.shared.canBroadcastToTicker {
                 headerIconButton(
+                    id: "header.ticker",
                     symbol: "dot.radiowaves.left.and.right",
-                    help: "Broadcast to Ticker HUD",
-                    disabled: digestTextForHandoff.isEmpty
+                    label: "Broadcast to Ticker",
+                    detail: "Send headline & insight to desktop HUD",
+                    accent: prismAccent,
+                    disabled: broadcastSourceText.isEmpty
                 ) {
                     broadcastToTicker()
                 }
             }
 
             headerIconButton(
+                id: "header.glass",
                 symbol: session.isTranslucent ? "circle.lefthalf.filled" : "circle.fill",
                 tint: .white.opacity(0.80),
-                help: session.isTranslucent ? "Glass mode (click for Solid)" : "Solid mode (click for Glass)"
+                label: session.isTranslucent ? "Glass Mode" : "Solid Mode",
+                detail: session.isTranslucent ? "Switch to solid opaque card" : "Switch to translucent glass card"
             ) {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     session.isTranslucent.toggle()
@@ -1327,17 +1506,21 @@ private struct PrismFloatingCardView: View {
             }
 
             headerIconButton(
+                id: "header.pin",
                 symbol: session.isPinned ? "pin.fill" : "pin",
                 tint: session.isPinned ? prismAccent : .white.opacity(0.78),
-                help: session.isPinned ? "Unpin window from top" : "Pin window above all windows"
+                label: session.isPinned ? "Unpin Window" : "Pin on Top",
+                detail: session.isPinned ? "Allow other windows in front" : "Keep floating above all apps"
             ) {
                 session.isPinned.toggle()
                 onTogglePin(session.isPinned)
             }
 
             headerIconButton(
+                id: "header.zoom",
                 symbol: "arrow.up.left.and.arrow.down.right",
-                help: "Maximize / Restore window"
+                label: "Maximize / Restore",
+                detail: "Expand card or restore compact size"
             ) {
                 onToggleZoom()
             }
@@ -1348,22 +1531,44 @@ private struct PrismFloatingCardView: View {
     }
 
     private func headerIconButton(
+        id: String,
         symbol: String,
         tint: Color = .white.opacity(0.78),
-        help: String,
+        label: String,
+        detail: String,
+        accent: Color = prismAccent,
         disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let isHovered = hoveredControlID == id && !disabled
+        return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(disabled ? .white.opacity(0.24) : tint)
+                .foregroundStyle(disabled ? .white.opacity(0.24) : (isHovered ? .white : tint))
                 .frame(width: 25, height: 25)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.06)))
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHovered ? accent.opacity(0.26) : Color.white.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(isHovered ? accent.opacity(0.55) : Color.clear, lineWidth: 0.75)
+                )
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .help(help)
+        .help("\(label) — \(detail)")
+        .onHover { hovering in
+            setHover(
+                hovering,
+                id: id,
+                title: label,
+                detail: detail,
+                symbol: symbol,
+                accent: accent,
+                placement: .top
+            )
+        }
     }
 
     private func tabPill(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -1392,15 +1597,53 @@ private struct PrismFloatingCardView: View {
     }
 
     private var digestTextForHandoff: String {
-        let raw = session.ingested.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.isEmpty { return raw }
-        return session.latestMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.fullSourceHandoffText
     }
 
     private var audioTextForHandoff: String {
+        session.fullSourceHandoffText
+    }
+
+    private var broadcastSourceText: String {
         let latest = session.latestMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
         if !latest.isEmpty { return latest }
-        return session.ingested.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return session.fullSourceHandoffText
+    }
+
+    private var headerAudioScopeDetail: String {
+        if session.hasOriginalSourceText {
+            return "Full source text (\(session.ingested.wordCount)w)"
+        }
+        if !session.latestMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Latest reply (no source text)"
+        }
+        return "Select text first"
+    }
+
+    private var headerDigestScopeDetail: String {
+        if session.hasOriginalSourceText {
+            return "Full source text (\(session.ingested.wordCount)w) → Queue"
+        }
+        if !session.latestMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Latest reply → Queue"
+        }
+        return "Select text first"
+    }
+
+    private var chipContextScopeSummary: String {
+        let completedTurns = session.turns.filter { !$0.markdown.isEmpty && $0.error == nil }.count
+        let base: String
+        if session.hasOriginalSourceText {
+            base = "Full source (\(session.ingested.wordCount)w)"
+        } else if session.ingested.hasImage {
+            base = "Captured screenshot"
+        } else {
+            base = "Current input"
+        }
+        if completedTurns > 0 {
+            return "\(base) + \(completedTurns) \(completedTurns == 1 ? "turn" : "turns")"
+        }
+        return base
     }
 
     private func triggerAudioBrief(text: String) {
@@ -1426,7 +1669,7 @@ private struct PrismFloatingCardView: View {
     }
 
     private func broadcastToTicker() {
-        let body = digestTextForHandoff
+        let body = broadcastSourceText
         guard !body.isEmpty else { return }
         let firstLine = body
             .components(separatedBy: .newlines)
@@ -1784,13 +2027,25 @@ private struct PrismFloatingCardView: View {
                             }
 
                             if canTriggerAudioBrief() {
-                                turnActionIconPill(symbol: "waveform", help: "Play Audio Brief for this turn") {
+                                turnActionIconPill(
+                                    id: "turn.audio.\(turn.id.uuidString)",
+                                    symbol: "waveform",
+                                    label: "Listen to This Reply",
+                                    detail: "Audio Brief from this turn only",
+                                    accent: AudioBriefTheme.accent
+                                ) {
                                     let speakable = turn.deSlopReport?.formattedMarkdown ?? turn.markdown
                                     triggerAudioBrief(text: speakable)
                                 }
                             }
 
-                            turnActionIconPill(symbol: "bookmark", help: "Remember takeaway into item memory") {
+                            turnActionIconPill(
+                                id: "turn.memory.\(turn.id.uuidString)",
+                                symbol: "bookmark",
+                                label: "Remember Takeaway",
+                                detail: "Save key point to this item's memory",
+                                accent: prismAccent
+                            ) {
                                 if let snippet = turn.extractMemorySnippet() {
                                     session.addMemoryNote(snippet)
                                     ToastHUD.shared.show(
@@ -1840,17 +2095,36 @@ private struct PrismFloatingCardView: View {
         .buttonStyle(.plain)
     }
 
-    private func turnActionIconPill(symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func turnActionIconPill(
+        id: String,
+        symbol: String,
+        label: String,
+        detail: String,
+        accent: Color = prismAccent,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHovered = hoveredControlID == id
+        return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.80))
+                .foregroundStyle(isHovered ? .white : .white.opacity(0.80))
                 .frame(width: 24, height: 21)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6))
+                .background(Capsule().fill(isHovered ? accent.opacity(0.28) : Color.white.opacity(0.08)))
+                .overlay(Capsule().strokeBorder(isHovered ? accent.opacity(0.55) : Color.white.opacity(0.10), lineWidth: 0.6))
         }
         .buttonStyle(.plain)
-        .help(help)
+        .help("\(label) — \(detail)")
+        .onHover { hovering in
+            setHover(
+                hovering,
+                id: id,
+                title: label,
+                detail: detail,
+                symbol: symbol,
+                accent: accent,
+                placement: .bottom
+            )
+        }
     }
 
     private func isStreamingDeSlopJSON(_ turn: PrismConversationTurn) -> Bool {
@@ -1889,6 +2163,18 @@ private struct PrismFloatingCardView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(session.isRunning)
+                    .help("\(chip.title) — Uses \(chipContextScopeSummary)")
+                    .onHover { hovering in
+                        setHover(
+                            hovering,
+                            id: "chip.\(chip.id)",
+                            title: chip.title,
+                            detail: "Uses \(chipContextScopeSummary)",
+                            symbol: chip.symbol,
+                            accent: chip.accent ?? prismAccent,
+                            placement: .bottom
+                        )
+                    }
                 }
             }
             .padding(.horizontal, 14)
