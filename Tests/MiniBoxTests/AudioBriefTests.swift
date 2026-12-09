@@ -144,4 +144,69 @@ struct AudioBriefTests {
         #expect(wordCount <= 96)
         #expect(result.estimatedSeconds > 0)
     }
+
+    @Test("AudioBriefLanguageMode resolves Auto, forced PT-BR, and forced EN-US and guides prompt translation")
+    func languageModeAndPromptBuilder() {
+        let englishText = "The server upgrade completed this morning with forty percent lower latency."
+        let portugueseText = "A atualização do servidor foi concluída nesta manhã com quarenta por cento menos latência."
+
+        #expect(AudioBriefLanguageMode.auto.resolveLanguageCode(for: englishText) == "en-US")
+        #expect(AudioBriefLanguageMode.auto.resolveLanguageCode(for: portugueseText) == "pt-BR")
+        #expect(AudioBriefLanguageMode.portugueseBR.resolveLanguageCode(for: englishText) == "pt-BR")
+        #expect(AudioBriefLanguageMode.englishUS.resolveLanguageCode(for: portugueseText) == "en-US")
+
+        let ptPrompt = AudioBriefPromptBuilder.systemPrompt(
+            targetSeconds: 30,
+            languageCode: "pt-BR",
+            languageMode: .portugueseBR
+        )
+        #expect(ptPrompt.contains("Brazilian Portuguese (PT-BR)"))
+        #expect(ptPrompt.contains("even if the source text is in English"))
+
+        let enPrompt = AudioBriefPromptBuilder.systemPrompt(
+            targetSeconds: 30,
+            languageCode: "en-US",
+            languageMode: .englishUS
+        )
+        #expect(enPrompt.contains("American English (en-US)"))
+        #expect(enPrompt.contains("even if the source text is in Portuguese"))
+    }
+
+    @Test("AudioBriefConfigStore persists voice provider, language mode, and independent PT-BR / EN-US voices")
+    @MainActor
+    func perLanguageNeuralVoiceConfigPersistence() throws {
+        let suiteName = "com.tiago.minibox.audiobrief.voices.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AudioBriefConfigStore(defaults: defaults)
+        // Defaults should use Edge Neural house voices from animated-tour
+        #expect(store.voiceProvider == .edgeNeural)
+        #expect(store.languageMode == .auto)
+        #expect(store.resolvedVoiceID(for: "pt-BR") == "pt-BR-ThalitaMultilingualNeural")
+        #expect(store.resolvedVoiceID(for: "en-US") == "en-US-AndrewMultilingualNeural")
+
+        // Customize independent PT-BR & EN-US voices across providers
+        store.voiceProvider = .edgeNeural
+        store.languageMode = .portugueseBR
+        store.edgeVoicePTBR = "pt-BR-AntonioNeural"
+        store.edgeVoiceENUS = "en-US-AvaMultilingualNeural"
+        store.openAIVoicePTBR = "marin"
+        store.openAIVoiceENUS = "cedar"
+        store.openAIModel = "tts-1"
+
+        #expect(defaults.string(forKey: AudioBriefDefaultsKey.voiceProvider) == "edge_neural")
+        #expect(defaults.string(forKey: AudioBriefDefaultsKey.languageMode) == "pt-BR")
+        #expect(defaults.string(forKey: AudioBriefDefaultsKey.edgeVoicePTBR) == "pt-BR-AntonioNeural")
+        #expect(defaults.string(forKey: AudioBriefDefaultsKey.edgeVoiceENUS) == "en-US-AvaMultilingualNeural")
+
+        let reloaded = AudioBriefConfigStore(defaults: defaults)
+        #expect(reloaded.voiceProvider == .edgeNeural)
+        #expect(reloaded.languageMode == .portugueseBR)
+        #expect(reloaded.resolvedVoiceID(for: "pt-BR", provider: .edgeNeural) == "pt-BR-AntonioNeural")
+        #expect(reloaded.resolvedVoiceID(for: "en-US", provider: .edgeNeural) == "en-US-AvaMultilingualNeural")
+        #expect(reloaded.resolvedVoiceID(for: "pt-BR", provider: .openAI) == "marin")
+        #expect(reloaded.resolvedVoiceID(for: "en-US", provider: .openAI) == "cedar")
+        #expect(reloaded.openAIModel == "tts-1")
+    }
 }

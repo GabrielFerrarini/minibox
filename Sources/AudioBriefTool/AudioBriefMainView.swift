@@ -17,7 +17,8 @@ public struct AudioBriefMainView: View {
 
     @State private var draftText: String = Self.sampleEnglishText
     @State private var splashModel: String?
-    @State private var availableVoices: [VoiceOption] = []
+    @State private var ptMacVoices: [VoiceOption] = []
+    @State private var enMacVoices: [VoiceOption] = []
 
     private static let sampleEnglishText = """
     During Tuesday's deploy of the checkout worker, p99 latency jumped from 140ms to 2.1 seconds because the new connection pool shipped with max_idle set to 4 instead of 32, starving bursts under normal traffic. We rolled back at 14:20 UTC and p99 recovered within 12 minutes. Zero payment failures occurred, and the fix PR adds a startup assertion plus a canary latency gate before traffic shifts beyond 10 percent.
@@ -67,7 +68,7 @@ public struct AudioBriefMainView: View {
     }
 
     private var isPlaybackActive: Bool {
-        speechEngine.state == .speaking || speechEngine.state == .paused
+        speechEngine.state == .speaking || speechEngine.state == .paused || speechEngine.state == .synthesizing
     }
 
     public var body: some View {
@@ -137,7 +138,8 @@ public struct AudioBriefMainView: View {
             }
         }
         .task {
-            availableVoices = SpeechEngine.availableVoices()
+            ptMacVoices = SpeechEngine.availableVoices(matchingLanguagePrefix: "pt")
+            enMacVoices = SpeechEngine.availableVoices(matchingLanguagePrefix: "en")
             splashModel = await AudioBriefGenerator.shared.probeModel(endpointURL: config.endpointURL)
         }
     }
@@ -171,9 +173,11 @@ public struct AudioBriefMainView: View {
                             Text(hudState.record?.sourceAppName ?? "Active Briefing")
                                 .font(MiniBoxTheme.fontRowTitle)
                             Text(
-                                speechEngine.activeVoiceName.isEmpty
-                                    ? "Ready to play"
-                                    : "\(speechEngine.activeVoiceName) (\(speechEngine.activeVoiceQuality))"
+                                speechEngine.state == .synthesizing
+                                    ? "Generating neural voice (\(speechEngine.activeVoiceName))…"
+                                    : (speechEngine.activeVoiceName.isEmpty
+                                        ? "Ready to play"
+                                        : "\(speechEngine.activeVoiceName) · \(speechEngine.activeVoiceQuality)")
                             )
                             .font(MiniBoxTheme.fontMonoCaption)
                             .foregroundStyle(.secondary)
@@ -267,8 +271,48 @@ public struct AudioBriefMainView: View {
                                 .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
                         )
 
-                    // Inline tuning strip: Length, Speed, Voice
+                    // Inline Row 1: Language Mode, Voice Engine, Length, Speed
                     HStack(spacing: 12) {
+                        // Output Language (Auto / PT-BR / EN)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("LANGUAGE")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .tracking(0.6)
+                                .foregroundStyle(.secondary)
+
+                            HStack(spacing: 4) {
+                                ForEach(AudioBriefLanguageMode.allCases) { mode in
+                                    selectablePill(
+                                        mode.shortLabel,
+                                        selected: config.languageMode == mode
+                                    ) {
+                                        config.languageMode = mode
+                                    }
+                                }
+                            }
+                        }
+
+                        // Voice Engine (Edge Neural / OpenAI / macOS)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("VOICE ENGINE")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .tracking(0.6)
+                                .foregroundStyle(.secondary)
+
+                            HStack(spacing: 4) {
+                                ForEach(AudioBriefVoiceProvider.allCases) { provider in
+                                    selectablePill(
+                                        provider.shortBadge,
+                                        selected: config.voiceProvider == provider
+                                    ) {
+                                        config.voiceProvider = provider
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
                         // Target Length (20s / 30s / 45s)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("LENGTH")
@@ -307,24 +351,59 @@ public struct AudioBriefMainView: View {
                                 }
                             }
                         }
+                    }
 
-                        // Voice Quick Picker
+                    // Inline Row 2: Independent Voice Pickers for PT-BR & English
+                    HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("VOICE")
+                            Text("PT-BR VOICE")
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .tracking(0.6)
                                 .foregroundStyle(.secondary)
 
-                            Picker("", selection: $config.voiceIdentifier) {
-                                Text("Auto (Best Quality)").tag("")
-                                ForEach(availableVoices.prefix(30)) { voice in
-                                    Text(voice.displayName).tag(voice.id)
+                            HStack(spacing: 6) {
+                                ptBRQuickPicker
+                                    .controlSize(.small)
+                                MiniAppIconButton(
+                                    symbolName: "play.fill",
+                                    help: "Preview PT-BR voice",
+                                    size: 22,
+                                    tint: AudioBriefTheme.accent
+                                ) {
+                                    speechEngine.speak(
+                                        text: "Olá! Aqui é o AudioBrief no MiniBox, pronto para resumir textos longos em trinta segundos.",
+                                        language: "pt-BR",
+                                        config: config
+                                    )
                                 }
                             }
-                            .labelsHidden()
-                            .controlSize(.small)
                         }
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("ENGLISH VOICE")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .tracking(0.6)
+                                .foregroundStyle(.secondary)
+
+                            HStack(spacing: 6) {
+                                enUSQuickPicker
+                                    .controlSize(.small)
+                                MiniAppIconButton(
+                                    symbolName: "play.fill",
+                                    help: "Preview English voice",
+                                    size: 22,
+                                    tint: AudioBriefTheme.accent
+                                ) {
+                                    speechEngine.speak(
+                                        text: "Hey, this is AudioBrief in MiniBox, turning long walls of text into a crisp thirty-second briefing.",
+                                        language: "en-US",
+                                        config: config
+                                    )
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     Rectangle()
@@ -488,6 +567,62 @@ public struct AudioBriefMainView: View {
     }
 
     // MARK: - Small UI Helpers
+
+    @ViewBuilder
+    private var ptBRQuickPicker: some View {
+        switch config.voiceProvider {
+        case .edgeNeural:
+            Picker("", selection: $config.edgeVoicePTBR) {
+                ForEach(AudioBriefVoiceCatalog.edgePTBR) { voice in
+                    Text(voice.name).tag(voice.id)
+                }
+            }
+            .labelsHidden()
+        case .openAI:
+            Picker("", selection: $config.openAIVoicePTBR) {
+                ForEach(AudioBriefVoiceCatalog.openAIVoices) { voice in
+                    Text(voice.name).tag(voice.id)
+                }
+            }
+            .labelsHidden()
+        case .macOSNative:
+            Picker("", selection: $config.macVoicePTBR) {
+                Text("Auto (Best PT-BR)").tag("")
+                ForEach(ptMacVoices) { voice in
+                    Text(voice.displayName).tag(voice.id)
+                }
+            }
+            .labelsHidden()
+        }
+    }
+
+    @ViewBuilder
+    private var enUSQuickPicker: some View {
+        switch config.voiceProvider {
+        case .edgeNeural:
+            Picker("", selection: $config.edgeVoiceENUS) {
+                ForEach(AudioBriefVoiceCatalog.edgeENUS) { voice in
+                    Text(voice.name).tag(voice.id)
+                }
+            }
+            .labelsHidden()
+        case .openAI:
+            Picker("", selection: $config.openAIVoiceENUS) {
+                ForEach(AudioBriefVoiceCatalog.openAIVoices) { voice in
+                    Text(voice.name).tag(voice.id)
+                }
+            }
+            .labelsHidden()
+        case .macOSNative:
+            Picker("", selection: $config.macVoiceENUS) {
+                Text("Auto (Best English)").tag("")
+                ForEach(enMacVoices) { voice in
+                    Text(voice.displayName).tag(voice.id)
+                }
+            }
+            .labelsHidden()
+        }
+    }
 
     private func sampleChip(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

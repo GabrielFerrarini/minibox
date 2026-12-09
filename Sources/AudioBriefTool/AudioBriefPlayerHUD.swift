@@ -55,7 +55,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
         hudState.input = input
         hudState.record = nil
         hudState.latencyMs = nil
-        hudState.detectedLanguageCode = AudioBriefLanguageDetector.detectLanguageCode(for: input.text)
+        hudState.detectedLanguageCode = config.languageMode.resolveLanguageCode(for: input.text)
 
         presentPanelIfNeeded()
 
@@ -70,7 +70,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
         let endpoint = config.endpointURL
         let targetSeconds = config.targetSeconds
         let rate = config.rate
-        let voiceOverride = config.voiceIdentifier
+        let languageMode = config.languageMode
 
         generationTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -80,6 +80,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
                     endpointURL: endpoint,
                     targetSeconds: targetSeconds,
                     rate: rate,
+                    languageMode: languageMode,
                     onStatus: { [weak self] status in
                         Task { @MainActor [weak self] in
                             guard let self else { return }
@@ -110,8 +111,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
                 self.speechEngine.speak(
                     text: record.script,
                     language: record.languageCode,
-                    rate: self.config.rate,
-                    preferredVoiceIdentifier: voiceOverride
+                    config: self.config
                 )
             } catch let error as AudioBriefGeneratorError {
                 guard !Task.isCancelled else { return }
@@ -142,7 +142,8 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
         let fallback = AudioBriefGenerator.shared.makeFallbackBriefing(
             from: input.text,
             targetSeconds: config.targetSeconds,
-            rate: config.rate
+            rate: config.rate,
+            languageMode: config.languageMode
         )
         guard !fallback.script.isEmpty else {
             hudState.phase = .error(message: "Selected text could not be formatted for speech.")
@@ -169,9 +170,17 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
         speechEngine.speak(
             text: record.script,
             language: record.languageCode,
-            rate: config.rate,
-            preferredVoiceIdentifier: config.voiceIdentifier
+            config: config
         )
+    }
+
+    /// Switches output language (`Auto / PT-BR / EN`) and re-briefs the current input immediately.
+    public func selectLanguageMode(_ mode: AudioBriefLanguageMode) {
+        config.languageMode = mode
+        if let input = hudState.input {
+            let direct = hudState.record?.usedFallback ?? false
+            startBriefing(input: input, directRead: direct)
+        }
     }
 
     /// Retries condensing the active input against Splash.
@@ -199,13 +208,12 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
         speechEngine.speak(
             text: record.script,
             language: record.languageCode,
-            rate: config.rate,
-            preferredVoiceIdentifier: config.voiceIdentifier
+            config: config
         )
     }
 
     public func togglePlayPause() {
-        if speechEngine.state == .speaking || speechEngine.state == .paused {
+        if speechEngine.state == .speaking || speechEngine.state == .paused || speechEngine.state == .synthesizing {
             speechEngine.togglePlayPause()
             return
         }
@@ -226,8 +234,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
             speechEngine.speak(
                 text: record.script,
                 language: record.languageCode,
-                rate: config.rate,
-                preferredVoiceIdentifier: config.voiceIdentifier
+                config: config
             )
         } else {
             speechEngine.restart()
@@ -325,6 +332,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
             onRestart: { [weak self] in self?.restartPlayback() },
             onStop: { [weak self] in self?.stopPlayback() },
             onCycleSpeed: { [weak self] in self?.cycleSpeed() },
+            onSelectLanguageMode: { [weak self] mode in self?.selectLanguageMode(mode) },
             onToggleTranscript: { [weak self] in self?.toggleTranscript() },
             onCopyScript: { [weak self] in self?.copyScript() },
             onSpeakFallback: { [weak self] in self?.speakOfflineFallback() },
@@ -402,6 +410,7 @@ private struct AudioBriefPlayerHUDView: View {
     let onRestart: () -> Void
     let onStop: () -> Void
     let onCycleSpeed: () -> Void
+    let onSelectLanguageMode: (AudioBriefLanguageMode) -> Void
     let onToggleTranscript: () -> Void
     let onCopyScript: () -> Void
     let onSpeakFallback: () -> Void
@@ -483,11 +492,28 @@ private struct AudioBriefPlayerHUDView: View {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(.white)
 
-                    Text(languageBadge)
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    Menu {
+                        ForEach(AudioBriefLanguageMode.allCases) { mode in
+                            Button {
+                                onSelectLanguageMode(mode)
+                            } label: {
+                                if config.languageMode == mode {
+                                    Label(mode.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(mode.displayName)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(config.languageMode == .auto ? "AUTO · \(languageBadge)" : languageBadge)
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7, weight: .bold))
+                        }
                         .foregroundStyle(AudioBriefTheme.accent)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1.5)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(AudioBriefTheme.accent.opacity(0.18))
@@ -496,6 +522,10 @@ private struct AudioBriefPlayerHUDView: View {
                             Capsule(style: .continuous)
                                 .strokeBorder(AudioBriefTheme.accent.opacity(0.35), lineWidth: 0.6)
                         )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Switch briefing language (Auto / PT-BR / English)")
 
                     if state.record?.usedFallback == true {
                         Text("DIRECT")
@@ -659,9 +689,15 @@ private struct AudioBriefPlayerHUDView: View {
             .frame(height: 5)
 
             HStack(spacing: 6) {
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 5.5, height: 5.5)
+                if speechEngine.state == .synthesizing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(AudioBriefTheme.accent)
+                } else {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 5.5, height: 5.5)
+                }
 
                 Text(statusLabel)
                     .font(.system(size: 10.5, weight: .medium))
@@ -682,11 +718,19 @@ private struct AudioBriefPlayerHUDView: View {
                         .foregroundStyle(.white.opacity(0.56))
                 }
             }
+
+            if let fallbackNotice = speechEngine.lastFallbackNotice {
+                Text(fallbackNotice)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(AudioBriefTheme.accent.opacity(0.85))
+                    .lineLimit(1)
+            }
         }
     }
 
     private var statusDotColor: Color {
         switch speechEngine.state {
+        case .synthesizing: return AudioBriefTheme.accent
         case .speaking: return AudioBriefTheme.accent
         case .paused: return .white.opacity(0.55)
         case .idle: return MiniBoxTheme.signalGreen
@@ -695,6 +739,7 @@ private struct AudioBriefPlayerHUDView: View {
 
     private var statusLabel: String {
         switch speechEngine.state {
+        case .synthesizing: return "Generating voice…"
         case .speaking: return "Speaking"
         case .paused: return "Paused"
         case .idle: return speechEngine.progress >= 0.99 ? "Finished" : "Ready"
@@ -708,9 +753,9 @@ private struct AudioBriefPlayerHUDView: View {
             // Primary Play / Pause button
             Button(action: onTogglePlayPause) {
                 HStack(spacing: 6) {
-                    Image(systemName: isSpeaking ? "pause.fill" : "play.fill")
+                    Image(systemName: speechEngine.state == .synthesizing ? "stop.fill" : (isSpeaking ? "pause.fill" : "play.fill"))
                         .font(.system(size: 11.5, weight: .bold))
-                    Text(isSpeaking ? "Pause" : (speechEngine.state == .paused ? "Resume" : "Play"))
+                    Text(speechEngine.state == .synthesizing ? "Cancel" : (isSpeaking ? "Pause" : (speechEngine.state == .paused ? "Resume" : "Play")))
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(.black.opacity(0.92))

@@ -4,6 +4,7 @@ import Observation
 
 public enum SpeechPlaybackState: String, Equatable, Sendable {
     case idle
+    case synthesizing
     case speaking
     case paused
 }
@@ -47,16 +48,30 @@ public final class SpeechEngine {
     public private(set) var currentLanguage: String = "en-US"
     public private(set) var activeVoiceName: String = ""
     public private(set) var activeVoiceQuality: String = ""
+    public private(set) var activeProvider: AudioBriefVoiceProvider = .edgeNeural
     public private(set) var activeCharacterRange: NSRange? = nil
+    public private(set) var lastFallbackNotice: String? = nil
     public var rate: Float = AudioBriefConfigStore.defaultRate
 
     private let synthesizer = AVSpeechSynthesizer()
     private let delegateBridge = SpeechDelegateBridge()
-    private var preferredVoiceIdentifier: String = ""
+
+    private var audioPlayer: AVAudioPlayer?
+    private let audioPlayerDelegate = AudioPlayerDelegateBridge()
+    private var progressTimer: Timer?
+    private var synthesisTask: Task<Void, Never>?
+
+    /// Cache the last synthesized neural MP3 so Restart is instant (0ms).
+    private var cachedAudioKey: String?
+    private var cachedAudioData: Data?
+
+    private var activeVoiceID: String = ""
+    private var activeOpenAIModel: String = AudioBriefConfigStore.defaultOpenAIModel
+    private var activeOpenAIKey: String?
     private var generation: UInt64 = 0
     private var activeTotalUTF16Length: Int = 0
 
-    /// Novelty macOS system voices we avoid when automatically selecting the best voice.
+    /// Novelty macOS system voices we avoid when automatically selecting the best offline voice.
     private static let noveltyVoiceNames: Set<String> = [
         "Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles",
         "Cellos", "Deranged", "Eddy", "Flo", "Good News", "Grandma",
@@ -72,14 +87,58 @@ public final class SpeechEngine {
                 self?.handleDelegateEvent(event)
             }
         }
+        audioPlayerDelegate.onFinish = { [weak self] gen in
+            Task { @MainActor [weak self] in
+                self?.handleAudioPlayerFinished(generation: gen)
+            }
+        }
     }
 
-    /// Speaks the provided text using the highest-quality voice for the detected language (or user override).
+    /// Speaks using the full AudioBrief configuration (Edge Neural, OpenAI TTS, or macOS Offline,
+    /// picking the configured PT-BR or EN-US voice automatically for `language`).
+    public func speak(
+        text: String,
+        language: String,
+        config: AudioBriefConfigStore
+    ) {
+        let provider = config.voiceProvider
+        let voiceID = config.resolvedVoiceID(for: language, provider: provider)
+        speak(
+            text: text,
+            language: language,
+            provider: provider,
+            voiceID: voiceID,
+            rate: config.rate,
+            openAIModel: config.openAIModel,
+            openAIAPIKey: config.effectiveOpenAIAPIKey()
+        )
+    }
+
+    /// Backwards-compatible macOS-native speak entrypoint.
     public func speak(
         text: String,
         language: String,
         rate: Float? = nil,
         preferredVoiceIdentifier: String? = nil
+    ) {
+        speak(
+            text: text,
+            language: language,
+            provider: .macOSNative,
+            voiceID: preferredVoiceIdentifier ?? "",
+            rate: rate ?? self.rate
+        )
+    }
+
+    /// Speaks text through the selected provider, falling back gracefully to macOS native TTS if a neural engine fails.
+    public func speak(
+        text: String,
+        language: String,
+        provider: AudioBriefVoiceProvider,
+        voiceID: String,
+        rate: Float? = nil,
+        openAIModel: String = AudioBriefConfigStore.defaultOpenAIModel,
+        openAIAPIKey: String? = nil
     ) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else {
@@ -90,32 +149,220 @@ public final class SpeechEngine {
         if let rate {
             self.rate = min(max(rate, 0.35), 0.72)
         }
-        if let preferredVoiceIdentifier {
-            self.preferredVoiceIdentifier = preferredVoiceIdentifier
-        }
+
+        cancelActivePlaybackOnly()
 
         generation &+= 1
         let activeGen = generation
         delegateBridge.setCurrentGeneration(activeGen)
-
-        if synthesizer.isSpeaking || synthesizer.isPaused {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
+        audioPlayerDelegate.setCurrentGeneration(activeGen)
 
         currentText = cleaned
         currentLanguage = language
+        activeProvider = provider
+        activeVoiceID = voiceID
+        activeOpenAIModel = openAIModel
+        activeOpenAIKey = openAIAPIKey
         activeTotalUTF16Length = max(1, (cleaned as NSString).length)
         progress = 0.0
         activeCharacterRange = nil
+        lastFallbackNotice = nil
 
+        switch provider {
+        case .macOSNative:
+            speakWithMacOSNative(text: cleaned, language: language, preferredIdentifier: voiceID)
+
+        case .edgeNeural, .openAI:
+            let friendlyName = AudioBriefVoiceCatalog.displayName(forVoiceID: voiceID, provider: provider)
+            activeVoiceName = friendlyName
+            activeVoiceQuality = provider.shortBadge
+
+            let cacheKey = "\(provider.rawValue)|\(openAIModel)|\(voiceID)|\(cleaned)"
+            if cachedAudioKey == cacheKey, let data = cachedAudioData {
+                playMP3Data(data, generation: activeGen)
+                return
+            }
+
+            state = .synthesizing
+            synthesisTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let mp3Data: Data
+                    switch provider {
+                    case .edgeNeural:
+                        mp3Data = try await NeuralVoiceSynthesizer.shared.synthesizeEdgeNeural(
+                            text: cleaned,
+                            voiceID: voiceID
+                        )
+                    case .openAI:
+                        mp3Data = try await NeuralVoiceSynthesizer.shared.synthesizeOpenAI(
+                            text: cleaned,
+                            voiceID: voiceID,
+                            model: openAIModel,
+                            apiKey: openAIAPIKey ?? ""
+                        )
+                    case .macOSNative:
+                        return
+                    }
+
+                    guard !Task.isCancelled, self.generation == activeGen else { return }
+                    self.cachedAudioKey = cacheKey
+                    self.cachedAudioData = mp3Data
+                    self.playMP3Data(mp3Data, generation: activeGen)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled, self.generation == activeGen else { return }
+                    // Graceful offline/error fallback to best macOS voice so audio still plays
+                    self.lastFallbackNotice = "\(provider.displayName) unavailable — using macOS voice"
+                    self.activeProvider = .macOSNative
+                    self.speakWithMacOSNative(text: cleaned, language: language, preferredIdentifier: nil)
+                }
+            }
+        }
+    }
+
+    public func togglePlayPause() {
+        switch state {
+        case .speaking:
+            pause()
+        case .paused:
+            resume()
+        case .synthesizing:
+            stop()
+        case .idle:
+            if !currentText.isEmpty {
+                restart()
+            }
+        }
+    }
+
+    public func pause() {
+        guard state == .speaking else { return }
+        if let player = audioPlayer, player.isPlaying {
+            player.pause()
+            stopProgressTimer()
+            state = .paused
+            return
+        }
+        if synthesizer.pauseSpeaking(at: .word) {
+            state = .paused
+        }
+    }
+
+    public func resume() {
+        guard state == .paused else { return }
+        if let player = audioPlayer {
+            player.rate = playbackRateMultiplier(for: rate)
+            if player.play() {
+                startProgressTimer()
+                state = .speaking
+            }
+            return
+        }
+        if synthesizer.continueSpeaking() {
+            state = .speaking
+        }
+    }
+
+    public func restart() {
+        guard !currentText.isEmpty else { return }
+        if let player = audioPlayer {
+            player.currentTime = 0
+            player.rate = playbackRateMultiplier(for: rate)
+            progress = 0.0
+            if player.play() {
+                startProgressTimer()
+                state = .speaking
+                return
+            }
+        }
+        speak(
+            text: currentText,
+            language: currentLanguage,
+            provider: activeProvider,
+            voiceID: activeVoiceID,
+            rate: rate,
+            openAIModel: activeOpenAIModel,
+            openAIAPIKey: activeOpenAIKey
+        )
+    }
+
+    public func stop() {
+        generation &+= 1
+        delegateBridge.setCurrentGeneration(generation)
+        audioPlayerDelegate.setCurrentGeneration(generation)
+        cancelActivePlaybackOnly()
+        state = .idle
+        progress = 0.0
+        activeCharacterRange = nil
+    }
+
+    public func updateRate(_ newRate: Float, restartIfSpeaking: Bool = true) {
+        rate = min(max(newRate, 0.35), 0.72)
+
+        // Neural MP3 playback supports live, seamless speed adjustment without restarting!
+        if let player = audioPlayer {
+            player.rate = playbackRateMultiplier(for: rate)
+            return
+        }
+
+        if restartIfSpeaking && (state == .speaking || state == .paused) {
+            restart()
+        }
+    }
+
+    // MARK: - Playback Internals
+
+    private func cancelActivePlaybackOnly() {
+        synthesisTask?.cancel()
+        synthesisTask = nil
+        stopProgressTimer()
+        if let player = audioPlayer {
+            player.stop()
+            audioPlayer = nil
+        }
+        if synthesizer.isSpeaking || synthesizer.isPaused {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
+
+    private func playMP3Data(_ data: Data, generation activeGen: UInt64) {
+        guard generation == activeGen else { return }
+        do {
+            let player = try AVAudioPlayer(data: data)
+            player.delegate = audioPlayerDelegate
+            player.enableRate = true
+            player.rate = playbackRateMultiplier(for: rate)
+            player.prepareToPlay()
+            audioPlayer = player
+            progress = 0.0
+            if player.play() {
+                state = .speaking
+                startProgressTimer()
+            } else {
+                lastFallbackNotice = "Audio player could not start — using macOS voice"
+                speakWithMacOSNative(text: currentText, language: currentLanguage, preferredIdentifier: nil)
+            }
+        } catch {
+            lastFallbackNotice = "Could not decode neural audio — using macOS voice"
+            speakWithMacOSNative(text: currentText, language: currentLanguage, preferredIdentifier: nil)
+        }
+    }
+
+    private func speakWithMacOSNative(
+        text: String,
+        language: String,
+        preferredIdentifier: String?
+    ) {
         let voice = Self.bestVoice(
             forLanguage: language,
-            preferredIdentifier: self.preferredVoiceIdentifier
+            preferredIdentifier: preferredIdentifier
         )
         activeVoiceName = voice?.name ?? "System Voice"
-        activeVoiceQuality = voice.map(Self.qualityLabel(for:)) ?? "Standard"
+        activeVoiceQuality = voice.map(Self.qualityLabel(for:)) ?? "macOS"
 
-        let utterance = AVSpeechUtterance(string: cleaned)
+        let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
         utterance.rate = self.rate
         utterance.pitchMultiplier = 1.0
@@ -126,65 +373,39 @@ public final class SpeechEngine {
         synthesizer.speak(utterance)
     }
 
-    public func togglePlayPause() {
-        switch state {
-        case .speaking:
-            pause()
-        case .paused:
-            resume()
-        case .idle:
-            if !currentText.isEmpty {
-                restart()
+    private func startProgressTimer() {
+        stopProgressTimer()
+        progressTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshAudioPlayerProgress()
             }
         }
     }
 
-    public func pause() {
-        guard state == .speaking else { return }
-        if synthesizer.pauseSpeaking(at: .word) {
-            state = .paused
-        }
+    private func stopProgressTimer() {
+        progressTimer?.invalidate()
+        progressTimer = nil
     }
 
-    public func resume() {
-        guard state == .paused else { return }
-        if synthesizer.continueSpeaking() {
-            state = .speaking
-        }
+    private func refreshAudioPlayerProgress() {
+        guard let player = audioPlayer, player.duration > 0 else { return }
+        progress = min(1.0, max(0.0, player.currentTime / player.duration))
     }
 
-    public func restart() {
-        guard !currentText.isEmpty else { return }
-        speak(
-            text: currentText,
-            language: currentLanguage,
-            rate: rate,
-            preferredVoiceIdentifier: preferredVoiceIdentifier
-        )
-    }
-
-    public func stop() {
-        generation &+= 1
-        delegateBridge.setCurrentGeneration(generation)
-        if synthesizer.isSpeaking || synthesizer.isPaused {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
+    private func handleAudioPlayerFinished(generation eventGen: UInt64) {
+        guard eventGen == generation else { return }
+        stopProgressTimer()
+        progress = 1.0
         state = .idle
-        progress = 0.0
-        activeCharacterRange = nil
     }
 
-    public func updateRate(_ newRate: Float, restartIfSpeaking: Bool = true) {
-        rate = min(max(newRate, 0.35), 0.72)
-        if restartIfSpeaking && (state == .speaking || state == .paused) {
-            restart()
-        }
+    private func playbackRateMultiplier(for speechRate: Float) -> Float {
+        let normalized = 1.0 + ((speechRate - AudioBriefConfigStore.defaultRate) / 0.06) * 0.2
+        return min(max(normalized, 0.7), 1.8)
     }
 
-    // MARK: - Voice Discovery & Quality Ranking
+    // MARK: - macOS Offline Voice Discovery & Quality Ranking
 
-    /// Returns installed macOS speech voices sorted by quality (`.premium` > `.enhanced` > `.default`),
-    /// prioritizing Portuguese & English voices cleanly.
     public static func availableVoices(matchingLanguagePrefix prefix: String? = nil) -> [VoiceOption] {
         let allVoices = AVSpeechSynthesisVoice.speechVoices()
         let filtered: [AVSpeechSynthesisVoice]
@@ -222,8 +443,6 @@ public final class SpeechEngine {
             }
     }
 
-    /// Picks the highest-quality installed macOS voice (`.premium` > `.enhanced` > `.default`)
-    /// for the requested BCP-47 language code, honoring an explicit user override when compatible.
     public static func bestVoice(
         forLanguage languageCode: String,
         preferredIdentifier: String? = nil
@@ -235,7 +454,6 @@ public final class SpeechEngine {
            !preferredIdentifier.isEmpty,
            let preferred = AVSpeechSynthesisVoice(identifier: preferredIdentifier) {
             let prefBase = String(preferred.language.lowercased().split(separator: "-").first ?? "")
-            // Use the override when it matches the spoken text's language family (or when no base lang is known)
             if prefBase == baseLang || baseLang.isEmpty {
                 return preferred
             }
@@ -267,7 +485,6 @@ public final class SpeechEngine {
             let rRank = qualityRank(for: rhs)
             if lRank != rRank { return lRank > rRank }
 
-            // Slight preference for well-known natural macOS voices when quality rank ties
             let preferredNames = ["Samantha", "Ava", "Zoe", "Evan", "Luciana", "Felipe", "Joana", "Daniel"]
             let lFav = preferredNames.firstIndex(of: lhs.name) ?? Int.max
             let rFav = preferredNames.firstIndex(of: rhs.name) ?? Int.max
@@ -293,7 +510,7 @@ public final class SpeechEngine {
         }
     }
 
-    // MARK: - Delegate Event Handling
+    // MARK: - AVSpeechSynthesizer Delegate Event Handling
 
     private func handleDelegateEvent(_ event: SpeechDelegateEvent) {
         guard event.generation == generation else { return }
@@ -320,7 +537,7 @@ public final class SpeechEngine {
     }
 }
 
-// MARK: - Concurrency-Safe Delegate Bridge
+// MARK: - Concurrency-Safe Delegate Bridges
 
 private struct SpeechDelegateEvent: Sendable {
     enum Kind: Sendable {
@@ -383,5 +600,28 @@ private final class SpeechDelegateBridge: NSObject, AVSpeechSynthesizerDelegate,
             generation: activeGeneration(),
             kind: .progress(location: characterRange.location, length: characterRange.length)
         ))
+    }
+}
+
+private final class AudioPlayerDelegateBridge: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentGeneration: UInt64 = 0
+    var onFinish: (@Sendable (UInt64) -> Void)?
+
+    func setCurrentGeneration(_ generation: UInt64) {
+        lock.lock()
+        currentGeneration = generation
+        lock.unlock()
+    }
+
+    private func activeGeneration() -> UInt64 {
+        lock.lock()
+        let gen = currentGeneration
+        lock.unlock()
+        return gen
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        onFinish?(activeGeneration())
     }
 }

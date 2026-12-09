@@ -49,17 +49,28 @@ public struct AudioBriefGenerationResult: Equatable, Sendable {
 }
 
 public enum AudioBriefPromptBuilder {
-    public static func systemPrompt(targetSeconds: Int, languageCode: String) -> String {
+    public static func systemPrompt(
+        targetSeconds: Int,
+        languageCode: String,
+        languageMode: AudioBriefLanguageMode = .auto
+    ) -> String {
         let preset = AudioBriefLengthPreset.nearest(to: targetSeconds)
         let minWords = preset.wordRange.lowerBound
         let maxWords = preset.wordRange.upperBound
         let languageGuidance: String
-        if languageCode.lowercased().hasPrefix("pt") {
-            languageGuidance = "Respond in natural Brazilian Portuguese (PT-BR), matching the input's language."
-        } else if languageCode.lowercased().hasPrefix("en") {
-            languageGuidance = "Respond in natural English, matching the input's language."
-        } else {
-            languageGuidance = "Respond in the exact same language as the input text."
+        switch languageMode {
+        case .portugueseBR:
+            languageGuidance = "Respond ONLY in natural, conversational Brazilian Portuguese (PT-BR), even if the source text is in English or another language. Translate and adapt technical terms smoothly for spoken Brazilian Portuguese."
+        case .englishUS:
+            languageGuidance = "Respond ONLY in natural, conversational American English (en-US), even if the source text is in Portuguese or another language."
+        case .auto:
+            if languageCode.lowercased().hasPrefix("pt") {
+                languageGuidance = "Respond in natural Brazilian Portuguese (PT-BR), matching the input's language."
+            } else if languageCode.lowercased().hasPrefix("en") {
+                languageGuidance = "Respond in natural English, matching the input's language."
+            } else {
+                languageGuidance = "Respond in the exact same language as the input text."
+            }
         }
 
         return """
@@ -68,11 +79,11 @@ public enum AudioBriefPromptBuilder {
 
         Strict spoken-audio rules:
         - Target \(minWords) to \(maxWords) words (about \(preset.rawValue) seconds spoken aloud).
-        - Write ONLY smooth, natural spoken sentences meant for text-to-speech.
+        - Write ONLY smooth, breathable spoken sentences meant for neural text-to-speech.
         - NEVER use Markdown, asterisks, backticks, hashes, bullet points, numbered lists, code blocks, or URLs.
         - NEVER open with robotic prefixes like "TL;DR:", "Summary:", "Briefing:", "Resumo:", or "Here is a summary".
         - Lead immediately with the core takeaway, then weave in the 2 or 3 highest-signal facts, numbers, decisions, or next steps in a calm, clear voice.
-        - Spell out awkward symbols or slashes naturally so nothing sounds clunky when read aloud.
+        - Write awkward symbols, slashes, or acronyms in a way that sounds natural when spoken aloud.
         """
     }
 
@@ -119,6 +130,7 @@ public actor AudioBriefGenerator {
         endpointURL: String = AudioBriefConfigStore.defaultEndpointURL,
         targetSeconds: Int = AudioBriefConfigStore.defaultTargetSeconds,
         rate: Float = AudioBriefConfigStore.defaultRate,
+        languageMode: AudioBriefLanguageMode = .auto,
         onStatus: (@Sendable (String) -> Void)? = nil
     ) async throws -> AudioBriefGenerationResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -126,7 +138,7 @@ public actor AudioBriefGenerator {
             throw AudioBriefGeneratorError.emptyInput
         }
 
-        let inputLanguage = AudioBriefLanguageDetector.detectLanguageCode(for: trimmed)
+        let targetLanguage = languageMode.resolveLanguageCode(for: trimmed)
         let base = normalizedBaseURL(endpointURL)
         guard let completionsURL = URL(string: "\(base)/chat/completions") else {
             throw AudioBriefGeneratorError.serverUnreachable(base)
@@ -141,7 +153,8 @@ public actor AudioBriefGenerator {
 
         let systemPrompt = AudioBriefPromptBuilder.systemPrompt(
             targetSeconds: targetSeconds,
-            languageCode: inputLanguage
+            languageCode: targetLanguage,
+            languageMode: languageMode
         )
         let userPrompt = AudioBriefPromptBuilder.userPrompt(for: trimmed)
 
@@ -247,9 +260,17 @@ public actor AudioBriefGenerator {
             throw AudioBriefGeneratorError.emptyResponse
         }
 
-        let outputLanguage = cleaned.count >= 24
-            ? AudioBriefLanguageDetector.detectLanguageCode(for: cleaned)
-            : inputLanguage
+        let outputLanguage: String
+        switch languageMode {
+        case .portugueseBR:
+            outputLanguage = "pt-BR"
+        case .englishUS:
+            outputLanguage = "en-US"
+        case .auto:
+            outputLanguage = cleaned.count >= 24
+                ? AudioBriefLanguageDetector.detectLanguageCode(for: cleaned)
+                : targetLanguage
+        }
         let estimatedSeconds = AudioBriefSanitizer.estimateDurationSeconds(for: cleaned, rate: rate)
 
         return AudioBriefGenerationResult(
@@ -266,11 +287,12 @@ public actor AudioBriefGenerator {
     public nonisolated func makeFallbackBriefing(
         from text: String,
         targetSeconds: Int = AudioBriefConfigStore.defaultTargetSeconds,
-        rate: Float = AudioBriefConfigStore.defaultRate
+        rate: Float = AudioBriefConfigStore.defaultRate,
+        languageMode: AudioBriefLanguageMode = .auto
     ) -> AudioBriefGenerationResult {
         let preset = AudioBriefLengthPreset.nearest(to: targetSeconds)
         let excerpt = AudioBriefSanitizer.fallbackExcerpt(from: text, maxWords: preset.wordRange.upperBound)
-        let language = AudioBriefLanguageDetector.detectLanguageCode(for: excerpt.isEmpty ? text : excerpt)
+        let language = languageMode.resolveLanguageCode(for: excerpt.isEmpty ? text : excerpt)
         let estimated = AudioBriefSanitizer.estimateDurationSeconds(for: excerpt, rate: rate)
         return AudioBriefGenerationResult(
             script: excerpt,
