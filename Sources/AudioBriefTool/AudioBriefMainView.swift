@@ -10,6 +10,7 @@ public struct AudioBriefMainView: View {
     let onBriefText: (String, Bool) -> Void
     let onBriefClipboard: () -> Void
     let onPlayRecord: (AudioBriefRecord) -> Void
+    let onCopyAudioRecord: (AudioBriefRecord) -> Void
     let onTogglePlayPause: () -> Void
     let onRestart: () -> Void
     let onStop: () -> Void
@@ -35,6 +36,7 @@ public struct AudioBriefMainView: View {
         onBriefText: @escaping (String, Bool) -> Void,
         onBriefClipboard: @escaping () -> Void,
         onPlayRecord: @escaping (AudioBriefRecord) -> Void,
+        onCopyAudioRecord: @escaping (AudioBriefRecord) -> Void = { _ in },
         onTogglePlayPause: @escaping () -> Void,
         onRestart: @escaping () -> Void,
         onStop: @escaping () -> Void,
@@ -46,6 +48,7 @@ public struct AudioBriefMainView: View {
         self.onBriefText = onBriefText
         self.onBriefClipboard = onBriefClipboard
         self.onPlayRecord = onPlayRecord
+        self.onCopyAudioRecord = onCopyAudioRecord
         self.onTogglePlayPause = onTogglePlayPause
         self.onRestart = onRestart
         self.onStop = onStop
@@ -95,6 +98,15 @@ public struct AudioBriefMainView: View {
                     ) {
                         onTogglePlayPause()
                     }
+                }
+
+                MiniAppActionButton(
+                    "Audio Folder",
+                    symbolName: "folder",
+                    variant: .ghost,
+                    size: .compact
+                ) {
+                    AudioBriefStorage.openAudioFolder()
                 }
 
                 MiniAppActionButton(
@@ -200,6 +212,17 @@ public struct AudioBriefMainView: View {
 
                         MiniAppIconButton(symbolName: "stop.fill", help: "Stop playback", size: 26) {
                             onStop()
+                        }
+
+                        if let activeRecord = hudState.record {
+                            MiniAppActionButton(
+                                "Copy MP3",
+                                symbolName: "square.and.arrow.up",
+                                variant: .secondary,
+                                size: .compact
+                            ) {
+                                onCopyAudioRecord(activeRecord)
+                            }
                         }
 
                         MiniAppActionButton(
@@ -548,6 +571,26 @@ public struct AudioBriefMainView: View {
                 }
 
                 HStack(spacing: 5) {
+                    MiniAppIconButton(
+                        symbolName: "square.and.arrow.up",
+                        help: "Copy MP3 audio file to clipboard (⌘V in Slack, WhatsApp, Finder)",
+                        size: 26,
+                        tint: record.audioFileURL != nil ? AudioBriefTheme.accent : .primary
+                    ) {
+                        onCopyAudioRecord(record)
+                    }
+
+                    if let fileURL = record.audioFileURL {
+                        MiniAppIconButton(
+                            symbolName: "folder",
+                            help: "Reveal MP3 in Finder",
+                            size: 26,
+                            tint: .secondary
+                        ) {
+                            AudioBriefStorage.revealInFinder(fileURL)
+                        }
+                    }
+
                     MiniAppIconButton(symbolName: "doc.on.doc", help: "Copy spoken script", size: 26) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(record.script, forType: .string)

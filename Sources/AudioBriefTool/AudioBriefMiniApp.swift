@@ -144,6 +144,9 @@ public final class AudioBriefMiniApp: MiniApp {
                 onPlayRecord: { [weak self] record in
                     self?.playRecord(record)
                 },
+                onCopyAudioRecord: { [weak self] record in
+                    self?.hudController.copyAudioFile(for: record)
+                },
                 onTogglePlayPause: { [weak self] in
                     self?.togglePlayback()
                 },

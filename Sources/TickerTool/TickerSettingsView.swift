@@ -6,18 +6,21 @@ import SwiftUI
 public struct TickerSettingsView: View {
     @Bindable private var config: TickerConfigStore
     let server: TickerMCPServer
-    let onPositionChanged: () -> Void
+    let onLayoutChanged: () -> Void
+    let onResetFloatingPosition: () -> Void
     let onRestartServer: () -> Void
 
     public init(
         config: TickerConfigStore = .shared,
         server: TickerMCPServer,
-        onPositionChanged: @escaping () -> Void,
+        onLayoutChanged: @escaping () -> Void,
+        onResetFloatingPosition: @escaping () -> Void = {},
         onRestartServer: @escaping () -> Void
     ) {
         self.config = config
         self.server = server
-        self.onPositionChanged = onPositionChanged
+        self.onLayoutChanged = onLayoutChanged
+        self.onResetFloatingPosition = onResetFloatingPosition
         self.onRestartServer = onRestartServer
     }
 
@@ -36,7 +39,7 @@ public struct TickerSettingsView: View {
                         size: .compact
                     ) {
                         config.resetDefaults()
-                        onPositionChanged()
+                        onLayoutChanged()
                         onRestartServer()
                     }
                 }
@@ -49,15 +52,46 @@ public struct TickerSettingsView: View {
 
     private var hudAppearanceSection: some View {
         VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
-            MiniAppSectionHeader("Scrolling News HUD")
+            MiniAppSectionHeader("Ticker HUD") {
+                if config.hasCustomFrame {
+                    MiniAppActionButton(
+                        "Reset Drag Position",
+                        symbolName: "arrow.uturn.backward",
+                        variant: .ghost,
+                        size: .compact
+                    ) {
+                        onResetFloatingPosition()
+                    }
+                }
+            }
 
             MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
+                            Text("Appearance Theme")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text(config.appearanceTheme.subtitle)
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: $config.appearanceTheme) {
+                            ForEach(TickerAppearanceTheme.allCases) { theme in
+                                Text(theme.displayName).tag(theme)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 170)
+                    }
+
+                    hairline
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("HUD Placement")
                                 .font(MiniBoxTheme.fontRowTitle)
-                            Text("Top docks beneath the menu bar, Bottom above Dock, Floating can be dragged anywhere.")
+                            Text("Dock beneath menu bar, above Dock, or drag freely.")
                                 .font(MiniBoxTheme.fontRowSubtitle)
                                 .foregroundStyle(.secondary)
                         }
@@ -66,7 +100,7 @@ public struct TickerSettingsView: View {
                             get: { config.position },
                             set: { newPos in
                                 config.position = newPos
-                                onPositionChanged()
+                                onLayoutChanged()
                             }
                         )) {
                             ForEach(TickerPosition.allCases) { pos in
@@ -75,7 +109,34 @@ public struct TickerSettingsView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 225)
+                        .frame(width: 245)
+                    }
+
+                    hairline
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Bar Density")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text("Strip height (\(Int(config.density.barHeight)) pt).")
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { config.density },
+                            set: { newDensity in
+                                config.density = newDensity
+                                onLayoutChanged()
+                            }
+                        )) {
+                            ForEach(TickerDensity.allCases) { d in
+                                Text(d.displayName).tag(d)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 245)
                     }
 
                     hairline
@@ -84,7 +145,7 @@ public struct TickerSettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Scroll Speed")
                                 .font(MiniBoxTheme.fontRowTitle)
-                            Text("Right-to-left marquee velocity (\(Int(config.speed.pointsPerSecond)) pt/s).")
+                            Text("Marquee velocity (\(Int(config.speed.pointsPerSecond)) pt/s).")
                                 .font(MiniBoxTheme.fontMonoCaption)
                                 .foregroundStyle(.secondary)
                         }
@@ -110,7 +171,7 @@ public struct TickerSettingsView: View {
                                 .font(MiniBoxTheme.fontMonoCaption)
                                 .foregroundStyle(.secondary)
                         }
-                        Slider(value: $config.opacity, in: 0.35...1.0, step: 0.05)
+                        Slider(value: $config.opacity, in: 0.25...1.0, step: 0.05)
                             .tint(TickerTheme.accent)
                     }
 

@@ -3,20 +3,40 @@ import MiniBoxCore
 import Observation
 import SwiftUI
 
+// MARK: - HUD Controller
+
+@MainActor
+@Observable
+private final class TickerHUDRuntimeState {
+    var isInspectOpen = false
+}
+
 @MainActor
 public final class TickerHUDController: NSObject, NSWindowDelegate {
     private let store: TickerStore
     private let config: TickerConfigStore
+    private let runtimeState = TickerHUDRuntimeState()
+
     private var hudPanel: TickerHUDPanel?
     private var quickPostPanel: TickerQuickPostPanel?
+    private var inspectPanel: TickerItemInspectPanel?
+    private var inspectedItemID: UUID?
+    private var inspectAnchorX: CGFloat?
+
+    private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
     private var expiryTimer: Timer?
 
-    private static let barHeight: CGFloat = 38
-    private static let floatingWidth: CGFloat = 780
+    private var lastAppliedWidthFraction: Double
+    private var isApplyingLayout = false
+
+    private static let minFloatingWidth: CGFloat = 360
+    private static let magneticSnapThreshold: CGFloat = 24
 
     public init(store: TickerStore, config: TickerConfigStore) {
         self.store = store
         self.config = config
+        self.lastAppliedWidthFraction = config.floatingWidthFraction
         super.init()
     }
 
@@ -38,11 +58,13 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         startExpiryTimer()
 
         if let existing = hudPanel {
+            existing.isMovableByWindowBackground = (config.position == .floating)
             applyLayout(to: existing, animate: true)
             existing.orderFrontRegardless()
             return
         }
 
+        lastAppliedWidthFraction = config.floatingWidthFraction
         let initialFrame = computeTargetFrame(for: config.position)
         let panel = TickerHUDPanel(
             contentRect: initialFrame,
@@ -58,23 +80,51 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.isMovableByWindowBackground = (config.position == .floating)
         panel.delegate = self
+        panel.onInteractiveMoveBegan = { [weak self] in
+            self?.dismissInspectPanel()
+        }
+        panel.onInteractiveMoveEnded = { [weak self] droppedFrame in
+            self?.handleInteractiveMoveEnded(droppedFrame)
+        }
 
         let rootView = TickerHUDMarqueeBarView(
             store: store,
             config: config,
-            onQuickPost: { [weak self] in self?.presentQuickPost() },
-            onCycleSpeed: { [weak self] in
-                guard let self else { return }
-                self.config.speed = self.config.speed.next
+            runtimeState: runtimeState,
+            onSelectItem: { [weak self] item in
+                self?.presentInspectPanel(for: item)
             },
-            onHide: { [weak self] in self?.hideHUD() }
+            onDismissItem: { [weak self] id in
+                guard let self else { return }
+                if self.inspectedItemID == id {
+                    self.dismissInspectPanel()
+                }
+                self.store.dismiss(id: id)
+            },
+            onQuickPost: { [weak self] in self?.presentQuickPost() },
+            onHide: { [weak self] in self?.hideHUD() },
+            onRequestLayoutRefresh: { [weak self] in
+                guard let self, !self.isApplyingLayout else { return }
+                self.refreshLayout()
+            },
+            onBeginEdgeResize: { [weak self] in
+                self?.dismissInspectPanel()
+                self?.hudPanel?.isResizingEdge = true
+            },
+            onEndEdgeResize: { [weak self] finalFrame in
+                self?.handleEdgeResizeEnded(finalFrame)
+            }
         )
-        panel.contentView = NSHostingView(rootView: rootView)
+
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.sizingOptions = []
+        panel.contentView = hosting
         panel.alphaValue = 0
         panel.orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
 
@@ -84,6 +134,7 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
     public func hideHUD() {
         config.isHUDVisible = false
         stopExpiryTimer()
+        dismissInspectPanel()
         guard let panel = hudPanel else { return }
         panel.orderOut(nil)
         panel.close()
@@ -92,23 +143,64 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
 
     public func refreshLayout() {
         guard let panel = hudPanel else { return }
+        isApplyingLayout = true
+        defer { isApplyingLayout = false }
+
         panel.isMovableByWindowBackground = (config.position == .floating)
+
+        // If the user adjusted the floatingWidthFraction slider in Design Studio,
+        // apply the new width while preserving their custom floating anchor.
+        let fractionChanged = abs(config.floatingWidthFraction - lastAppliedWidthFraction) > 0.001
+        if fractionChanged {
+            lastAppliedWidthFraction = config.floatingWidthFraction
+            if config.position == .floating, config.hasCustomFrame {
+                let screen = screenFor(frame: panel.frame) ?? activeScreen() ?? NSScreen.main
+                let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                let newWidth = max(
+                    Self.minFloatingWidth,
+                    min(visible.width - 16, round(visible.width * CGFloat(config.floatingWidthFraction)))
+                )
+                let centerX = panel.frame.midX
+                let clampedX = min(max(centerX - newWidth / 2, visible.minX + 8), visible.maxX - newWidth - 8)
+                let updated = NSRect(
+                    x: clampedX,
+                    y: panel.frame.origin.y,
+                    width: newWidth,
+                    height: config.density.barHeight
+                )
+                config.saveCustomFrame(updated)
+            }
+        }
+
         applyLayout(to: panel, animate: true)
+        repositionInspectPanelIfNeeded()
+    }
+
+    public func resetFloatingPosition() {
+        dismissInspectPanel()
+        config.clearCustomFrame()
+        config.position = .floating
+        lastAppliedWidthFraction = config.floatingWidthFraction
+        if hudPanel != nil {
+            refreshLayout()
+        }
     }
 
     public func presentQuickPost() {
+        dismissInspectPanel()
+
         if let existing = quickPostPanel {
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
 
-        let size = NSSize(width: 440, height: 186)
+        let size = NSSize(width: 468, height: 294)
         let screen = activeScreen() ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let origin = NSPoint(
-            x: visible.midX - size.width / 2,
-            y: visible.maxY - size.height - 72
+            x: round(visible.midX - size.width / 2),
+            y: round(visible.maxY - size.height - 76)
         )
 
         let panel = TickerQuickPostPanel(
@@ -126,28 +218,38 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         panel.onEscape = { [weak self] in self?.dismissQuickPost() }
 
         let view = TickerQuickPostView(
-            onPost: { [weak self] text, source, priority, url in
+            config: config,
+            onPost: { [weak self] text, details, source, channel, priority, url in
                 guard let self else { return }
                 self.store.post(
                     text: text,
+                    details: details.isEmpty ? nil : details,
                     source: source,
+                    channel: channel,
                     priority: priority,
                     urlString: url.isEmpty ? nil : url
                 )
                 self.showHUD()
                 self.dismissQuickPost()
                 ToastHUD.shared.show(
-                    title: "Posted to Ticker HUD",
+                    title: "Posted to Ticker",
                     subtitle: text,
                     symbolName: "dot.radiowaves.left.and.right",
-                    accent: TickerTheme.accent
+                    accent: self.config.accentSwatch.color
                 )
             },
             onCancel: { [weak self] in self?.dismissQuickPost() }
         )
         panel.contentView = NSHostingView(rootView: view)
+        panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
         quickPostPanel = panel
     }
 
@@ -157,43 +259,304 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         quickPostPanel = nil
     }
 
-    // MARK: - Window Geometry
+    // MARK: - Item Inspect Popover
 
-    private func applyLayout(to panel: NSPanel, animate: Bool) {
-        let target = computeTargetFrame(for: config.position)
-        panel.setFrame(target, display: true, animate: animate)
+    private func presentInspectPanel(for item: TickerItem) {
+        // Clicking the already-inspected headline toggles it closed cleanly.
+        if inspectedItemID == item.id, inspectPanel?.isVisible == true {
+            dismissInspectPanel()
+            return
+        }
+
+        dismissInspectPanel()
+
+        inspectedItemID = item.id
+        inspectAnchorX = NSEvent.mouseLocation.x
+
+        let cardWidth: CGFloat = 386
+        let view = TickerItemInspectView(
+            itemID: item.id,
+            fallbackItem: item,
+            store: store,
+            config: config,
+            onDismissItem: { [weak self] id in
+                guard let self else { return }
+                self.dismissInspectPanel()
+                self.store.dismiss(id: id)
+            },
+            onClose: { [weak self] in
+                self?.dismissInspectPanel()
+            }
+        )
+
+        let hosting = NSHostingView(rootView: view)
+        let fitting = hosting.fittingSize
+        let cardHeight = min(max(fitting.height, 160), 380)
+        let targetFrame = computeInspectFrame(width: cardWidth, height: cardHeight, anchorX: inspectAnchorX)
+
+        let panel = TickerItemInspectPanel(
+            contentRect: targetFrame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.onEscape = { [weak self] in self?.dismissInspectPanel() }
+        panel.contentView = hosting
+        panel.alphaValue = 0
+        panel.makeKeyAndOrderFront(nil)
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+
+        self.inspectPanel = panel
+        runtimeState.isInspectOpen = true
+        installInspectOutsideClickMonitors()
     }
 
-    private func computeTargetFrame(for position: TickerPosition) -> NSRect {
-        let screen = activeScreen() ?? NSScreen.main
+    private func dismissInspectPanel() {
+        removeInspectOutsideClickMonitors()
+        inspectPanel?.orderOut(nil)
+        inspectPanel?.close()
+        inspectPanel = nil
+        inspectedItemID = nil
+        inspectAnchorX = nil
+        runtimeState.isInspectOpen = false
+    }
+
+    private func repositionInspectPanelIfNeeded() {
+        guard let inspect = inspectPanel, inspect.isVisible else { return }
+        let updated = computeInspectFrame(
+            width: inspect.frame.width,
+            height: inspect.frame.height,
+            anchorX: inspectAnchorX
+        )
+        inspect.setFrame(updated, display: true, animate: true)
+    }
+
+    private func computeInspectFrame(width: CGFloat, height: CGFloat, anchorX: CGFloat?) -> NSRect {
+        let hudFrame = hudPanel?.frame ?? computeTargetFrame(for: config.position)
+        let screen = screenFor(frame: hudFrame) ?? activeScreen() ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let desiredX = (anchorX ?? hudFrame.midX) - width / 2
+        let clampedX = min(max(desiredX, visible.minX + 12), visible.maxX - width - 12)
+
+        let spacing: CGFloat = 8
+        let spaceBelow = hudFrame.minY - visible.minY
+        let showAbove = (config.position == .bottom) || (spaceBelow < height + spacing + 12)
+
+        let desiredY: CGFloat
+        if showAbove {
+            desiredY = hudFrame.maxY + spacing
+        } else {
+            desiredY = hudFrame.minY - height - spacing
+        }
+        let clampedY = min(max(desiredY, visible.minY + 10), visible.maxY - height - 10)
+
+        return NSRect(x: round(clampedX), y: round(clampedY), width: width, height: height)
+    }
+
+    private func installInspectOutsideClickMonitors() {
+        removeInspectOutsideClickMonitors()
+
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let inspect = self.inspectPanel, inspect.isVisible else { return }
+                let point = NSEvent.mouseLocation
+                if !inspect.frame.contains(point) {
+                    self.dismissInspectPanel()
+                }
+            }
+        }
+
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let inspect = self.inspectPanel, inspect.isVisible else { return }
+                if event.window === inspect { return }
+                let point = NSEvent.mouseLocation
+                if !inspect.frame.contains(point) {
+                    // Allow clicking another headline directly on the HUD without double-triggering;
+                    // if clicking outside both panels, dismiss immediately.
+                    if let hud = self.hudPanel, hud.frame.contains(point) {
+                        return
+                    }
+                    self.dismissInspectPanel()
+                }
+            }
+            return event
+        }
+    }
+
+    private func removeInspectOutsideClickMonitors() {
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+            self.localClickMonitor = nil
+        }
+    }
+
+    // MARK: - Interactive Drag & Resize Persistence + Magnetic Edge Snap
+
+    private func handleInteractiveMoveEnded(_ droppedFrame: NSRect) {
+        guard let panel = hudPanel else { return }
+        let screen = screenFor(frame: droppedFrame) ?? activeScreen() ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let threshold = Self.magneticSnapThreshold
+
+        isApplyingLayout = true
+        defer { isApplyingLayout = false }
+
+        if droppedFrame.maxY >= visible.maxY - threshold {
+            // Magnetic snap to Top Edge
+            config.position = .top
+            config.clearCustomFrame()
+            panel.isMovableByWindowBackground = false
+            applyLayout(to: panel, on: screen, animate: true)
+            return
+        }
+
+        if droppedFrame.minY <= visible.minY + threshold {
+            // Magnetic snap to Bottom Edge
+            config.position = .bottom
+            config.clearCustomFrame()
+            panel.isMovableByWindowBackground = false
+            applyLayout(to: panel, on: screen, animate: true)
+            return
+        }
+
+        // Free floating drop — persist exact frame!
+        let barHeight = config.density.barHeight
+        let clampedWidth = min(max(droppedFrame.width, Self.minFloatingWidth), visible.width - 16)
+        let clampedX = min(max(droppedFrame.origin.x, visible.minX + 8), visible.maxX - clampedWidth - 8)
+        let clampedY = min(max(droppedFrame.origin.y, visible.minY + 8), visible.maxY - barHeight - 8)
+        let clampedFrame = NSRect(
+            x: round(clampedX),
+            y: round(clampedY),
+            width: round(clampedWidth),
+            height: barHeight
+        )
+
+        config.position = .floating
+        config.saveCustomFrame(clampedFrame)
+        let fraction = min(max(Double(clampedWidth / max(visible.width, 1)), 0.35), 0.98)
+        lastAppliedWidthFraction = fraction
+        config.floatingWidthFraction = fraction
+        panel.isMovableByWindowBackground = true
+
+        if clampedFrame != droppedFrame {
+            panel.setFrame(clampedFrame, display: true, animate: true)
+        }
+    }
+
+    private func handleEdgeResizeEnded(_ finalFrame: NSRect) {
+        hudPanel?.isResizingEdge = false
+        guard config.position == .floating else { return }
+        let screen = screenFor(frame: finalFrame) ?? activeScreen() ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        isApplyingLayout = true
+        defer { isApplyingLayout = false }
+
+        config.saveCustomFrame(finalFrame)
+        let fraction = min(max(Double(finalFrame.width / max(visible.width, 1)), 0.35), 0.98)
+        lastAppliedWidthFraction = fraction
+        config.floatingWidthFraction = fraction
+    }
+
+    // MARK: - Window Geometry
+
+    private func applyLayout(to panel: NSPanel, on preferredScreen: NSScreen? = nil, animate: Bool) {
+        let target = computeTargetFrame(for: config.position, on: preferredScreen)
+        guard panel.frame != target else { return }
+        if animate {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().setFrame(target, display: true)
+            }
+        } else {
+            panel.setFrame(target, display: true, animate: false)
+        }
+    }
+
+    private func computeTargetFrame(for position: TickerPosition, on preferredScreen: NSScreen? = nil) -> NSRect {
+        let screen: NSScreen?
+        if let preferredScreen {
+            screen = preferredScreen
+        } else if position == .floating, config.hasCustomFrame {
+            let savedPoint = NSPoint(
+                x: config.customOriginX + max(config.customWidth, Self.minFloatingWidth) / 2,
+                y: config.customOriginY + config.density.barHeight / 2
+            )
+            screen = NSScreen.screens.first(where: { $0.frame.contains(savedPoint) })
+                ?? activeScreen()
+                ?? NSScreen.main
+        } else if let hudPanel {
+            screen = screenFor(frame: hudPanel.frame) ?? activeScreen() ?? NSScreen.main
+        } else {
+            screen = activeScreen() ?? NSScreen.main
+        }
+
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let barHeight = config.density.barHeight
+        let isFlushStrip = (config.cornerRadius < 1.0)
 
         switch position {
         case .top:
-            let inset: CGFloat = 12
+            let horizontalInset: CGFloat = isFlushStrip ? 0 : 10
+            let topInset: CGFloat = isFlushStrip ? 0 : (config.appearanceTheme == .notchRibbon ? 2 : 6)
             return NSRect(
-                x: visible.minX + inset,
-                y: visible.maxY - Self.barHeight - 6,
-                width: max(480, visible.width - inset * 2),
-                height: Self.barHeight
+                x: round(visible.minX + horizontalInset),
+                y: round(visible.maxY - barHeight - topInset),
+                width: round(max(420, visible.width - horizontalInset * 2)),
+                height: barHeight
             )
+
         case .bottom:
-            let inset: CGFloat = 12
+            let horizontalInset: CGFloat = isFlushStrip ? 0 : 10
+            let bottomInset: CGFloat = isFlushStrip ? 0 : 6
             return NSRect(
-                x: visible.minX + inset,
-                y: visible.minY + 8,
-                width: max(480, visible.width - inset * 2),
-                height: Self.barHeight
+                x: round(visible.minX + horizontalInset),
+                y: round(visible.minY + bottomInset),
+                width: round(max(420, visible.width - horizontalInset * 2)),
+                height: barHeight
             )
+
         case .floating:
-            let width = min(Self.floatingWidth, visible.width - 40)
-            return NSRect(
-                x: visible.midX - width / 2,
-                y: visible.maxY - Self.barHeight - 24,
-                width: width,
-                height: Self.barHeight
-            )
+            if config.hasCustomFrame, config.customWidth >= Self.minFloatingWidth {
+                let width = min(max(CGFloat(config.customWidth), Self.minFloatingWidth), visible.width - 16)
+                let x = min(max(CGFloat(config.customOriginX), visible.minX + 8), visible.maxX - width - 8)
+                let y = min(max(CGFloat(config.customOriginY), visible.minY + 8), visible.maxY - barHeight - 8)
+                return NSRect(x: round(x), y: round(y), width: round(width), height: barHeight)
+            } else {
+                let fraction = CGFloat(config.floatingWidthFraction)
+                let width = min(max(round(visible.width * fraction), Self.minFloatingWidth), visible.width - 24)
+                return NSRect(
+                    x: round(visible.midX - width / 2),
+                    y: round(visible.maxY - barHeight - 28),
+                    width: width,
+                    height: barHeight
+                )
+            }
         }
+    }
+
+    private func screenFor(frame: NSRect) -> NSScreen? {
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        return NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? NSScreen.screens.first(where: { $0.frame.intersects(frame) })
     }
 
     private func activeScreen() -> NSScreen? {
@@ -219,8 +582,26 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
 // MARK: - Non-Activating Borderless Panels
 
 private final class TickerHUDPanel: NSPanel {
+    var onInteractiveMoveBegan: (() -> Void)?
+    var onInteractiveMoveEnded: ((NSRect) -> Void)?
+    var isResizingEdge = false
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        let isLeftDown = (event.type == .leftMouseDown)
+        let originBefore = isLeftDown ? frame.origin : .zero
+        if isLeftDown && !isResizingEdge {
+            // Super handles button clicks, SwiftUI interactions, and native window drags.
+            super.sendEvent(event)
+            if !isResizingEdge && frame.origin != originBefore {
+                onInteractiveMoveEnded?(frame)
+            }
+        } else {
+            super.sendEvent(event)
+        }
+    }
 }
 
 private final class TickerQuickPostPanel: NSPanel {
@@ -234,168 +615,539 @@ private final class TickerQuickPostPanel: NSPanel {
     }
 }
 
-// MARK: - 60fps Right-to-Left Marquee HUD View
+private final class TickerItemInspectPanel: NSPanel {
+    var onEscape: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+}
+
+// MARK: - Apple-Native Theme Palette
+
+private struct TickerHUDPalette {
+    let theme: TickerAppearanceTheme
+    let opacity: Double
+    let accent: Color
+    let colorScheme: ColorScheme
+
+    var preferredColorScheme: ColorScheme? {
+        theme.preferredColorScheme
+    }
+
+    var visualEffectMaterial: NSVisualEffectView.Material {
+        switch theme {
+        case .obsidianGlass: return .hudWindow
+        case .frostedLight: return .menu
+        case .adaptiveSystem: return .popover
+        case .notchRibbon: return .hudWindow
+        case .amberTerminal: return .hudWindow
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch theme {
+        case .obsidianGlass, .notchRibbon, .amberTerminal:
+            return NSAppearance(named: .darkAqua)
+        case .frostedLight:
+            return NSAppearance(named: .aqua)
+        case .adaptiveSystem:
+            return nil
+        }
+    }
+
+    var usesVisualEffect: Bool {
+        theme != .notchRibbon || opacity < 0.86
+    }
+
+    var backdropTint: Color {
+        switch theme {
+        case .obsidianGlass:
+            return Color(red: 0.06, green: 0.07, blue: 0.09).opacity(opacity * 0.62)
+        case .frostedLight:
+            return Color.white.opacity(opacity * 0.58)
+        case .adaptiveSystem:
+            let base = (colorScheme == .dark) ? Color(red: 0.09, green: 0.10, blue: 0.12) : Color.white
+            return base.opacity(opacity * 0.36)
+        case .notchRibbon:
+            return Color(red: 0.04, green: 0.04, blue: 0.05).opacity(min(1.0, opacity + 0.14))
+        case .amberTerminal:
+            return Color(red: 0.08, green: 0.07, blue: 0.06).opacity(opacity * 0.85)
+        }
+    }
+
+    var cardBackdropTint: Color {
+        switch theme {
+        case .obsidianGlass:
+            return Color(red: 0.06, green: 0.07, blue: 0.09).opacity(min(0.92, max(0.76, opacity)))
+        case .frostedLight:
+            return Color.white.opacity(min(0.92, max(0.76, opacity)))
+        case .adaptiveSystem:
+            let base = (colorScheme == .dark) ? Color(red: 0.10, green: 0.11, blue: 0.13) : Color.white
+            return base.opacity(0.68)
+        case .notchRibbon:
+            return Color(red: 0.05, green: 0.05, blue: 0.06).opacity(0.95)
+        case .amberTerminal:
+            return Color(red: 0.08, green: 0.07, blue: 0.06).opacity(0.93)
+        }
+    }
+
+    var primaryText: Color {
+        switch theme {
+        case .obsidianGlass: return Color(white: 0.94)
+        case .frostedLight: return Color(white: 0.12)
+        case .adaptiveSystem: return .primary
+        case .notchRibbon: return Color(white: 0.93)
+        case .amberTerminal: return Color(red: 0.95, green: 0.86, blue: 0.70)
+        }
+    }
+
+    var secondaryText: Color {
+        switch theme {
+        case .obsidianGlass: return Color(white: 0.66)
+        case .frostedLight: return Color(white: 0.38)
+        case .adaptiveSystem: return .secondary
+        case .notchRibbon: return Color(white: 0.62)
+        case .amberTerminal: return Color(red: 0.80, green: 0.70, blue: 0.54)
+        }
+    }
+
+    var tertiaryText: Color {
+        switch theme {
+        case .obsidianGlass: return Color(white: 0.46)
+        case .frostedLight: return Color(white: 0.52)
+        case .adaptiveSystem: return .secondary.opacity(0.72)
+        case .notchRibbon: return Color(white: 0.42)
+        case .amberTerminal: return Color(red: 0.62, green: 0.54, blue: 0.40)
+        }
+    }
+
+    var divider: Color {
+        switch theme {
+        case .obsidianGlass: return Color.white.opacity(0.11)
+        case .frostedLight: return Color.black.opacity(0.09)
+        case .adaptiveSystem: return Color.primary.opacity(0.11)
+        case .notchRibbon: return Color.white.opacity(0.09)
+        case .amberTerminal: return Color(red: 0.95, green: 0.86, blue: 0.70).opacity(0.12)
+        }
+    }
+
+    func borderStroke(hovering: Bool) -> Color {
+        switch theme {
+        case .obsidianGlass:
+            return Color.white.opacity(hovering ? 0.18 : 0.11)
+        case .frostedLight:
+            return Color.black.opacity(hovering ? 0.15 : 0.10)
+        case .adaptiveSystem:
+            return Color.primary.opacity(hovering ? 0.18 : 0.11)
+        case .notchRibbon:
+            return Color.white.opacity(hovering ? 0.14 : 0.08)
+        case .amberTerminal:
+            return Color(red: 0.95, green: 0.84, blue: 0.62).opacity(hovering ? 0.20 : 0.12)
+        }
+    }
+
+    var topSpecularHighlight: Color {
+        switch theme {
+        case .obsidianGlass:
+            return Color.white.opacity(0.14)
+        case .frostedLight:
+            return Color.white.opacity(0.65)
+        case .adaptiveSystem:
+            return colorScheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.50)
+        case .notchRibbon:
+            return Color.white.opacity(0.05)
+        case .amberTerminal:
+            return Color(red: 0.98, green: 0.88, blue: 0.68).opacity(0.10)
+        }
+    }
+
+    var subtleSurface: Color {
+        switch theme {
+        case .obsidianGlass: return Color.white.opacity(0.065)
+        case .frostedLight: return Color.black.opacity(0.055)
+        case .adaptiveSystem: return Color.primary.opacity(0.06)
+        case .notchRibbon: return Color.white.opacity(0.06)
+        case .amberTerminal: return Color(red: 0.95, green: 0.86, blue: 0.70).opacity(0.07)
+        }
+    }
+
+    var hoverSurface: Color {
+        switch theme {
+        case .obsidianGlass: return Color.white.opacity(0.115)
+        case .frostedLight: return Color.black.opacity(0.095)
+        case .adaptiveSystem: return Color.primary.opacity(0.105)
+        case .notchRibbon: return Color.white.opacity(0.11)
+        case .amberTerminal: return Color(red: 0.95, green: 0.86, blue: 0.70).opacity(0.13)
+        }
+    }
+
+    var dismissPillFill: Color {
+        switch theme {
+        case .obsidianGlass: return Color(red: 0.14, green: 0.15, blue: 0.18).opacity(0.95)
+        case .frostedLight: return Color(white: 0.92).opacity(0.95)
+        case .adaptiveSystem: return colorScheme == .dark ? Color(white: 0.18).opacity(0.95) : Color(white: 0.92).opacity(0.95)
+        case .notchRibbon: return Color(red: 0.11, green: 0.11, blue: 0.13).opacity(0.96)
+        case .amberTerminal: return Color(red: 0.16, green: 0.14, blue: 0.11).opacity(0.95)
+        }
+    }
+
+    var isLight: Bool {
+        switch theme {
+        case .frostedLight: return true
+        case .adaptiveSystem: return colorScheme == .light
+        case .obsidianGlass, .notchRibbon, .amberTerminal: return false
+        }
+    }
+
+    func sourceTint(for item: TickerItem) -> Color {
+        switch item.priority {
+        case .breaking: return TickerTheme.breaking
+        case .urgent: return TickerTheme.urgent
+        case .normal: return accent
+        }
+    }
+}
+
+// MARK: - Zero-Mutation 120Hz ProMotion Marquee Clock
+
+/// Reference-type motion clock evaluated purely inside `TimelineView`.
+/// Performs ZERO SwiftUI `@State` mutations per frame so ProMotion renders at full 120Hz with zero stutter.
+@MainActor
+private final class MarqueeClock {
+    private var accumulatedDistance: CGFloat = 0
+    private var lastResumeDate: Date?
+    private var activeSpeed: Double = 58
+    private var isPaused = false
+
+    func distance(at date: Date, speed: Double, paused: Bool) -> CGFloat {
+        if paused {
+            if !isPaused {
+                if let resume = lastResumeDate {
+                    accumulatedDistance += CGFloat(max(0, date.timeIntervalSince(resume)) * activeSpeed)
+                }
+                lastResumeDate = nil
+                isPaused = true
+            }
+            return accumulatedDistance
+        }
+
+        if isPaused || lastResumeDate == nil {
+            isPaused = false
+            activeSpeed = speed
+            lastResumeDate = date
+            return accumulatedDistance
+        }
+
+        if abs(speed - activeSpeed) > 0.001 {
+            if let resume = lastResumeDate {
+                accumulatedDistance += CGFloat(max(0, date.timeIntervalSince(resume)) * activeSpeed)
+            }
+            activeSpeed = speed
+            lastResumeDate = date
+        }
+
+        let elapsed = max(0, date.timeIntervalSince(lastResumeDate ?? date))
+        return accumulatedDistance + CGFloat(elapsed * activeSpeed)
+    }
+
+    func reset() {
+        accumulatedDistance = 0
+        lastResumeDate = isPaused ? nil : Date()
+    }
+}
+
+// MARK: - Main HUD Bar View
 
 private struct TickerHUDMarqueeBarView: View {
     @Bindable var store: TickerStore
     @Bindable var config: TickerConfigStore
+    var runtimeState: TickerHUDRuntimeState
+    let onSelectItem: (TickerItem) -> Void
+    let onDismissItem: (UUID) -> Void
     let onQuickPost: () -> Void
-    let onCycleSpeed: () -> Void
     let onHide: () -> Void
+    let onRequestLayoutRefresh: () -> Void
+    let onBeginEdgeResize: () -> Void
+    let onEndEdgeResize: (NSRect) -> Void
+
+    @Environment(\.colorScheme) private var systemColorScheme
 
     @State private var isHovering = false
     @State private var isManuallyPaused = false
     @State private var trackWidth: CGFloat = 0
-    @State private var scrollOffset: CGFloat = 0
-    @State private var lastTick: Date?
+    @State private var marqueeClock = MarqueeClock()
+    @State private var calmIndex = 0
+    @State private var calmGeneration = 0
 
-    private var isPaused: Bool {
-        isManuallyPaused || (config.pauseOnHover && isHovering)
+    private var palette: TickerHUDPalette {
+        TickerHUDPalette(
+            theme: config.appearanceTheme,
+            opacity: config.opacity,
+            accent: config.accentSwatch.color,
+            colorScheme: systemColorScheme
+        )
     }
 
     private var items: [TickerItem] {
-        store.activeItems
+        store.visibleItems(
+            mutedChannels: config.mutedChannels,
+            focusFilter: config.focusFilter
+        )
     }
 
     private var hasBreaking: Bool {
         items.contains(where: { $0.priority == .breaking })
     }
 
+    private var effectivePaused: Bool {
+        isManuallyPaused || (config.pauseOnHover && isHovering) || runtimeState.isInspectOpen
+    }
+
+    private var cornerRadius: CGFloat {
+        CGFloat(config.cornerRadius)
+    }
+
+    private var isSlim: Bool {
+        config.density == .slim
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            // Left Live Broadcast Pill
-            liveBadge
-                .padding(.leading, 10)
-                .padding(.trailing, 8)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-            Rectangle()
-                .fill(Color.white.opacity(0.14))
-                .frame(width: 1, height: 18)
+        ZStack {
+            // Main HUD Content Strip
+            HStack(spacing: 0) {
+                // Always-draggable 6-dot grip + subtle status dot
+                leadingCluster
+                    .padding(.leading, isSlim ? 8 : 10)
+                    .padding(.trailing, isSlim ? 6 : 8)
 
-            // Seamless Right-to-Left Scrolling Track
-            marqueeViewport
+                Rectangle()
+                    .fill(palette.divider)
+                    .frame(width: 1, height: max(12, config.density.barHeight * 0.44))
+
+                // Center viewport: 120Hz Smooth Scroll OR Calm Crossfade
+                Group {
+                    if items.isEmpty {
+                        emptyViewport
+                    } else if config.displayMode == .calmFade {
+                        calmFadeViewport
+                    } else {
+                        smoothMarqueeViewport
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Compact Controls (fade stronger on hover)
-            controlCluster
-                .padding(.trailing, 8)
-                .padding(.leading, 6)
+                // Minimal Right Controls (fade almost invisible until hovered)
+                controlCluster
+                    .padding(.leading, 4)
+                    .padding(.trailing, isSlim ? 7 : 9)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Invisible 6pt Left & Right Resize Grabbers (Floating Mode)
+            if config.position == .floating {
+                HStack(spacing: 0) {
+                    EdgeResizeHandle(
+                        edge: .leading,
+                        minWidth: 360,
+                        onBegin: onBeginEdgeResize,
+                        onEnd: onEndEdgeResize
+                    )
+                    .frame(width: 6)
+                    .frame(maxHeight: .infinity)
+
+                    Spacer(minLength: 0)
+
+                    EdgeResizeHandle(
+                        edge: .trailing,
+                        minWidth: 360,
+                        onBegin: onBeginEdgeResize,
+                        onEnd: onEndEdgeResize
+                    )
+                    .frame(width: 6)
+                    .frame(maxHeight: .infinity)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             ZStack {
-                VisualEffectBackdrop(material: .hudWindow, blendingMode: .behindWindow)
-                Color.black.opacity(max(0.18, config.opacity * 0.68))
+                if palette.usesVisualEffect {
+                    VisualEffectBackdrop(
+                        material: palette.visualEffectMaterial,
+                        blendingMode: .behindWindow,
+                        appearance: palette.nsAppearance
+                    )
+                }
+                palette.backdropTint
             }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .clipShape(shape)
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            // Subtle 0.5pt top specular inner highlight
+            shape
                 .strokeBorder(
-                    hasBreaking
-                        ? TickerTheme.breaking.opacity(0.55)
-                        : Color.white.opacity(isHovering ? 0.24 : 0.14),
-                    lineWidth: hasBreaking ? 1.1 : 0.8
+                    LinearGradient(
+                        stops: [
+                            .init(color: palette.topSpecularHighlight, location: 0.0),
+                            .init(color: Color.clear, location: 0.35),
+                            .init(color: Color.clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
                 )
         )
-        .preferredColorScheme(.dark)
+        .overlay(
+            shape
+                .strokeBorder(
+                    palette.borderStroke(hovering: isHovering),
+                    lineWidth: 0.75
+                )
+        )
+        .preferredColorScheme(palette.preferredColorScheme)
         .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(.easeOut(duration: 0.16)) {
                 isHovering = hovering
             }
         }
+        .onChange(of: items.isEmpty) { _, empty in
+            if empty {
+                marqueeClock.reset()
+                calmIndex = 0
+            }
+        }
+        .onChange(of: items.count) { _, newCount in
+            if newCount > 0 && calmIndex >= newCount {
+                calmIndex = 0
+            }
+        }
+        .onChange(of: config.density) { _, _ in onRequestLayoutRefresh() }
+        .onChange(of: config.position) { _, _ in onRequestLayoutRefresh() }
+        .onChange(of: config.cornerRadius) { _, _ in onRequestLayoutRefresh() }
+        .onChange(of: config.floatingWidthFraction) { _, _ in onRequestLayoutRefresh() }
+        .onChange(of: config.appearanceTheme) { _, _ in onRequestLayoutRefresh() }
     }
 
-    // MARK: - Live Badge
+    // MARK: - Left Grip & Refined Status Indicator
 
-    private var liveBadge: some View {
-        HStack(spacing: 6) {
+    private var leadingCluster: some View {
+        HStack(spacing: isSlim ? 6 : 7) {
+            // Subtle 6-dot drag grip — always draggable in every dock/float mode
+            DragGripDots(color: palette.tertiaryText.opacity(isHovering ? 0.95 : 0.45))
+                .frame(width: 10, height: 14)
+                .overlay(WindowDragHandleOverlay())
+                .help("Drag to move · Snap to top or bottom edge")
+
+            // Refined status indicator dot
+            let statusColor: Color = hasBreaking
+                ? TickerTheme.breaking
+                : (effectivePaused ? TickerTheme.urgent : palette.accent)
+
             Circle()
-                .fill(hasBreaking ? TickerTheme.breaking : (isPaused ? TickerTheme.urgent : TickerTheme.accent))
-                .frame(width: 7, height: 7)
-                .shadow(
-                    color: (hasBreaking ? TickerTheme.breaking : TickerTheme.accent).opacity(0.8),
-                    radius: 4
-                )
+                .fill(statusColor)
+                .frame(width: isSlim ? 5.5 : 6.5, height: isSlim ? 5.5 : 6.5)
+                .shadow(color: statusColor.opacity(hasBreaking ? 0.72 : 0.42), radius: hasBreaking ? 4 : 2.5)
 
-            Text(isPaused ? "PAUSED" : (hasBreaking ? "BREAKING" : "LIVE"))
-                .font(.system(size: 9.5, weight: .black, design: .monospaced))
-                .tracking(0.9)
-                .foregroundStyle(.white.opacity(0.94))
+            if !isSlim {
+                Text(effectivePaused ? "PAUSED" : (hasBreaking ? "ALERT" : "LIVE"))
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .tracking(0.85)
+                    .foregroundStyle(palette.secondaryText)
+            }
 
             if !items.isEmpty {
                 Text("\(items.count)")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(TickerTheme.accent)
-                    .padding(.horizontal, 5)
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 4.5)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(TickerTheme.accent.opacity(0.18)))
+                    .background(Capsule().fill(palette.accent.opacity(palette.isLight ? 0.14 : 0.16)))
             }
         }
     }
 
-    // MARK: - Infinite Right-to-Left Marquee Viewport
+    // MARK: - Empty / Filtered Viewport
 
-    private var marqueeViewport: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: isPaused || items.isEmpty)) { timeline in
-            GeometryReader { geo in
-                Group {
-                    if items.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "antenna.radiowaves.left.and.right")
-                                .font(.system(size: 11))
-                                .foregroundStyle(TickerTheme.accent.opacity(0.85))
-                            Text("Ticker MCP board ready on :\(config.mcpPort)/mcp — send news via any AI agent or click + to post.")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.65))
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(maxHeight: .infinity)
-                    } else {
-                        let gap: CGFloat = 44
-                        let cycleWidth = max(trackWidth + gap, geo.size.width + gap)
+    private var emptyViewport: some View {
+        HStack(spacing: 8) {
+            if store.activeItems.isEmpty {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(palette.accent.opacity(0.8))
+                Text("Ticker ready on :\(config.mcpPort)/mcp — post via agent or press +")
+                    .font(.system(size: max(11, config.fontSize - 0.5), weight: .regular, design: config.fontStyle.fontDesign))
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+            } else {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(palette.accent.opacity(0.85))
+                Text("No \(config.focusFilter.displayName.lowercased()) items")
+                    .font(.system(size: max(11, config.fontSize - 0.5), weight: .medium, design: config.fontStyle.fontDesign))
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
 
-                        HStack(spacing: gap) {
-                            tickerRibbon
-                                .background(
-                                    GeometryReader { contentGeo in
-                                        Color.clear
-                                            .preference(key: TickerTrackWidthKey.self, value: contentGeo.size.width)
-                                    }
-                                )
-                            tickerRibbon
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .offset(x: -scrollOffset)
-                        .frame(maxHeight: .infinity, alignment: .leading)
-                        .onChange(of: timeline.date) { _, now in
-                            guard !isPaused else {
-                                lastTick = now
-                                return
-                            }
-                            if let prev = lastTick {
-                                let dt = min(0.08, max(0, now.timeIntervalSince(prev)))
-                                let delta = CGFloat(config.speed.pointsPerSecond * dt)
-                                var nextOffset = scrollOffset + delta
-                                if cycleWidth > 0, nextOffset >= cycleWidth {
-                                    nextOffset.formTruncatingRemainder(dividingBy: cycleWidth)
-                                }
-                                scrollOffset = nextOffset
-                            }
-                            lastTick = now
-                        }
-                    }
+                Button {
+                    config.focusFilter = .all
+                } label: {
+                    Text("Show All")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(palette.accent.opacity(0.14)))
                 }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxHeight: .infinity)
+    }
+
+    // MARK: - 120Hz ProMotion Smooth Marquee Viewport
+
+    private var smoothMarqueeViewport: some View {
+        TimelineView(.animation(paused: effectivePaused || items.isEmpty)) { timeline in
+            GeometryReader { geo in
+                let gap: CGFloat = 44
+                let measuredUnit = trackWidth > 0 ? (trackWidth + gap) : max(geo.size.width, 1)
+                let unitWidth = max(measuredUnit, geo.size.width)
+                let liveDistance = marqueeClock.distance(
+                    at: timeline.date,
+                    speed: config.speed.pointsPerSecond,
+                    paused: effectivePaused
+                )
+                let phase = unitWidth > 0
+                    ? liveDistance.truncatingRemainder(dividingBy: unitWidth)
+                    : 0
+                let offsetX: CGFloat = (config.direction == .rightToLeft)
+                    ? -phase
+                    : (-unitWidth + phase)
+
+                HStack(spacing: 0) {
+                    ribbonCopy(measure: true)
+                        .frame(minWidth: unitWidth, alignment: .leading)
+                    ribbonCopy(measure: false)
+                        .frame(minWidth: unitWidth, alignment: .leading)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .offset(x: offsetX)
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
                 .clipped()
                 .mask(
                     LinearGradient(
                         stops: [
                             .init(color: .clear, location: 0.0),
-                            .init(color: .black, location: 0.02),
-                            .init(color: .black, location: 0.98),
+                            .init(color: .black, location: 0.025),
+                            .init(color: .black, location: 0.975),
                             .init(color: .clear, location: 1.0)
                         ],
                         startPoint: .leading,
@@ -403,157 +1155,1011 @@ private struct TickerHUDMarqueeBarView: View {
                     )
                 )
             }
-            .onPreferenceChange(TickerTrackWidthKey.self) { newWidth in
-                if newWidth > 0 && abs(newWidth - trackWidth) > 1 {
-                    trackWidth = newWidth
-                }
-            }
         }
-        .onChange(of: isPaused) { _, paused in
-            if paused {
-                lastTick = nil
+        .onPreferenceChange(TickerTrackWidthKey.self) { newWidth in
+            if newWidth > 0 && abs(newWidth - trackWidth) > 0.5 {
+                trackWidth = newWidth
             }
         }
     }
 
-    private var tickerRibbon: some View {
-        HStack(spacing: 24) {
+    @ViewBuilder
+    private func ribbonCopy(measure: Bool) -> some View {
+        HStack(spacing: 20) {
             ForEach(items) { item in
-                tickerHeadlineChip(item)
+                TickerHeadlineChip(
+                    item: item,
+                    config: config,
+                    palette: palette,
+                    isSlim: isSlim,
+                    onSelect: { onSelectItem(item) },
+                    onDismiss: { onDismissItem(item.id) },
+                    onTogglePin: { store.togglePin(id: item.id) },
+                    onToggleRead: { store.markRead(id: item.id, isRead: !item.isRead) }
+                )
 
                 Circle()
-                    .fill(Color.white.opacity(0.22))
-                    .frame(width: 3.5, height: 3.5)
+                    .fill(palette.tertiaryText.opacity(0.45))
+                    .frame(width: 3, height: 3)
             }
         }
         .padding(.leading, 12)
+        .background {
+            if measure {
+                GeometryReader { contentGeo in
+                    Color.clear
+                        .preference(key: TickerTrackWidthKey.self, value: contentGeo.size.width)
+                }
+            }
+        }
     }
 
-    private func tickerHeadlineChip(_ item: TickerItem) -> some View {
-        Button {
-            if let url = item.url {
-                NSWorkspace.shared.open(url)
-            } else {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("[\(item.source)] \(item.text)", forType: .string)
-                ToastHUD.shared.show(
-                    title: "Headline Copied",
-                    subtitle: item.source,
-                    symbolName: "doc.on.clipboard.fill",
-                    accent: TickerTheme.accent
+    // MARK: - Calm Crossfade Mode
+
+    private var calmFadeViewport: some View {
+        let safeIndex = items.isEmpty ? 0 : (calmIndex % items.count)
+        let currentItem = items.isEmpty ? nil : items[safeIndex]
+
+        return HStack(spacing: 6) {
+            if items.count > 1 {
+                calmNavButton(symbol: "chevron.left", help: "Previous headline") {
+                    stepCalm(by: -1)
+                }
+                .opacity(isHovering ? 0.85 : 0.0)
+            }
+
+            Spacer(minLength: 4)
+
+            if let item = currentItem {
+                TickerHeadlineChip(
+                    item: item,
+                    config: config,
+                    palette: palette,
+                    isSlim: isSlim,
+                    centeredMode: true,
+                    onSelect: { onSelectItem(item) },
+                    onDismiss: { onDismissItem(item.id) },
+                    onTogglePin: { store.togglePin(id: item.id) },
+                    onToggleRead: { store.markRead(id: item.id, isRead: !item.isRead) }
                 )
+                .id(item.id)
+                .transition(.tickerCalmBlurFade)
             }
-        } label: {
-            HStack(spacing: 7) {
-                if item.isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(TickerTheme.accent)
+
+            Spacer(minLength: 4)
+
+            if items.count > 1 {
+                if isHovering && !isSlim {
+                    Text("\(safeIndex + 1)/\(items.count)")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .foregroundStyle(palette.tertiaryText)
+                        .transition(.opacity)
                 }
 
-                if let priorityBadge = item.priority.badgeLabel {
-                    Text(priorityBadge)
-                        .font(.system(size: 8.5, weight: .black, design: .monospaced))
-                        .tracking(0.6)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(item.priority.accentColor))
+                calmNavButton(symbol: "chevron.right", help: "Next headline") {
+                    stepCalm(by: 1)
                 }
-
-                Text(item.source.uppercased())
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .tracking(0.5)
-                    .foregroundStyle(item.priority == .normal ? TickerTheme.accent : item.priority.accentColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule().fill(
-                            (item.priority == .normal ? TickerTheme.accent : item.priority.accentColor).opacity(0.16)
-                        )
-                    )
-
-                Text(item.text)
-                    .font(.system(size: 12.5, weight: item.priority == .breaking ? .semibold : .medium))
-                    .foregroundStyle(.white.opacity(0.95))
-                    .lineLimit(1)
-
-                if item.url != nil {
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.5))
-                }
-
-                Text(item.shortAgeLabel)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.42))
+                .opacity(isHovering ? 0.85 : 0.0)
             }
-            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeInOut(duration: 0.36), value: currentItem?.id)
+        .task(id: calmTaskKey) {
+            guard config.displayMode == .calmFade,
+                  !effectivePaused,
+                  items.count > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(config.calmIntervalSeconds))
+                guard !Task.isCancelled else { break }
+                guard !effectivePaused, items.count > 1 else { break }
+                withAnimation(.easeInOut(duration: 0.36)) {
+                    calmIndex = (calmIndex + 1) % max(items.count, 1)
+                }
+            }
+        }
+    }
+
+    private var calmTaskKey: String {
+        "\(config.displayMode.rawValue)-\(effectivePaused)-\(items.count)-\(config.calmIntervalSeconds)-\(calmGeneration)"
+    }
+
+    private func stepCalm(by delta: Int) {
+        guard !items.isEmpty else { return }
+        calmGeneration &+= 1
+        withAnimation(.easeInOut(duration: 0.24)) {
+            calmIndex = (calmIndex + delta + items.count) % items.count
+        }
+    }
+
+    private func calmNavButton(symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(palette.secondaryText)
+                .frame(width: 18, height: 18)
+                .background(Circle().fill(palette.subtleSurface))
         }
         .buttonStyle(.plain)
+        .help(help)
+    }
+
+    // MARK: - Minimal Right-Side Controls
+
+    private var controlCluster: some View {
+        let btnSize: CGFloat = isSlim ? 19 : (config.density == .editorial ? 24 : 21)
+        let isFiltered = config.focusFilter != .all
+
+        return HStack(spacing: isSlim ? 3.5 : 4.5) {
+            // Focus Filter Pill (ALL / FOCUS / UNREAD)
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    config.focusFilter = config.focusFilter.next
+                }
+            } label: {
+                Text(config.focusFilter.shortLabel)
+                    .font(.system(size: isSlim ? 8.5 : 9, weight: .semibold, design: .monospaced))
+                    .tracking(0.4)
+                    .foregroundStyle(isFiltered ? palette.accent : palette.secondaryText)
+                    .padding(.horizontal, isSlim ? 5 : 6)
+                    .padding(.vertical, isSlim ? 2 : 2.5)
+                    .background(
+                        Capsule().fill(
+                            isFiltered
+                                ? palette.accent.opacity(palette.isLight ? 0.16 : 0.20)
+                                : palette.subtleSurface
+                        )
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Focus filter: \(config.focusFilter.displayName)")
+
+            // Pause / Resume
+            hudIconButton(
+                symbol: isManuallyPaused ? "play.fill" : "pause.fill",
+                size: btnSize,
+                help: isManuallyPaused ? "Resume ticker" : "Pause ticker"
+            ) {
+                isManuallyPaused.toggle()
+            }
+
+            // Quick Post
+            hudIconButton(
+                symbol: "plus",
+                size: btnSize,
+                help: "Quick Post to Ticker"
+            ) {
+                onQuickPost()
+            }
+
+            // Hide HUD
+            hudIconButton(
+                symbol: "xmark",
+                size: btnSize,
+                help: "Hide Ticker HUD (⌘⇧T)"
+            ) {
+                onHide()
+            }
+        }
+        .opacity(isHovering ? 0.95 : 0.22)
+    }
+
+    private func hudIconButton(
+        symbol: String,
+        size: CGFloat,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.43, weight: .semibold))
+                .foregroundStyle(palette.secondaryText)
+                .frame(width: size, height: size)
+                .background(Circle().fill(palette.subtleSurface))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
+// MARK: - Individual Headline Chip with Inline 1-Click Dismiss
+
+private struct TickerHeadlineChip: View {
+    let item: TickerItem
+    let config: TickerConfigStore
+    let palette: TickerHUDPalette
+    let isSlim: Bool
+    var centeredMode: Bool = false
+    let onSelect: () -> Void
+    let onDismiss: () -> Void
+    let onTogglePin: () -> Void
+    let onToggleRead: () -> Void
+
+    @State private var isChipHovered = false
+    @State private var isDismissHovered = false
+
+    private var chipTint: Color {
+        palette.sourceTint(for: item)
+    }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Button(action: onSelect) {
+                HStack(spacing: isSlim ? 5.5 : 6.5) {
+                    // Subtle pin icon
+                    if item.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+
+                    // Refined breaking / urgent ember dot + muted micro-pill
+                    if let badge = item.priority.badgeLabel {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(chipTint)
+                                .frame(width: 5, height: 5)
+                                .shadow(color: chipTint.opacity(0.65), radius: 2.5)
+                            Text(badge)
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .tracking(0.55)
+                                .foregroundStyle(chipTint)
+                        }
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule().fill(chipTint.opacity(palette.isLight ? 0.13 : 0.16))
+                        )
+                    }
+
+                    // Optional Source Badge
+                    if config.showSourceBadges {
+                        Text(item.source.uppercased())
+                            .font(.system(size: max(8.5, config.fontSize - 3.2), weight: .semibold, design: .monospaced))
+                            .tracking(0.45)
+                            .foregroundStyle(item.priority == .normal ? palette.accent : chipTint)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, isSlim ? 1 : 1.5)
+                            .background(
+                                Capsule().fill(
+                                    (item.priority == .normal ? palette.accent : chipTint)
+                                        .opacity(palette.isLight ? 0.12 : 0.15)
+                                )
+                            )
+                    }
+
+                    // Headline Typography
+                    Text(item.text)
+                        .font(
+                            .system(
+                                size: config.fontSize,
+                                weight: item.priority == .breaking ? .semibold : .medium,
+                                design: config.fontStyle.fontDesign
+                            )
+                        )
+                        .foregroundStyle(item.isRead ? palette.secondaryText : palette.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if item.url != nil {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(palette.tertiaryText)
+                    }
+
+                    if config.showTimestamps {
+                        Text(item.shortAgeLabel)
+                            .font(.system(size: max(8.5, config.fontSize - 3.0), weight: .regular, design: .monospaced))
+                            .foregroundStyle(palette.tertiaryText)
+                            .opacity(isChipHovered ? 0.0 : 1.0)
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, isSlim ? 2 : 3.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(isChipHovered ? palette.hoverSurface : Color.clear)
+                )
+                .contentShape(Capsule(style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            // Inline 1-Click Dismiss (`×`) — layered cleanly as sibling button so zero marquee jitter or tap conflicts
+            if isChipHovered {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(isDismissHovered ? Color.white : palette.secondaryText)
+                        .frame(width: isSlim ? 15 : 17, height: isSlim ? 15 : 17)
+                        .background(
+                            Circle().fill(
+                                isDismissHovered
+                                    ? TickerTheme.breaking.opacity(0.92)
+                                    : palette.dismissPillFill
+                            )
+                        )
+                        .overlay(
+                            Circle().strokeBorder(palette.borderStroke(hovering: true), lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 4)
+                .onHover { hovering in
+                    isDismissHovered = hovering
+                }
+                .help("Dismiss headline")
+                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.13)) {
+                isChipHovered = hovering
+            }
+        }
         .contextMenu {
-            Button("Copy Headline") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(item.text, forType: .string)
+            Button("Inspect Headline") {
+                onSelect()
             }
             if let url = item.url {
                 Button("Open Link") {
                     NSWorkspace.shared.open(url)
                 }
             }
+            Button("Copy Headline") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(item.text, forType: .string)
+            }
             Button(item.isPinned ? "Unpin" : "Pin to Front") {
-                store.togglePin(id: item.id)
+                onTogglePin()
+            }
+            Button(item.isRead ? "Mark Unread" : "Mark Read") {
+                onToggleRead()
             }
             Divider()
             Button("Dismiss") {
-                store.dismiss(id: item.id)
+                onDismiss()
             }
         }
     }
+}
 
-    // MARK: - Right-Side Hover Controls
+// MARK: - Rich Floating Inspect Popover Card
 
-    private var controlCluster: some View {
-        HStack(spacing: 4) {
-            hudMiniButton(
-                symbol: isManuallyPaused ? "play.fill" : "pause.fill",
-                help: isManuallyPaused ? "Resume scrolling" : "Pause scrolling"
-            ) {
-                isManuallyPaused.toggle()
-            }
+private struct TickerItemInspectView: View {
+    let itemID: UUID
+    let fallbackItem: TickerItem
+    @Bindable var store: TickerStore
+    @Bindable var config: TickerConfigStore
+    let onDismissItem: (UUID) -> Void
+    let onClose: () -> Void
 
-            Button(action: onCycleSpeed) {
-                Text(config.speed.shortLabel)
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.84))
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    private var liveItem: TickerItem {
+        store.items.first(where: { $0.id == itemID }) ?? fallbackItem
+    }
+
+    private var palette: TickerHUDPalette {
+        TickerHUDPalette(
+            theme: config.appearanceTheme,
+            opacity: config.opacity,
+            accent: config.accentSwatch.color,
+            colorScheme: systemColorScheme
+        )
+    }
+
+    var body: some View {
+        let item = liveItem
+        let tint = palette.sourceTint(for: item)
+        let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 11) {
+            // Top Meta Row
+            HStack(spacing: 6) {
+                Text(item.source.uppercased())
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .tracking(0.55)
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(tint.opacity(palette.isLight ? 0.13 : 0.17)))
+
+                Text("#\(item.channel)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(palette.subtleSurface))
+
+                if let priorityLabel = item.priority.badgeLabel {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(tint)
+                            .frame(width: 5, height: 5)
+                        Text(priorityLabel)
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .tracking(0.5)
+                            .foregroundStyle(tint)
+                    }
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.white.opacity(0.10)))
-            }
-            .buttonStyle(.plain)
-            .help("Cycle scroll speed")
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(tint.opacity(palette.isLight ? 0.12 : 0.15)))
+                }
 
-            hudMiniButton(symbol: "plus", help: "Quick post to Ticker") {
-                onQuickPost()
+                Spacer(minLength: 4)
+
+                Text(formattedTimestamp(item.updatedAt))
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.tertiaryText)
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(palette.subtleSurface))
+                }
+                .buttonStyle(.plain)
+                .help("Close (Esc)")
             }
 
-            hudMiniButton(symbol: "xmark", help: "Hide Ticker HUD (⌘⇧T)") {
-                onHide()
+            // Full Selectable Headline
+            Text(item.text)
+                .font(.system(size: 13.5, weight: .semibold, design: config.fontStyle.fontDesign))
+                .foregroundStyle(palette.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+
+            // Optional Details Body
+            if let details = item.details, !details.isEmpty {
+                ScrollView {
+                    Text(details)
+                        .font(.system(size: 12, weight: .regular, design: config.fontStyle.fontDesign))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 120)
+                .padding(9)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(palette.subtleSurface)
+                )
+            }
+
+            // Optional URL preview strip
+            if let url = item.url {
+                HStack(spacing: 5) {
+                    Image(systemName: "link")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(palette.accent)
+                    Text(url.absoluteString)
+                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                        .foregroundStyle(palette.tertiaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            Rectangle()
+                .fill(palette.divider)
+                .frame(height: 0.75)
+
+            // Primary Action Row
+            HStack(spacing: 6) {
+                // Prominent 1-Click Dismiss
+                inspectActionButton(
+                    title: "Dismiss",
+                    symbol: "xmark.circle.fill",
+                    tint: TickerTheme.breaking,
+                    emphasized: true
+                ) {
+                    onDismissItem(item.id)
+                }
+
+                if let url = item.url {
+                    inspectActionButton(
+                        title: "Open",
+                        symbol: "arrow.up.right",
+                        tint: palette.accent
+                    ) {
+                        NSWorkspace.shared.open(url)
+                        onClose()
+                    }
+                }
+
+                inspectActionButton(
+                    title: "Digest",
+                    symbol: "text.quote",
+                    tint: palette.accent
+                ) {
+                    sendToDigest(item)
+                }
+
+                Spacer(minLength: 2)
+
+                // Secondary Icon-Toggles: Pin, Read/Unread, Copy
+                inspectIconButton(
+                    symbol: item.isPinned ? "pin.fill" : "pin",
+                    active: item.isPinned,
+                    help: item.isPinned ? "Unpin headline" : "Pin headline"
+                ) {
+                    store.togglePin(id: item.id)
+                }
+
+                inspectIconButton(
+                    symbol: item.isRead ? "envelope.open.fill" : "envelope.badge",
+                    active: !item.isRead,
+                    help: item.isRead ? "Mark as unread" : "Mark as read"
+                ) {
+                    store.markRead(id: item.id, isRead: !item.isRead)
+                }
+
+                inspectIconButton(
+                    symbol: "doc.on.doc",
+                    active: false,
+                    help: "Copy headline"
+                ) {
+                    copyItem(item)
+                }
             }
         }
-        .opacity(isHovering ? 1.0 : 0.42)
+        .padding(14)
+        .frame(width: 386)
+        .background(
+            ZStack {
+                VisualEffectBackdrop(
+                    material: palette.visualEffectMaterial,
+                    blendingMode: .behindWindow,
+                    appearance: palette.nsAppearance
+                )
+                palette.cardBackdropTint
+            }
+        )
+        .clipShape(cardShape)
+        .overlay(
+            cardShape.strokeBorder(
+                LinearGradient(
+                    stops: [
+                        .init(color: palette.topSpecularHighlight, location: 0.0),
+                        .init(color: Color.clear, location: 0.4)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.5
+            )
+        )
+        .overlay(
+            cardShape.strokeBorder(palette.borderStroke(hovering: true), lineWidth: 0.8)
+        )
+        .preferredColorScheme(palette.preferredColorScheme)
+        .onChange(of: store.items.contains(where: { $0.id == itemID })) { _, stillExists in
+            if !stillExists {
+                onClose()
+            }
+        }
     }
 
-    private func hudMiniButton(symbol: String, help: String, action: @escaping () -> Void) -> some View {
+    private func inspectActionButton(
+        title: String,
+        symbol: String,
+        tint: Color,
+        emphasized: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4.5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(emphasized ? tint : palette.primaryText)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        emphasized
+                            ? tint.opacity(palette.isLight ? 0.13 : 0.18)
+                            : palette.subtleSurface
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        emphasized ? tint.opacity(0.28) : palette.divider,
+                        lineWidth: 0.6
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func inspectIconButton(
+        symbol: String,
+        active: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(.white.opacity(0.82))
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(Color.white.opacity(0.09)))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(active ? palette.accent : palette.secondaryText)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(active ? palette.accent.opacity(0.15) : palette.subtleSurface)
+                )
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+
+    private func sendToDigest(_ item: TickerItem) {
+        var parts = [item.text]
+        if let details = item.details, !details.isEmpty {
+            parts.append(details)
+        }
+        if let urlString = item.urlString, !urlString.isEmpty {
+            parts.append(urlString)
+        }
+        let payload = TextDigestPayload(
+            text: parts.joined(separator: "\n\n"),
+            sourceName: "Ticker · \(item.source)"
+        )
+        let queued = MiniBoxHandoff.shared.sendTextForDigest(payload)
+        onClose()
+        ToastHUD.shared.show(
+            title: queued ? "Sent to Digest" : "Digest Unavailable",
+            subtitle: item.source,
+            symbolName: queued ? "text.quote" : "exclamationmark.triangle",
+            accent: queued ? palette.accent : TickerTheme.urgent
+        )
+    }
+
+    private func copyItem(_ item: TickerItem) {
+        var text = "[\(item.source)] \(item.text)"
+        if let details = item.details, !details.isEmpty {
+            text += "\n\(details)"
+        }
+        if let urlString = item.urlString, !urlString.isEmpty {
+            text += "\n\(urlString)"
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        ToastHUD.shared.show(
+            title: "Copied Headline",
+            subtitle: item.source,
+            symbolName: "doc.on.clipboard.fill",
+            accent: palette.accent
+        )
+    }
+
+    private func formattedTimestamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return "\(liveItem.shortAgeLabel) · \(formatter.string(from: date))"
+    }
+}
+
+// MARK: - Quick Post Floating Sheet
+
+private struct TickerQuickPostView: View {
+    @Bindable var config: TickerConfigStore
+    let onPost: (String, String, String, String, TickerPriority, String) -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.colorScheme) private var systemColorScheme
+    @FocusState private var headlineFocused: Bool
+
+    @State private var headline = ""
+    @State private var details = ""
+    @State private var source = "Tiago"
+    @State private var channel = "general"
+    @State private var priority: TickerPriority = .normal
+    @State private var linkURL = ""
+
+    private var palette: TickerHUDPalette {
+        TickerHUDPalette(
+            theme: config.appearanceTheme,
+            opacity: config.opacity,
+            accent: config.accentSwatch.color,
+            colorScheme: systemColorScheme
+        )
+    }
+
+    private var canSubmit: Bool {
+        !headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        let cardShape = RoundedRectangle(cornerRadius: MiniBoxTheme.radiusLG, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(palette.accent)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: palette.accent.opacity(0.55), radius: 3)
+
+                Text("Quick Post to Ticker")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+
+                Spacer()
+
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(palette.subtleSurface))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Headline
+            TextField("Headline, update, or reminder…", text: $headline)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 13, design: config.fontStyle.fontDesign))
+                .focused($headlineFocused)
+                .onSubmit(submitIfValid)
+
+            // Optional Details
+            TextField("Optional context or details…", text: $details, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5))
+                .lineLimit(2...4)
+
+            // Source, Channel & Priority Row
+            HStack(spacing: 8) {
+                TextField("Source", text: $source)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5))
+                    .frame(width: 108)
+
+                HStack(spacing: 3) {
+                    Text("#")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.tertiaryText)
+                    TextField("channel", text: $channel)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                }
+                .frame(width: 112)
+
+                Picker("", selection: $priority) {
+                    ForEach(TickerPriority.allCases) { p in
+                        Text(p.displayName).tag(p)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            // Optional Link & Submit Row
+            HStack(spacing: 8) {
+                TextField("Optional https:// link…", text: $linkURL)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .onSubmit(submitIfValid)
+
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+
+                Button("Post") {
+                    submitIfValid()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canSubmit)
+            }
+        }
+        .padding(16)
+        .frame(width: 468)
+        .background(
+            ZStack {
+                VisualEffectBackdrop(
+                    material: palette.visualEffectMaterial,
+                    blendingMode: .behindWindow,
+                    appearance: palette.nsAppearance
+                )
+                palette.cardBackdropTint
+            }
+        )
+        .clipShape(cardShape)
+        .overlay(
+            cardShape.strokeBorder(palette.topSpecularHighlight, lineWidth: 0.5)
+        )
+        .overlay(
+            cardShape.strokeBorder(palette.borderStroke(hovering: true), lineWidth: 0.85)
+        )
+        .preferredColorScheme(palette.preferredColorScheme)
+        .onAppear {
+            headlineFocused = true
+        }
+    }
+
+    private func submitIfValid() {
+        let trimmed = headline.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        onPost(
+            trimmed,
+            details.trimmingCharacters(in: .whitespacesAndNewlines),
+            source,
+            channel,
+            priority,
+            linkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+}
+
+// MARK: - Drag Grip Visual & Native Window Drag / Resize Helpers
+
+private struct DragGripDots: View {
+    let color: Color
+
+    var body: some View {
+        VStack(spacing: 2.2) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 2.2) {
+                    Circle().fill(color).frame(width: 2, height: 2)
+                    Circle().fill(color).frame(width: 2, height: 2)
+                }
+            }
+        }
+    }
+}
+
+/// Transparent native AppKit overlay on the 6-dot grip that always invokes smooth WindowServer dragging.
+private struct WindowDragHandleOverlay: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowDragHandleNSView {
+        WindowDragHandleNSView()
+    }
+
+    func updateNSView(_ nsView: WindowDragHandleNSView, context: Context) {}
+}
+
+private final class WindowDragHandleNSView: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        if let hud = window as? TickerHUDPanel {
+            hud.onInteractiveMoveBegan?()
+        }
+        NSCursor.closedHand.push()
+        window.performDrag(with: event)
+        NSCursor.pop()
+    }
+}
+
+private enum HorizontalResizeEdge {
+    case leading
+    case trailing
+}
+
+/// Invisible 6pt horizontal edge grabber for smooth live resizing in `.floating` mode.
+private struct EdgeResizeHandle: NSViewRepresentable {
+    let edge: HorizontalResizeEdge
+    let minWidth: CGFloat
+    let onBegin: () -> Void
+    let onEnd: (NSRect) -> Void
+
+    func makeNSView(context: Context) -> EdgeResizeNSView {
+        let view = EdgeResizeNSView(edge: edge, minWidth: minWidth)
+        view.onBegin = onBegin
+        view.onEnd = onEnd
+        return view
+    }
+
+    func updateNSView(_ nsView: EdgeResizeNSView, context: Context) {
+        nsView.edge = edge
+        nsView.minWidth = minWidth
+        nsView.onBegin = onBegin
+        nsView.onEnd = onEnd
+    }
+}
+
+private final class EdgeResizeNSView: NSView {
+    var edge: HorizontalResizeEdge
+    var minWidth: CGFloat
+    var onBegin: (() -> Void)?
+    var onEnd: ((NSRect) -> Void)?
+
+    init(edge: HorizontalResizeEdge, minWidth: CGFloat) {
+        self.edge = edge
+        self.minWidth = minWidth
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        onBegin?()
+
+        let startMouseX = NSEvent.mouseLocation.x
+        let startFrame = window.frame
+        let screen = window.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let maxWidth = max(minWidth, visible.width - 16)
+
+        NSCursor.resizeLeftRight.push()
+        defer { NSCursor.pop() }
+
+        var lastFrame = startFrame
+
+        while let nextEvent = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if nextEvent.type == .leftMouseUp {
+                break
+            }
+            let deltaX = NSEvent.mouseLocation.x - startMouseX
+            var nextFrame = startFrame
+
+            switch edge {
+            case .leading:
+                let proposedWidth = min(max(startFrame.width - deltaX, minWidth), maxWidth)
+                let newX = max(visible.minX + 8, startFrame.maxX - proposedWidth)
+                let clampedWidth = startFrame.maxX - newX
+                nextFrame.origin.x = round(newX)
+                nextFrame.size.width = round(clampedWidth)
+
+            case .trailing:
+                let maxAvailable = visible.maxX - 8 - startFrame.minX
+                let proposedWidth = min(max(startFrame.width + deltaX, minWidth), min(maxWidth, maxAvailable))
+                nextFrame.size.width = round(proposedWidth)
+            }
+
+            if nextFrame != lastFrame {
+                window.setFrame(nextFrame, display: true, animate: false)
+                lastFrame = nextFrame
+            }
+        }
+
+        onEnd?(window.frame)
+    }
+}
+
+// MARK: - Calm Blur-Fade Transition, Preference Key & Visual Effect Backdrop
+
+private struct BlurFadeModifier: ViewModifier {
+    let radius: CGFloat
+    let opacity: Double
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: radius)
+            .opacity(opacity)
+            .scaleEffect(scale)
+    }
+}
+
+private extension AnyTransition {
+    static var tickerCalmBlurFade: AnyTransition {
+        .modifier(
+            active: BlurFadeModifier(radius: 3.5, opacity: 0, scale: 0.985),
+            identity: BlurFadeModifier(radius: 0, opacity: 1, scale: 1.0)
+        )
     }
 }
 
@@ -567,92 +2173,20 @@ private struct TickerTrackWidthKey: PreferenceKey {
 private struct VisualEffectBackdrop: NSViewRepresentable {
     let material: NSVisualEffectView.Material
     let blendingMode: NSVisualEffectView.BlendingMode
+    let appearance: NSAppearance?
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
         view.state = .active
+        view.appearance = appearance
         return view
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
         nsView.material = material
         nsView.blendingMode = blendingMode
-    }
-}
-
-// MARK: - Quick Post Floating Sheet
-
-private struct TickerQuickPostView: View {
-    let onPost: (String, String, TickerPriority, String) -> Void
-    let onCancel: () -> Void
-
-    @State private var headline = ""
-    @State private var source = "Tiago"
-    @State private var priority: TickerPriority = .normal
-    @State private var linkURL = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack {
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .foregroundStyle(TickerTheme.accent)
-                Text("Quick Post to Ticker HUD")
-                    .font(.system(size: 13, weight: .bold))
-                Spacer()
-                Button(action: onCancel) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-
-            TextField("Type breaking news, reminder, or status…", text: $headline)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 13))
-                .onSubmit(submitIfValid)
-
-            HStack(spacing: 8) {
-                TextField("Source", text: $source)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 110)
-
-                Picker("", selection: $priority) {
-                    ForEach(TickerPriority.allCases) { p in
-                        Text(p.displayName).tag(p)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-
-            HStack(spacing: 8) {
-                TextField("Optional https:// link…", text: $linkURL)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11.5, design: .monospaced))
-
-                Button("Cancel", action: onCancel)
-                    .keyboardShortcut(.cancelAction)
-
-                Button("Broadcast") {
-                    submitIfValid()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(TickerTheme.accent)
-                .disabled(headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(16)
-        .frame(width: 440)
-        .miniAppFloatingCard(cornerRadius: MiniBoxTheme.radiusLG, showsDragHandle: false, darkChrome: true)
-        .preferredColorScheme(.dark)
-    }
-
-    private func submitIfValid() {
-        let trimmed = headline.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        onPost(trimmed, source, priority, linkURL)
+        nsView.appearance = appearance
     }
 }

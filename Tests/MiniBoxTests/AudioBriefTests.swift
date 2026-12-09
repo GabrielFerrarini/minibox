@@ -209,4 +209,39 @@ struct AudioBriefTests {
         #expect(reloaded.resolvedVoiceID(for: "en-US", provider: .openAI) == "cedar")
         #expect(reloaded.openAIModel == "tts-1")
     }
+
+    @Test("AudioBriefStorage saves MP3 audio data cleanly and attaches path to history record")
+    @MainActor
+    func audioFileStorageAndRecordAttachment() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-audiobrief-mp3-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fakeMP3 = Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x01, 0xFF, 0xFB])
+        let savedURL = try #require(
+            AudioBriefStorage.saveAudioData(fakeMP3, languageCode: "pt-BR", ext: "mp3", directory: tempDir)
+        )
+        #expect(savedURL.pathExtension == "mp3")
+        #expect(savedURL.lastPathComponent.contains("ptbr"))
+        #expect(try Data(contentsOf: savedURL) == fakeMP3)
+
+        let suiteName = "com.tiago.minibox.audiobrief.attach.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AudioBriefConfigStore(defaults: defaults)
+        let record = AudioBriefRecord(
+            sourceAppName: "Slack",
+            originalText: "Texto longo de teste",
+            script: "Resumo curto em áudio.",
+            languageCode: "pt-BR",
+            estimatedSeconds: 12
+        )
+        store.recordBriefing(record)
+        store.attachAudioFile(savedURL, toRecordID: record.id)
+
+        let reloaded = AudioBriefConfigStore(defaults: defaults)
+        #expect(reloaded.history.first?.audioFilePath == savedURL.path)
+        #expect(reloaded.history.first?.audioFileURL == savedURL)
+    }
 }

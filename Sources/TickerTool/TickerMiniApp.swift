@@ -9,7 +9,7 @@ public final class TickerMiniApp: MiniApp {
 
     public let id = "ticker"
     public let name = "Ticker"
-    public let tagline = "Live right-to-left scrolling desktop news HUD with an embedded MCP board for you and external AI agents."
+    public let tagline = "Customizable macOS desktop news HUD with live RSS/Atom feeds and an embedded MCP board for you and external AI agents."
     public let symbolName = "dot.radiowaves.left.and.right"
     public let accentColor = TickerTheme.accent
     public let category: MiniAppCategory = .productivity
@@ -23,6 +23,7 @@ public final class TickerMiniApp: MiniApp {
     public let store: TickerStore
     public let config: TickerConfigStore
     public let hudController: TickerHUDController
+    public let feedPoller: TickerFeedPoller
     public let mcpHandler: TickerMCPHandler
     public let mcpServer: TickerMCPServer
 
@@ -35,6 +36,8 @@ public final class TickerMiniApp: MiniApp {
         self.config = config
         let hud = TickerHUDController(store: store, config: config)
         self.hudController = hud
+        let poller = TickerFeedPoller(store: store)
+        self.feedPoller = poller
 
         let handler = TickerMCPHandler(
             store: store,
@@ -60,11 +63,12 @@ public final class TickerMiniApp: MiniApp {
         self.mcpHandler = handler
         self.mcpServer = TickerMCPServer(handler: handler)
 
-        // Start embedded MCP server only when running inside the live macOS app (not headless tests)
+        // Start embedded MCP server & feed poller only when running inside the live macOS app (not headless tests)
         if startServerAutomatically && NSApp != nil {
             if config.mcpEnabled {
                 mcpServer.start(port: config.mcpPort, allowExternalBind: config.allowExternalBind)
             }
+            poller.start()
             if config.isHUDVisible {
                 hud.showHUD()
             }
@@ -88,7 +92,7 @@ public final class TickerMiniApp: MiniApp {
         [
             MiniAppMenuAction(
                 id: "ticker.toggle",
-                title: hudController.isVisible ? "Hide News Ticker HUD" : "Show News Ticker HUD",
+                title: hudController.isVisible ? "Hide Ticker HUD" : "Show Ticker HUD",
                 symbolName: "dot.radiowaves.left.and.right",
                 shortcutHint: "⌘⇧T"
             ) { [weak self] in
@@ -100,6 +104,22 @@ public final class TickerMiniApp: MiniApp {
                 symbolName: "plus.bubble.fill"
             ) { [weak self] in
                 self?.openQuickPost()
+            },
+            MiniAppMenuAction(
+                id: "ticker.refreshfeeds",
+                title: "Refresh Feeds Now",
+                symbolName: "arrow.clockwise"
+            ) { [weak self] in
+                guard let self else { return }
+                Task { @MainActor in
+                    await self.feedPoller.refreshAllFeeds()
+                    ToastHUD.shared.show(
+                        title: "Feeds Refreshed",
+                        subtitle: "\(self.store.feeds.count) subscribed feed(s) checked",
+                        symbolName: "arrow.clockwise.circle.fill",
+                        accent: TickerTheme.accent
+                    )
+                }
             },
             MiniAppMenuAction(
                 id: "ticker.copymcp",
@@ -141,8 +161,10 @@ public final class TickerMiniApp: MiniApp {
                 store: store,
                 config: config,
                 server: mcpServer,
+                feedPoller: feedPoller,
                 onToggleHUD: { [weak self] in self?.hudController.toggleHUD() },
-                onPositionChanged: { [weak self] in self?.hudController.refreshLayout() },
+                onLayoutChanged: { [weak self] in self?.hudController.refreshLayout() },
+                onResetFloatingPosition: { [weak self] in self?.hudController.resetFloatingPosition() },
                 onRestartServer: { [weak self] in self?.restartServer() }
             )
         )
@@ -153,7 +175,8 @@ public final class TickerMiniApp: MiniApp {
             TickerSettingsView(
                 config: config,
                 server: mcpServer,
-                onPositionChanged: { [weak self] in self?.hudController.refreshLayout() },
+                onLayoutChanged: { [weak self] in self?.hudController.refreshLayout() },
+                onResetFloatingPosition: { [weak self] in self?.hudController.resetFloatingPosition() },
                 onRestartServer: { [weak self] in self?.restartServer() }
             )
         )

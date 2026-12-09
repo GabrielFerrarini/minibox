@@ -7,45 +7,79 @@ public struct TickerMainView: View {
     @Bindable private var store: TickerStore
     @Bindable private var config: TickerConfigStore
     let server: TickerMCPServer
+    let feedPoller: TickerFeedPoller
     let onToggleHUD: () -> Void
-    let onPositionChanged: () -> Void
+    let onLayoutChanged: () -> Void
+    let onResetFloatingPosition: () -> Void
     let onRestartServer: () -> Void
 
     @State private var activeTab: TickerTab = .board
+
+    // Board tab composer state
     @State private var draftText = ""
+    @State private var draftDetails = ""
     @State private var draftSource = "Tiago"
+    @State private var draftChannel = "general"
     @State private var draftPriority: TickerPriority = .normal
     @State private var draftURL = ""
     @State private var draftTTLMinutes: Int = 0
     @State private var draftPinned = false
-    @State private var selectedSourceFilter: String? = nil
+    @State private var showComposerExtras = false
+
+    // Board tab filters & expansion
+    @State private var selectedChannelFilter: String? = nil
+    @State private var expandedItemIDs: Set<UUID> = []
+
+    // Feeds tab composer state
+    @State private var draftFeedName = ""
+    @State private var draftFeedURL = ""
+    @State private var draftFeedChannel = "news"
+    @State private var draftFeedRefreshMinutes: Int = 15
 
     public init(
         store: TickerStore = .shared,
         config: TickerConfigStore = .shared,
         server: TickerMCPServer,
+        feedPoller: TickerFeedPoller,
         onToggleHUD: @escaping () -> Void,
-        onPositionChanged: @escaping () -> Void,
+        onLayoutChanged: @escaping () -> Void,
+        onResetFloatingPosition: @escaping () -> Void,
         onRestartServer: @escaping () -> Void
     ) {
         self.store = store
         self.config = config
         self.server = server
+        self.feedPoller = feedPoller
         self.onToggleHUD = onToggleHUD
-        self.onPositionChanged = onPositionChanged
+        self.onLayoutChanged = onLayoutChanged
+        self.onResetFloatingPosition = onResetFloatingPosition
         self.onRestartServer = onRestartServer
     }
 
     private var filteredItems: [TickerItem] {
-        let base = store.activeItems
-        guard let filter = selectedSourceFilter else { return base }
-        return base.filter { $0.source == filter }
+        var list = store.activeItems
+        if let channelFilter = selectedChannelFilter {
+            list = list.filter { $0.channel == channelFilter }
+        }
+        switch config.focusFilter {
+        case .all:
+            break
+        case .breakingAndPinned:
+            list = list.filter { $0.isPinned || $0.priority == .breaking || $0.priority == .urgent }
+        case .unreadOnly:
+            list = list.filter { !$0.isRead }
+        }
+        return list
+    }
+
+    private var hasReadItems: Bool {
+        store.activeItems.contains(where: { $0.isRead })
     }
 
     public var body: some View {
         MiniAppStageContainer(
             title: "Ticker",
-            subtitle: "Live right-to-left scrolling news HUD & MCP board for your agents, alerts, and broadcasts.",
+            subtitle: "Customizable macOS desktop news HUD, live RSS/Atom feeds, and MCP broadcast board.",
             symbolName: "dot.radiowaves.left.and.right",
             statusColor: server.status.isRunning ? MiniBoxTheme.signalGreen : MiniBoxTheme.signalAmber,
             statusHelp: server.status.summaryText,
@@ -61,7 +95,8 @@ public struct TickerMainView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 210)
+                .labelsHidden()
+                .frame(width: 268)
 
                 MiniAppActionButton(
                     config.isHUDVisible ? "Hide HUD" : "Show HUD",
@@ -77,8 +112,19 @@ public struct TickerMainView: View {
             switch activeTab {
             case .board:
                 composerSection
-                hudQuickControlsStrip
+                channelAndFocusFilterBar
                 liveQueueSection
+            case .design:
+                liveMiniPreviewSection
+                themeAndAccentSection
+                placementAndGeometrySection
+                typographyAndDisplaySection
+                motionAndReadingSection
+            case .feeds:
+                starterPresetsSection
+                customFeedFormSection
+                subscribedFeedsSection
+                channelMuteControlsSection
             case .mcp:
                 mcpOverviewSection
                 mcpConfigCopySection
@@ -99,7 +145,7 @@ public struct TickerMainView: View {
                 Spacer()
 
                 HStack(spacing: 6) {
-                    Text("\(server.requestCount) MCP calls · Toggle HUD")
+                    Text("\(store.activeItems.count) items · \(store.feeds.count) feeds · \(server.requestCount) MCP calls")
                         .font(MiniBoxTheme.fontRowSubtitle)
                         .foregroundStyle(.secondary)
                     KeycapPill("⌘⇧T", compact: true, accent: TickerTheme.accent)
@@ -108,25 +154,49 @@ public struct TickerMainView: View {
         }
     }
 
-    // MARK: - Board Tab: Composer
+    // MARK: - Tab 1: Board — Composer
 
     private var composerSection: some View {
         VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
             MiniAppSectionHeader("Broadcast to Ticker HUD") {
-                Button {
-                    draftText = "MiniBox Ticker MCP live — any local or external AI agent can push headlines here."
-                    draftSource = "MiniBox"
-                    draftPriority = .breaking
-                } label: {
-                    Text("Sample Headline")
-                        .font(.system(size: 10.5, weight: .medium))
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(MiniBoxTheme.hoverAnimation) {
+                            showComposerExtras.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showComposerExtras ? "chevron.up" : "plus")
+                                .font(.system(size: 9, weight: .bold))
+                            Text(showComposerExtras ? "Hide Details" : "Details & URL")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(MiniBoxTheme.subtleFill))
                         .overlay(Capsule().strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        draftText = "Deploy #412 live — p99 latency down 38% across all regions."
+                        draftDetails = "Canary passed at 100% traffic with zero 5xx errors and stable memory footprint."
+                        draftSource = "MiniBox"
+                        draftChannel = "deploys"
+                        draftPriority = .breaking
+                        showComposerExtras = true
+                    } label: {
+                        Text("Sample Headline")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(MiniBoxTheme.subtleFill))
+                            .overlay(Capsule().strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
 
             MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
@@ -148,6 +218,18 @@ public struct TickerMainView: View {
                         }
                     }
 
+                    if showComposerExtras || !draftDetails.isEmpty || !draftURL.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            TextField("Optional details or context (expandable on board & HUD popover)…", text: $draftDetails)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5))
+
+                            TextField("Optional link URL (https://...) — clicking opens it", text: $draftURL)
+                                .textFieldStyle(.roundedBorder)
+                                .font(MiniBoxTheme.fontMonoCaption)
+                        }
+                    }
+
                     HStack(spacing: 10) {
                         HStack(spacing: 5) {
                             Text("SOURCE")
@@ -156,7 +238,17 @@ public struct TickerMainView: View {
                             TextField("Tiago", text: $draftSource)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5))
-                                .frame(width: 96)
+                                .frame(width: 84)
+                        }
+
+                        HStack(spacing: 4) {
+                            Text("#")
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            TextField("general", text: $draftChannel)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .frame(width: 88)
                         }
 
                         Picker("", selection: $draftPriority) {
@@ -166,7 +258,7 @@ public struct TickerMainView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 210)
+                        .frame(width: 196)
 
                         Picker("", selection: $draftTTLMinutes) {
                             Text("No expiry").tag(0)
@@ -176,83 +268,146 @@ public struct TickerMainView: View {
                             Text("24h").tag(1440)
                         }
                         .labelsHidden()
-                        .frame(width: 94)
+                        .frame(width: 88)
 
                         Toggle("Pin", isOn: $draftPinned)
                             .toggleStyle(.checkbox)
                             .font(.system(size: 11.5, weight: .medium))
-                    }
 
-                    TextField("Optional link URL (https://...) — clicking the scrolling item opens it", text: $draftURL)
-                        .textFieldStyle(.roundedBorder)
-                        .font(MiniBoxTheme.fontMonoCaption)
+                        Spacer(minLength: 0)
+                    }
                 }
             }
         }
     }
 
-    // MARK: - Board Tab: Quick HUD Placement & Speed Bar
+    // MARK: - Tab 1: Board — Channel & Focus Filter Bar
 
-    private var hudQuickControlsStrip: some View {
-        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
-            HStack(spacing: 16) {
-                HStack(spacing: 6) {
-                    Text("DOCK")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(.secondary)
-                    ForEach(TickerPosition.allCases) { pos in
-                        compactPill(pos.displayName, selected: config.position == pos) {
-                            config.position = pos
-                            onPositionChanged()
+    private var channelAndFocusFilterBar: some View {
+        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            allChannelPill
+
+                            ForEach(store.distinctChannels, id: \.self) { channel in
+                                channelFilterPill(channel)
+                            }
                         }
                     }
-                }
 
-                Rectangle()
-                    .fill(MiniBoxTheme.hairline)
-                    .frame(width: 1, height: 18)
+                    Spacer(minLength: 6)
 
-                HStack(spacing: 6) {
-                    Text("SPEED")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(.secondary)
-                    ForEach(TickerSpeed.allCases) { spd in
-                        compactPill(spd.shortLabel, selected: config.speed == spd) {
-                            config.speed = spd
+                    Picker("", selection: $config.focusFilter) {
+                        ForEach(TickerFocusFilter.allCases) { filter in
+                            Text(filter.displayName).tag(filter)
                         }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 245)
                 }
-
-                Spacer()
-
-                Toggle("Pause on Hover", isOn: $config.pauseOnHover)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 11.5))
             }
         }
     }
 
-    // MARK: - Board Tab: Live Queue
+    private var allChannelPill: some View {
+        let isSelected = selectedChannelFilter == nil
+        return Button {
+            selectedChannelFilter = nil
+        } label: {
+            HStack(spacing: 5) {
+                Text("All")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("\(store.activeItems.count)")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
+            }
+            .foregroundStyle(isSelected ? .white : .primary.opacity(0.85))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isSelected ? TickerTheme.accent : MiniBoxTheme.subtleFill)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(isSelected ? Color.white.opacity(0.2) : MiniBoxTheme.hairline, lineWidth: 0.7)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func channelFilterPill(_ channel: String) -> some View {
+        let isSelected = selectedChannelFilter == channel
+        let isMuted = config.isChannelMuted(channel)
+        let count = store.itemCount(inChannel: channel)
+
+        return HStack(spacing: 4) {
+            Button {
+                selectedChannelFilter = isSelected ? nil : channel
+            } label: {
+                HStack(spacing: 4) {
+                    Text("#\(channel)")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .strikethrough(isMuted, color: isSelected ? .white.opacity(0.7) : .secondary)
+                    Text("\(count)")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                config.toggleChannelMuted(channel)
+            } label: {
+                Image(systemName: isMuted ? "bell.slash.fill" : "bell.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(
+                        isSelected
+                            ? Color.white.opacity(isMuted ? 0.65 : 0.92)
+                            : (isMuted ? MiniBoxTheme.signalAmber : .secondary.opacity(0.7))
+                    )
+                    .padding(.leading, 2)
+            }
+            .buttonStyle(.plain)
+            .help(isMuted ? "Unmute #\(channel) on HUD" : "Mute #\(channel) on HUD")
+        }
+        .foregroundStyle(isSelected ? .white : (isMuted ? .secondary : .primary.opacity(0.86)))
+        .padding(.horizontal, 8.5)
+        .padding(.vertical, 4)
+        .background(
+            Capsule(style: .continuous)
+                .fill(isSelected ? TickerTheme.accent : MiniBoxTheme.subtleFill)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? Color.white.opacity(0.2)
+                        : (isMuted ? MiniBoxTheme.signalAmber.opacity(0.4) : MiniBoxTheme.hairline),
+                    lineWidth: 0.7
+                )
+        )
+        .opacity(isMuted && !isSelected ? 0.75 : 1.0)
+    }
+
+    // MARK: - Tab 1: Board — Live Queue
 
     private var liveQueueSection: some View {
         VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
             MiniAppSectionHeader("Live Headlines", count: filteredItems.count) {
                 HStack(spacing: 6) {
-                    if !store.distinctSources.isEmpty {
-                        Menu {
-                            Button("All Sources") { selectedSourceFilter = nil }
-                            Divider()
-                            ForEach(store.distinctSources, id: \.self) { src in
-                                Button(src) { selectedSourceFilter = src }
-                            }
-                        } label: {
-                            Text(selectedSourceFilter ?? "All Sources")
-                                .font(.system(size: 10.5, weight: .medium))
+                    if hasReadItems {
+                        MiniAppActionButton(
+                            "Clear Read",
+                            symbolName: "checkmark.circle",
+                            variant: .ghost,
+                            size: .compact
+                        ) {
+                            clearReadItems()
                         }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
                     }
 
                     if !store.activeItems.isEmpty {
@@ -275,13 +430,23 @@ public struct TickerMainView: View {
                             .font(.system(size: 22, weight: .light))
                             .foregroundStyle(TickerTheme.accent.opacity(0.85))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Ticker board is quiet")
+                            Text(store.activeItems.isEmpty ? "Ticker board is quiet" : "No headlines match this filter")
                                 .font(MiniBoxTheme.fontRowTitle)
-                            Text("Post a headline above, or connect any AI agent to \(config.mcpEndpointURL) using the MCP & Agents tab.")
-                                .font(MiniBoxTheme.fontRowSubtitle)
-                                .foregroundStyle(.secondary)
+                            Text(
+                                store.activeItems.isEmpty
+                                    ? "Post a headline above, add an RSS feed in the Feeds tab, or push from an AI agent at \(config.mcpEndpointURL)."
+                                    : "Switch channel or focus filter above to view all \(store.activeItems.count) active headlines."
+                            )
+                            .font(MiniBoxTheme.fontRowSubtitle)
+                            .foregroundStyle(.secondary)
                         }
                         Spacer()
+                        if !store.activeItems.isEmpty {
+                            MiniAppActionButton("Reset Filters", variant: .secondary, size: .compact) {
+                                selectedChannelFilter = nil
+                                config.focusFilter = .all
+                            }
+                        }
                     }
                 }
             } else {
@@ -295,19 +460,22 @@ public struct TickerMainView: View {
     }
 
     private func headlineRow(_ item: TickerItem) -> some View {
-        MiniAppSurface(
+        let isExpanded = expandedItemIDs.contains(item.id)
+        let isMutedChannel = config.isChannelMuted(item.channel)
+
+        return MiniAppSurface(
             cornerRadius: MiniBoxTheme.radiusMD,
             padding: 12,
             elevated: false,
-            highlighted: item.priority == .breaking
+            highlighted: item.priority == .breaking && !item.isRead
         ) {
             HStack(alignment: .top, spacing: 10) {
                 Circle()
-                    .fill(item.priority.accentColor)
+                    .fill(item.isRead ? Color.secondary.opacity(0.35) : item.priority.accentColor)
                     .frame(width: 8, height: 8)
                     .padding(.top, 5)
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         if item.isPinned {
                             Image(systemName: "pin.fill")
@@ -331,6 +499,13 @@ public struct TickerMainView: View {
                             .padding(.vertical, 1.5)
                             .background(Capsule().fill(TickerTheme.accent.opacity(0.14)))
 
+                        Text("#\(item.channel)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(isMutedChannel ? MiniBoxTheme.signalAmber : .secondary)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(MiniBoxTheme.subtleFill))
+
                         if let category = item.category {
                             Text(category)
                                 .font(MiniBoxTheme.fontMonoCaption)
@@ -345,13 +520,41 @@ public struct TickerMainView: View {
                     }
 
                     Text(item.text)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 12.5, weight: item.isRead ? .regular : .medium))
+                        .foregroundStyle(item.isRead ? .secondary : .primary)
                         .textSelection(.enabled)
+
+                    if let details = item.details {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(details)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(isExpanded ? nil : 2)
+                                .textSelection(.enabled)
+
+                            if details.count > 90 || details.contains("\n") {
+                                Button {
+                                    withAnimation(MiniBoxTheme.hoverAnimation) {
+                                        if isExpanded {
+                                            expandedItemIDs.remove(item.id)
+                                        } else {
+                                            expandedItemIDs.insert(item.id)
+                                        }
+                                    }
+                                } label: {
+                                    Text(isExpanded ? "Show less" : "Read more")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(TickerTheme.accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
 
                     if let urlStr = item.urlString {
                         Text(urlStr)
                             .font(MiniBoxTheme.fontMonoCaption)
-                            .foregroundStyle(TickerTheme.accent)
+                            .foregroundStyle(TickerTheme.accent.opacity(item.isRead ? 0.6 : 1.0))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -362,6 +565,24 @@ public struct TickerMainView: View {
                         MiniAppIconButton(symbolName: "arrow.up.right", help: "Open link", size: 24) {
                             NSWorkspace.shared.open(url)
                         }
+                    }
+
+                    MiniAppIconButton(
+                        symbolName: "text.book.closed",
+                        help: "Send to Digest",
+                        size: 24,
+                        tint: .secondary
+                    ) {
+                        sendItemToDigest(item)
+                    }
+
+                    MiniAppIconButton(
+                        symbolName: item.isRead ? "checkmark.circle.fill" : "circle",
+                        help: item.isRead ? "Mark as unread" : "Mark as read",
+                        size: 24,
+                        tint: item.isRead ? MiniBoxTheme.signalGreen : .secondary
+                    ) {
+                        store.markRead(id: item.id, isRead: !item.isRead)
                     }
 
                     MiniAppIconButton(
@@ -385,7 +606,891 @@ public struct TickerMainView: View {
         }
     }
 
-    // MARK: - MCP & Agents Tab
+    // MARK: - Tab 2: Design — Live Mini Preview
+
+    private var liveMiniPreviewSection: some View {
+        let previewItem = store.activeItems.first
+        let previewHeadline = previewItem?.text ?? "MiniBox Ticker Studio — ultra-clean ambient news strip tuned to your desktop."
+        let previewSource = (previewItem?.source ?? "MINIBOX").uppercased()
+        let previewAge = previewItem?.shortAgeLabel ?? "now"
+        let accentColor = config.accentSwatch.color
+        let fgColor = config.appearanceTheme.previewForeground
+        let bgColor = config.appearanceTheme.previewBackground
+
+        return VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Live HUD Preview") {
+                Text(
+                    config.displayMode == .scroll
+                        ? "\(config.displayMode.displayName) · \(config.direction.displayName) · \(config.speed.displayName)"
+                        : "\(config.displayMode.displayName) · \(Int(config.calmIntervalSeconds))s"
+                )
+                .font(MiniBoxTheme.fontMonoCaption)
+                .foregroundStyle(.secondary)
+            }
+
+            ZStack {
+                // Subtle desktop wallpaper backdrop so opacity & corner radius read immediately
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusMD, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: config.appearanceTheme == .frostedLight
+                                ? [Color(red: 0.78, green: 0.84, blue: 0.90), Color(red: 0.88, green: 0.86, blue: 0.91)]
+                                : [Color(red: 0.14, green: 0.17, blue: 0.22), Color(red: 0.08, green: 0.10, blue: 0.14)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusMD, style: .continuous)
+                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+                    )
+
+                // Live miniature HUD strip
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 7, height: 7)
+
+                    if config.showSourceBadges {
+                        Text(previewSource)
+                            .font(.system(size: max(9, config.fontSize - 3), weight: .bold, design: .monospaced))
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(accentColor.opacity(0.18)))
+                    }
+
+                    Text(previewHeadline)
+                        .font(.system(size: config.fontSize, weight: .medium, design: config.fontStyle.fontDesign))
+                        .foregroundStyle(fgColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: 4)
+
+                    if config.showTimestamps {
+                        Text(previewAge)
+                            .font(.system(size: max(9, config.fontSize - 2.5), weight: .medium, design: .monospaced))
+                            .foregroundStyle(fgColor.opacity(0.55))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(height: config.density.barHeight)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: config.cornerRadius, style: .continuous)
+                        .fill(bgColor.opacity(config.opacity))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: config.cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            config.appearanceTheme == .frostedLight
+                                ? Color.black.opacity(0.12)
+                                : Color.white.opacity(0.16),
+                            lineWidth: 0.8
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.28), radius: 10, y: 4)
+                .padding(.horizontal, config.position == .floating ? 34 : 14)
+                .padding(.vertical, 20)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    // MARK: - Tab 2: Design — Theme & Accent Swatch
+
+    private var themeAndAccentSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Theme & Accent")
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                VStack(alignment: .leading, spacing: 14) {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 112, maximum: 180), spacing: 10)],
+                        spacing: 10
+                    ) {
+                        ForEach(TickerAppearanceTheme.allCases) { theme in
+                            themeCard(theme)
+                        }
+                    }
+
+                    hairline
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Accent Swatch")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text("Subtle live indicator & source badge tint.")
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        HStack(spacing: 12) {
+                            ForEach(TickerAccentSwatch.allCases) { swatch in
+                                accentDot(swatch)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func themeCard(_ theme: TickerAppearanceTheme) -> some View {
+        let isSelected = config.appearanceTheme == theme
+        return Button {
+            config.appearanceTheme = theme
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                ZStack {
+                    if theme == .adaptiveSystem {
+                        HStack(spacing: 0) {
+                            Color(red: 0.94, green: 0.95, blue: 0.96)
+                            Color(red: 0.10, green: 0.11, blue: 0.13)
+                        }
+                    } else {
+                        theme.previewBackground
+                    }
+
+                    // Mini HUD bar inside swatch
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(config.accentSwatch.color)
+                            .frame(width: 5, height: 5)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(config.accentSwatch.color.opacity(0.45))
+                            .frame(width: 18, height: 5)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(theme.previewForeground.opacity(0.85))
+                            .frame(height: 4.5)
+                        Spacer(minLength: 2)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(theme.previewBackground.opacity(0.88))
+                    )
+                    .padding(6)
+                }
+                .frame(height: 38)
+                .clipShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? TickerTheme.accent : MiniBoxTheme.hairline,
+                            lineWidth: isSelected ? 1.6 : 0.8
+                        )
+                )
+
+                HStack(spacing: 4) {
+                    Text(theme.displayName)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(TickerTheme.accent)
+                    }
+                }
+            }
+            .padding(7)
+            .background(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM + 2, style: .continuous)
+                    .fill(isSelected ? TickerTheme.accent.opacity(0.08) : MiniBoxTheme.subtleFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM + 2, style: .continuous)
+                    .strokeBorder(isSelected ? TickerTheme.accent.opacity(0.55) : MiniBoxTheme.hairline, lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(theme.subtitle)
+    }
+
+    private func accentDot(_ swatch: TickerAccentSwatch) -> some View {
+        let isSelected = config.accentSwatch == swatch
+        return Button {
+            config.accentSwatch = swatch
+        } label: {
+            VStack(spacing: 4) {
+                ZStack {
+                    Circle()
+                        .fill(swatch.color)
+                        .frame(width: 20, height: 20)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75)
+                        )
+
+                    if isSelected {
+                        Circle()
+                            .strokeBorder(swatch.color, lineWidth: 2)
+                            .frame(width: 26, height: 26)
+                    }
+                }
+                .frame(width: 26, height: 26)
+
+                Text(swatch.displayName)
+                    .font(.system(size: 9.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Tab 2: Design — Placement & Geometry
+
+    private var placementAndGeometrySection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Placement & Geometry") {
+                if config.hasCustomFrame {
+                    MiniAppActionButton(
+                        "Reset Drag Position",
+                        symbolName: "arrow.uturn.backward",
+                        variant: .ghost,
+                        size: .compact
+                    ) {
+                        onResetFloatingPosition()
+                    }
+                }
+            }
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Placement")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text("Dock beneath menu bar, above Dock, or float freely anywhere.")
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { config.position },
+                            set: { newValue in
+                                config.position = newValue
+                                onLayoutChanged()
+                            }
+                        )) {
+                            ForEach(TickerPosition.allCases) { pos in
+                                Text(pos.displayName).tag(pos)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 255)
+                    }
+
+                    hairline
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Bar Density")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text("Height of the desktop strip (\(Int(config.density.barHeight)) pt).")
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { config.density },
+                            set: { newDensity in
+                                config.density = newDensity
+                                onLayoutChanged()
+                            }
+                        )) {
+                            Text("Slim 28pt").tag(TickerDensity.slim)
+                            Text("Compact 34pt").tag(TickerDensity.compact)
+                            Text("Editorial 44pt").tag(TickerDensity.editorial)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 255)
+                    }
+
+                    hairline
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Floating Width")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Spacer()
+                            Text("\(Int(config.floatingWidthFraction * 100))% of screen")
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { config.floatingWidthFraction },
+                                set: { newVal in
+                                    config.floatingWidthFraction = newVal
+                                    onLayoutChanged()
+                                }
+                            ),
+                            in: 0.35...0.98,
+                            step: 0.01
+                        )
+                        .tint(TickerTheme.accent)
+                    }
+
+                    hairline
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Corner Radius")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Spacer()
+                            Text(config.cornerRadius < 1 ? "0 pt · Edge-to-Edge" : "\(Int(config.cornerRadius)) pt\(config.cornerRadius >= 18 ? " · Dynamic Pill" : "")")
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $config.cornerRadius, in: 0...22, step: 1)
+                            .tint(TickerTheme.accent)
+                    }
+
+                    hairline
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Glass Opacity")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Spacer()
+                            Text("\(Int(config.opacity * 100))%")
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $config.opacity, in: 0.25...1.0, step: 0.05)
+                            .tint(TickerTheme.accent)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 2: Design — Typography & Display
+
+    private var typographyAndDisplaySection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Typography & Display")
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Font Style")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text("Choose crisp Apple sans, terminal mono, or editorial serif.")
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: $config.fontStyle) {
+                            ForEach(TickerFontStyle.allCases) { style in
+                                Text(style.displayName).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 255)
+                    }
+
+                    hairline
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Font Size")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Spacer()
+                            Text(String(format: "%.1f pt", config.fontSize))
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $config.fontSize, in: 10.5...16.5, step: 0.5)
+                            .tint(TickerTheme.accent)
+                    }
+
+                    hairline
+
+                    HStack(spacing: 24) {
+                        Toggle("Show Source Badges", isOn: $config.showSourceBadges)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(MiniBoxTheme.fontRowTitle)
+
+                        Toggle("Show Timestamps", isOn: $config.showTimestamps)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(MiniBoxTheme.fontRowTitle)
+
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 2: Design — Motion & Reading Mode
+
+    private var motionAndReadingSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Motion & Reading Mode")
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Display Mode")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text("Continuous marquee scroll or distraction-free crossfade rotation.")
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: $config.displayMode) {
+                            ForEach(TickerDisplayMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 230)
+                    }
+
+                    hairline
+
+                    if config.displayMode == .scroll {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Direction")
+                                    .font(MiniBoxTheme.fontRowTitle)
+                                Text("Horizontal scroll direction across the HUD.")
+                                    .font(MiniBoxTheme.fontRowSubtitle)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Picker("", selection: $config.direction) {
+                                ForEach(TickerDirection.allCases) { dir in
+                                    Text(dir.displayName).tag(dir)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 230)
+                        }
+
+                        hairline
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Scroll Speed")
+                                    .font(MiniBoxTheme.fontRowTitle)
+                                Text("Marquee velocity (\(Int(config.speed.pointsPerSecond)) pt/s).")
+                                    .font(MiniBoxTheme.fontMonoCaption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Picker("", selection: $config.speed) {
+                                ForEach(TickerSpeed.allCases) { spd in
+                                    Text(spd.displayName).tag(spd)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 230)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Calm Fade Interval")
+                                    .font(MiniBoxTheme.fontRowTitle)
+                                Spacer()
+                                Text("\(Int(config.calmIntervalSeconds))s per headline")
+                                    .font(MiniBoxTheme.fontMonoCaption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(value: $config.calmIntervalSeconds, in: 3...15, step: 1)
+                                .tint(TickerTheme.accent)
+                        }
+                    }
+
+                    hairline
+
+                    Toggle("Pause motion while hovering pointer over HUD", isOn: $config.pauseOnHover)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(MiniBoxTheme.fontRowTitle)
+
+                    Toggle("Auto-show HUD on incoming MCP post", isOn: $config.autoShowOnIncoming)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(MiniBoxTheme.fontRowTitle)
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Feeds — Starter Presets
+
+    private var starterPresetsSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("1-Click Starter Feeds")
+
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                spacing: 10
+            ) {
+                ForEach(TickerFeedSubscription.starterPresets) { preset in
+                    let alreadyAdded = store.feeds.contains(where: {
+                        $0.urlString.lowercased() == preset.urlString.lowercased()
+                    })
+
+                    MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(preset.name)
+                                        .font(MiniBoxTheme.fontRowTitle)
+                                    Text("#\(preset.channel)")
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(TickerTheme.accent)
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(TickerTheme.accent.opacity(0.13)))
+                                }
+
+                                Text(preset.urlString)
+                                    .font(MiniBoxTheme.fontMonoCaption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+
+                            Spacer(minLength: 6)
+
+                            if alreadyAdded {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 11))
+                                    Text("Added")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                .foregroundStyle(MiniBoxTheme.signalGreen)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(MiniBoxTheme.signalGreen.opacity(0.12)))
+                            } else {
+                                MiniAppActionButton(
+                                    "+ Add",
+                                    variant: .secondary,
+                                    size: .compact
+                                ) {
+                                    let added = store.addFeed(preset)
+                                    Task { @MainActor in
+                                        await feedPoller.refreshFeed(added)
+                                    }
+                                    ToastHUD.shared.show(
+                                        title: "Subscribed · \(added.name)",
+                                        subtitle: "Fetching live items into #\(added.channel)…",
+                                        symbolName: "dot.radiowaves.up.forward",
+                                        accent: TickerTheme.accent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Feeds — Custom Feed Form
+
+    private var customFeedFormSection: some View {
+        let canSubscribe = !draftFeedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            isValidFeedURL(draftFeedURL)
+
+        return VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Add Custom RSS / Atom Feed")
+
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        TextField("Feed Name (e.g. Tech News)", text: $draftFeedName)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12))
+                            .frame(width: 175)
+
+                        TextField("https://example.com/feed.xml", text: $draftFeedURL)
+                            .textFieldStyle(.roundedBorder)
+                            .font(MiniBoxTheme.fontMonoCaption)
+                            .onSubmit {
+                                if canSubscribe { submitCustomFeed() }
+                            }
+                    }
+
+                    HStack(spacing: 10) {
+                        HStack(spacing: 4) {
+                            Text("CHANNEL")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            TextField("news", text: $draftFeedChannel)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .frame(width: 110)
+                        }
+
+                        HStack(spacing: 5) {
+                            Text("REFRESH")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Picker("", selection: $draftFeedRefreshMinutes) {
+                                Text("10m").tag(10)
+                                Text("15m").tag(15)
+                                Text("30m").tag(30)
+                                Text("60m").tag(60)
+                            }
+                            .labelsHidden()
+                            .frame(width: 78)
+                        }
+
+                        Spacer()
+
+                        MiniAppActionButton(
+                            "Subscribe & Fetch",
+                            symbolName: "dot.radiowaves.up.forward",
+                            variant: .primary,
+                            size: .compact,
+                            isDisabled: !canSubscribe
+                        ) {
+                            submitCustomFeed()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Feeds — Subscribed Feeds List
+
+    private var subscribedFeedsSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Subscribed Feeds", count: store.feeds.count) {
+                HStack(spacing: 8) {
+                    if let lastRefresh = feedPoller.lastRefreshAt {
+                        Text("Updated \(shortRelativeAge(from: lastRefresh))")
+                            .font(MiniBoxTheme.fontMonoCaption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if feedPoller.isRefreshing {
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Refreshing…")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(MiniBoxTheme.subtleFill))
+                    } else {
+                        MiniAppActionButton(
+                            "Refresh All Feeds",
+                            symbolName: "arrow.clockwise",
+                            variant: .secondary,
+                            size: .compact,
+                            isDisabled: store.feeds.isEmpty
+                        ) {
+                            Task { @MainActor in
+                                await feedPoller.refreshAllFeeds()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if store.feeds.isEmpty {
+                MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 18) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "newspaper")
+                            .font(.system(size: 20, weight: .light))
+                            .foregroundStyle(TickerTheme.accent.opacity(0.85))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("No RSS or Atom feeds subscribed yet")
+                                .font(MiniBoxTheme.fontRowTitle)
+                            Text("Pick a 1-click starter preset above or paste any RSS / Atom URL to stream live headlines into your HUD.")
+                                .font(MiniBoxTheme.fontRowSubtitle)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(store.feeds) { feed in
+                        subscribedFeedRow(feed)
+                    }
+                }
+            }
+        }
+    }
+
+    private func subscribedFeedRow(_ feed: TickerFeedSubscription) -> some View {
+        MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
+            HStack(spacing: 10) {
+                Toggle("", isOn: Binding(
+                    get: { feed.isEnabled },
+                    set: { _ in store.toggleFeed(id: feed.id) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(feed.name)
+                            .font(MiniBoxTheme.fontRowTitle)
+                            .foregroundStyle(feed.isEnabled ? .primary : .secondary)
+
+                        Text("#\(feed.channel)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(TickerTheme.accent)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(TickerTheme.accent.opacity(0.13)))
+
+                        Text("every \(feed.refreshMinutes)m")
+                            .font(MiniBoxTheme.fontMonoCaption)
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    Text(feed.urlString)
+                        .font(MiniBoxTheme.fontMonoCaption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let error = feed.lastError, !error.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9.5))
+                            Text(error)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(MiniBoxTheme.signalRed)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(MiniBoxTheme.signalRed.opacity(0.12)))
+                    } else if let fetched = feed.lastFetchedAt {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(MiniBoxTheme.signalGreen)
+                                .frame(width: 5.5, height: 5.5)
+                            Text("\(feed.lastItemCount) items · fetched \(shortRelativeAge(from: fetched))")
+                                .font(MiniBoxTheme.fontMonoCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Waiting for first fetch…")
+                            .font(MiniBoxTheme.fontMonoCaption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 4) {
+                    MiniAppIconButton(
+                        symbolName: "arrow.clockwise",
+                        help: "Refresh \(feed.name) now",
+                        size: 24,
+                        isDisabled: feedPoller.isRefreshing
+                    ) {
+                        Task { @MainActor in
+                            await feedPoller.refreshFeed(feed)
+                        }
+                    }
+
+                    MiniAppIconButton(
+                        symbolName: "trash",
+                        help: "Remove feed",
+                        size: 24,
+                        tint: MiniBoxTheme.signalRed
+                    ) {
+                        store.removeFeed(id: feed.id)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Feeds — Channel Mute Controls
+
+    private var channelMuteControlsSection: some View {
+        VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
+            MiniAppSectionHeader("Channel Mute Controls", count: store.distinctChannels.count)
+
+            if store.distinctChannels.isEmpty {
+                MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14) {
+                    Text("Channels appear here automatically when headlines or RSS feeds arrive.")
+                        .font(MiniBoxTheme.fontRowSubtitle)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
+                    VStack(spacing: 8) {
+                        ForEach(Array(store.distinctChannels.enumerated()), id: \.element) { idx, channel in
+                            if idx > 0 {
+                                hairline
+                            }
+                            let isMuted = config.isChannelMuted(channel)
+                            HStack(spacing: 10) {
+                                Image(systemName: isMuted ? "bell.slash.fill" : "number")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(isMuted ? MiniBoxTheme.signalAmber : TickerTheme.accent)
+                                    .frame(width: 16)
+
+                                Text("#\(channel)")
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(isMuted ? .secondary : .primary)
+
+                                Text("\(store.itemCount(inChannel: channel)) items")
+                                    .font(MiniBoxTheme.fontMonoCaption)
+                                    .foregroundStyle(.secondary)
+
+                                Spacer()
+
+                                Text(isMuted ? "Muted on HUD" : "Visible on HUD")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(isMuted ? MiniBoxTheme.signalAmber : .secondary)
+
+                                Toggle("", isOn: Binding(
+                                    get: { !isMuted },
+                                    set: { showOnHUD in
+                                        config.setChannelMuted(channel, muted: !showOnHUD)
+                                    }
+                                ))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 4: MCP & Agents
 
     private var mcpOverviewSection: some View {
         VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
@@ -410,14 +1515,14 @@ public struct TickerMainView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(server.status.summaryText)
                                 .font(MiniBoxTheme.fontRowTitle)
-                            Text("Streamable HTTP MCP (`POST /mcp`) + REST webhook (`POST /api/items`) — \(server.requestCount) total requests")
+                            Text("Streamable HTTP MCP (POST /mcp) + REST webhook (POST /api/items) — \(server.requestCount) total requests")
                                 .font(MiniBoxTheme.fontMonoCaption)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
                     }
 
-                    Rectangle().fill(MiniBoxTheme.hairline).frame(height: 1)
+                    hairline
 
                     HStack(spacing: 14) {
                         Toggle("Allow External Network (0.0.0.0)", isOn: Binding(
@@ -483,7 +1588,7 @@ public struct TickerMainView: View {
                         .padding(10)
                         .background(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM).fill(MiniBoxTheme.subtleFill))
 
-                    Text("Webhook / curl test:")
+                    Text("Webhook / curl test (supports details, channel & dedupe_key):")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
 
@@ -500,67 +1605,150 @@ public struct TickerMainView: View {
 
     private var mcpToolsReferenceSection: some View {
         VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
-            MiniAppSectionHeader("Exposed MCP Tools", count: 6)
+            MiniAppSectionHeader("Exposed MCP Tools", count: 9)
 
             MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 12) {
                 VStack(alignment: .leading, spacing: 8) {
-                    toolRow("ticker_post", "Post headline (text, source, priority, url, ttl_minutes, pinned)")
-                    toolRow("ticker_list", "List active headlines on the board")
-                    toolRow("ticker_dismiss", "Remove a headline by UUID")
-                    toolRow("ticker_clear", "Clear board (optionally keeping pinned items)")
-                    toolRow("ticker_set_visible", "Show or hide the live desktop HUD")
-                    toolRow("ticker_status", "Read HUD status, speed, position, and connected sources")
+                    toolRow("ticker_post", "Post or upsert headline (text, details, source, channel, priority, url, dedupe_key, ttl_minutes, pinned)")
+                    toolRow("ticker_update", "Update an existing item in place by id or dedupe_key (text, details, priority, channel, pinned, is_read)")
+                    toolRow("ticker_list", "List active headlines filtered by channel, source, unread state, or limit")
+                    toolRow("ticker_dismiss", "Remove a headline by UUID or dedupe_key")
+                    toolRow("ticker_clear", "Clear board (optionally keeping pinned items or targeting a channel)")
+                    toolRow("ticker_channels", "List channels with item counts or mute/unmute a channel on the HUD")
+                    toolRow("ticker_subscribe_feed", "Subscribe to, list, or remove live RSS / Atom feeds")
+                    toolRow("ticker_set_visible", "Show or hide the live desktop Ticker HUD overlay")
+                    toolRow("ticker_status", "Read HUD status, theme, motion mode, channels, feeds, and port")
                 }
             }
         }
     }
 
     private func toolRow(_ name: String, _ desc: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .top, spacing: 10) {
             Text(name)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(TickerTheme.accent)
-                .frame(width: 145, alignment: .leading)
+                .frame(width: 162, alignment: .leading)
             Text(desc)
                 .font(MiniBoxTheme.fontRowSubtitle)
                 .foregroundStyle(.secondary)
-            Spacer()
+            Spacer(minLength: 0)
         }
     }
 
     // MARK: - Helpers
 
+    private var hairline: some View {
+        Rectangle()
+            .fill(MiniBoxTheme.hairline)
+            .frame(height: 1)
+    }
+
     private func submitPost() {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let cleanedDetails = draftDetails.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedChannel = TickerItem.normalizeChannel(draftChannel)
         store.post(
             text: trimmed,
+            details: cleanedDetails.isEmpty ? nil : cleanedDetails,
             source: draftSource,
+            channel: cleanedChannel,
             priority: draftPriority,
             urlString: draftURL.isEmpty ? nil : draftURL,
             ttlMinutes: draftTTLMinutes > 0 ? draftTTLMinutes : nil,
             pinned: draftPinned
         )
         draftText = ""
+        draftDetails = ""
         draftURL = ""
         if !config.isHUDVisible {
             onToggleHUD()
         }
     }
 
-    private func compactPill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(selected ? .white : .primary.opacity(0.78))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM - 1, style: .continuous)
-                        .fill(selected ? TickerTheme.accent : MiniBoxTheme.subtleFill)
-                )
+    private func clearReadItems() {
+        let readIDs = store.activeItems.filter(\.isRead).map(\.id)
+        for id in readIDs {
+            store.dismiss(id: id)
         }
-        .buttonStyle(.plain)
+    }
+
+    private func sendItemToDigest(_ item: TickerItem) {
+        var parts: [String] = ["[\(item.source) · #\(item.channel)] \(item.text)"]
+        if let details = item.details {
+            parts.append(details)
+        }
+        if let urlStr = item.urlString {
+            parts.append(urlStr)
+        }
+        let payload = TextDigestPayload(
+            text: parts.joined(separator: "\n\n"),
+            sourceName: "Ticker · \(item.source)"
+        )
+        if MiniBoxHandoff.shared.sendTextForDigest(payload) {
+            ToastHUD.shared.show(
+                title: "Sent to Digest",
+                subtitle: item.text,
+                symbolName: "text.book.closed.fill",
+                accent: MiniBoxTheme.signalGreen
+            )
+        } else {
+            ToastHUD.shared.show(
+                title: "Digest Unavailable",
+                subtitle: "Enable the Digest mini-app to queue headlines.",
+                symbolName: "exclamationmark.triangle.fill",
+                accent: MiniBoxTheme.signalAmber
+            )
+        }
+    }
+
+    private func isValidFeedURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              url.host != nil else {
+            return false
+        }
+        return true
+    }
+
+    private func submitCustomFeed() {
+        let trimmedName = draftFeedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = draftFeedURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, isValidFeedURL(trimmedURL) else { return }
+
+        let subscription = TickerFeedSubscription(
+            name: trimmedName,
+            urlString: trimmedURL,
+            channel: draftFeedChannel.isEmpty ? "news" : draftFeedChannel,
+            refreshMinutes: draftFeedRefreshMinutes
+        )
+        let added = store.addFeed(subscription)
+        draftFeedName = ""
+        draftFeedURL = ""
+
+        Task { @MainActor in
+            await feedPoller.refreshFeed(added)
+        }
+
+        ToastHUD.shared.show(
+            title: "Feed Subscribed",
+            subtitle: "Fetching \(added.name) into #\(added.channel)…",
+            symbolName: "dot.radiowaves.up.forward",
+            accent: TickerTheme.accent
+        )
+    }
+
+    private func shortRelativeAge(from date: Date) -> String {
+        let seconds = max(0, Int(Date().timeIntervalSince(date)))
+        if seconds < 45 { return "just now" }
+        let mins = seconds / 60
+        if mins < 60 { return "\(mins)m ago" }
+        let hours = mins / 60
+        if hours < 24 { return "\(hours)h ago" }
+        return "\(hours / 24)d ago"
     }
 
     private func copyText(_ text: String, toastTitle: String) {

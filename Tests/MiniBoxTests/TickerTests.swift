@@ -1,3 +1,4 @@
+import AppKit
 import Carbon.HIToolbox
 import Foundation
 import MiniBoxCore
@@ -213,6 +214,482 @@ struct TickerTests {
         // Incomplete body returns nil until remaining bytes arrive
         let partial = "POST /mcp HTTP/1.1\r\nContent-Length: 50\r\n\r\n{\"short\":true}"
         #expect(TickerMCPServer.tryParseHTTPRequest(from: Data(partial.utf8)) == nil)
+    }
+
+    @Test("TickerStore & MCP v2 support dedupeKey upsert, ticker_update, ticker_dismiss by dedupe_key, and REST v2 routes")
+    @MainActor
+    func dedupeUpsertUpdateDismissAndRESTv2() throws {
+        let suiteName = "com.tiago.minibox.ticker.v2.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-v2-\(UUID().uuidString).json")
+        let feedsURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-v2-feeds-\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+            try? FileManager.default.removeItem(at: feedsURL)
+        }
+
+        let config = TickerConfigStore(defaults: defaults)
+        let store = TickerStore(storageURL: tempURL, feedsStorageURL: feedsURL)
+        let handler = TickerMCPHandler(store: store, config: config)
+
+        // 1. Direct store.postWithOutcome upsert by dedupeKey
+        let first = try #require(store.postWithOutcome(
+            text: "Build #101 running",
+            details: "Compiling Swift 6 targets",
+            source: "CI",
+            channel: "Deploys",
+            priority: .normal,
+            dedupeKey: "build-101",
+            symbolName: "hammer"
+        ))
+        #expect(first.wasUpdated == false)
+        #expect(first.item.channel == "deploys")
+        #expect(first.item.symbolName == "hammer")
+
+        let second = try #require(store.postWithOutcome(
+            text: "Build #101 green",
+            details: "All 42 unit tests passed",
+            source: "CI",
+            channel: "deploys",
+            priority: .urgent,
+            dedupeKey: "build-101"
+        ))
+        #expect(second.wasUpdated == true)
+        #expect(second.item.id == first.item.id)
+        #expect(second.item.text == "Build #101 green")
+        #expect(second.item.details == "All 42 unit tests passed")
+        #expect(second.item.priority == .urgent)
+        #expect(store.activeItems.count == 1)
+
+        // 2. MCP tools/list exposes v2 tools
+        let listToolsResp = handler.handle(try makeJSONRequest(method: "POST", path: "/mcp", body: [
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/list"
+        ]))
+        let listToolsJSON = try #require(JSONSerialization.jsonObject(with: listToolsResp.body) as? [String: Any])
+        let listToolsResult = try #require(listToolsJSON["result"] as? [String: Any])
+        let tools = try #require(listToolsResult["tools"] as? [[String: Any]])
+        let toolNames = Set(tools.compactMap { $0["name"] as? String })
+        #expect(toolNames.contains("ticker_update"))
+        #expect(toolNames.contains("ticker_channels"))
+        #expect(toolNames.contains("ticker_subscribe_feed"))
+
+        // 3. MCP ticker_post creates then upserts in place with dedupe_key
+        let mcpPost1 = try callMCPTool(handler: handler, id: 11, name: "ticker_post", arguments: [
+            "text": "Deploy #412 canary at 25%",
+            "details": "Zero 5xx on us-east-1",
+            "source": "Claude",
+            "channel": "deploys",
+            "dedupe_key": "deploy-412",
+            "symbol": "shippingbox"
+        ])
+        #expect(mcpPost1.isError == false)
+        #expect(mcpPost1.payload["posted"] as? Bool == true)
+        #expect(mcpPost1.payload["updated"] as? Bool == false)
+
+        let mcpPost2 = try callMCPTool(handler: handler, id: 12, name: "ticker_post", arguments: [
+            "text": "Deploy #412 live at 100%",
+            "details": "Canary complete — p99 down 38%",
+            "source": "Claude",
+            "channel": "deploys",
+            "priority": "breaking",
+            "dedupe_key": "deploy-412"
+        ])
+        #expect(mcpPost2.isError == false)
+        #expect(mcpPost2.payload["updated"] as? Bool == true)
+        #expect(store.activeItems.count == 2)
+
+        // 4. MCP ticker_update mutates existing item by dedupe_key
+        let mcpUpdate = try callMCPTool(handler: handler, id: 13, name: "ticker_update", arguments: [
+            "dedupe_key": "deploy-412",
+            "text": "Deploy #412 verified",
+            "pinned": true,
+            "read": true
+        ])
+        #expect(mcpUpdate.isError == false)
+        let updatedDict = try #require(mcpUpdate.payload["item"] as? [String: Any])
+        #expect(updatedDict["text"] as? String == "Deploy #412 verified")
+        #expect(updatedDict["pinned"] as? Bool == true)
+        #expect(updatedDict["read"] as? Bool == true)
+        #expect(updatedDict["priority"] as? String == "breaking")
+
+        // Missing item returns isError == true
+        let missingUpdate = try callMCPTool(handler: handler, id: 14, name: "ticker_update", arguments: [
+            "dedupe_key": "nonexistent-key",
+            "text": "Should fail"
+        ])
+        #expect(missingUpdate.isError == true)
+
+        // 5. MCP ticker_dismiss removes by dedupe_key
+        let mcpDismiss = try callMCPTool(handler: handler, id: 15, name: "ticker_dismiss", arguments: [
+            "dedupe_key": "deploy-412"
+        ])
+        #expect(mcpDismiss.isError == false)
+        #expect(mcpDismiss.payload["dismissed"] as? Bool == true)
+        #expect(store.activeItems.count == 1)
+
+        // 6. REST POST /api/items upsert & PATCH /api/items/<id>
+        let restPost1 = handler.handle(try makeJSONRequest(method: "POST", path: "/api/items", body: [
+            "text": "BTC alert",
+            "details": "Spot crossed target",
+            "channel": "market",
+            "dedupe_key": "btc-spot",
+            "symbol": "chart.line.uptrend.xyaxis"
+        ]))
+        #expect(restPost1.statusCode == 201)
+        let restPost1JSON = try #require(JSONSerialization.jsonObject(with: restPost1.body) as? [String: Any])
+        #expect(restPost1JSON["updated"] as? Bool == false)
+        let restItem = try #require(restPost1JSON["item"] as? [String: Any])
+        let restItemID = try #require(restItem["id"] as? String)
+
+        let restPost2 = handler.handle(try makeJSONRequest(method: "POST", path: "/api/items", body: [
+            "text": "BTC alert updated",
+            "channel": "market",
+            "dedupe_key": "btc-spot"
+        ]))
+        #expect(restPost2.statusCode == 200)
+        let restPost2JSON = try #require(JSONSerialization.jsonObject(with: restPost2.body) as? [String: Any])
+        #expect(restPost2JSON["updated"] as? Bool == true)
+
+        let restPatch = handler.handle(try makeJSONRequest(method: "PATCH", path: "/api/items/\(restItemID)", body: [
+            "text": "BTC alert patched",
+            "priority": "urgent",
+            "read": true
+        ]))
+        #expect(restPatch.statusCode == 200)
+        let restPatchJSON = try #require(JSONSerialization.jsonObject(with: restPatch.body) as? [String: Any])
+        let patchedItem = try #require(restPatchJSON["item"] as? [String: Any])
+        #expect(patchedItem["text"] as? String == "BTC alert patched")
+        #expect(patchedItem["priority"] as? String == "urgent")
+        #expect(patchedItem["read"] as? Bool == true)
+
+        // 7. REST GET /api/channels & POST/GET /api/feeds
+        let restChannels = handler.handle(TickerHTTPRequest(method: "GET", path: "/api/channels"))
+        #expect(restChannels.statusCode == 200)
+        let restChannelsJSON = try #require(JSONSerialization.jsonObject(with: restChannels.body) as? [String: Any])
+        let channelsArr = try #require(restChannelsJSON["channels"] as? [[String: Any]])
+        #expect(channelsArr.contains(where: { $0["name"] as? String == "market" }))
+
+        let restAddFeed = handler.handle(try makeJSONRequest(method: "POST", path: "/api/feeds", body: [
+            "name": "Swift.org",
+            "url": "https://www.swift.org/atom.xml",
+            "channel": "swift",
+            "refresh_minutes": 30,
+            "max_items": 4
+        ]))
+        #expect(restAddFeed.statusCode == 201)
+
+        let restGetFeeds = handler.handle(TickerHTTPRequest(method: "GET", path: "/api/feeds"))
+        #expect(restGetFeeds.statusCode == 200)
+        let restFeedsJSON = try #require(JSONSerialization.jsonObject(with: restGetFeeds.body) as? [String: Any])
+        #expect(restFeedsJSON["count"] as? Int == 1)
+    }
+
+    @Test("TickerFeedXMLParser parses RSS 2.0 and Atom feeds, strips HTML tags, decodes entities, and deduplicates")
+    func feedXMLParsingRSSAndAtom() throws {
+        let rssXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Engineering Feed</title>
+            <item>
+              <title>Swift &amp; Foundation &lt;6.0&gt; &quot;Launch&quot;</title>
+              <description><![CDATA[<p>Read the <a href="https://swift.org">release&nbsp;notes</a>.<br/>It&#39;s fast &mdash; zero deps &#x2713;.</p>]]></description>
+              <link>https://swift.org/blog/swift-6</link>
+              <guid>swift-6-launch</guid>
+              <pubDate>Mon, 07 Dec 2026 14:30:00 +0000</pubDate>
+            </item>
+            <item>
+              <title>Duplicate GUID should be dropped</title>
+              <guid>swift-6-launch</guid>
+            </item>
+            <item>
+              <title>Second Headline &apos;Clean&apos;</title>
+              <description>&lt;div&gt;Line one&lt;/div&gt;&lt;div&gt;Line two&lt;/div&gt;</description>
+              <link>https://example.com/second</link>
+              <pubDate>Tue, 08 Dec 2026 09:15:00 GMT</pubDate>
+            </item>
+          </channel>
+        </rss>
+        """
+
+        let rssEntries = TickerFeedXMLParser.parse(data: Data(rssXML.utf8))
+        #expect(rssEntries.count == 2)
+        #expect(rssEntries[0].title == #"Swift & Foundation <6.0> "Launch""#)
+        #expect(rssEntries[0].summary == "Read the release notes. It's fast — zero deps ✓.")
+        #expect(rssEntries[0].link == "https://swift.org/blog/swift-6")
+        #expect(rssEntries[0].guid == "swift-6-launch")
+        #expect(rssEntries[0].publishedAt != nil)
+
+        #expect(rssEntries[1].title == "Second Headline 'Clean'")
+        #expect(rssEntries[1].summary == "Line one Line two")
+        #expect(rssEntries[1].guid == "https://example.com/second")
+        #expect(rssEntries[1].publishedAt != nil)
+
+        let atomXML = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>GitHub Status</title>
+          <entry>
+            <id>tag:githubstatus.com,2026:Incident/901</id>
+            <title>Actions &amp; Pages &#8212; Operational</title>
+            <author><name>Status Bot</name></author>
+            <link rel="self" href="https://www.githubstatus.com/api/901"/>
+            <link rel="alternate" type="text/html" href="https://www.githubstatus.com/incidents/901"/>
+            <updated>2026-12-08T18:45:12Z</updated>
+            <summary type="html">&lt;p&gt;All systems &lt;strong&gt;green&lt;/strong&gt; after &amp;nbsp; recovery.&lt;/p&gt;</summary>
+          </entry>
+          <entry>
+            <id>tag:githubstatus.com,2026:Incident/902</id>
+            <title>Content Fallback Entry</title>
+            <link href="https://www.githubstatus.com/incidents/902"/>
+            <published>2026-12-08T19:00:00.250Z</published>
+            <content type="html"><![CDATA[<ul><li>Edge&nbsp;cache rebuilt</li></ul>]]></content>
+          </entry>
+        </feed>
+        """
+
+        let atomEntries = TickerFeedXMLParser.parse(data: Data(atomXML.utf8))
+        #expect(atomEntries.count == 2)
+        #expect(atomEntries[0].title == "Actions & Pages — Operational")
+        #expect(atomEntries[0].summary == "All systems green after recovery.")
+        #expect(atomEntries[0].link == "https://www.githubstatus.com/incidents/901")
+        #expect(atomEntries[0].guid == "tag:githubstatus.com,2026:Incident/901")
+        #expect(atomEntries[0].publishedAt != nil)
+
+        #expect(atomEntries[1].title == "Content Fallback Entry")
+        #expect(atomEntries[1].summary == "Edge cache rebuilt")
+        #expect(atomEntries[1].link == "https://www.githubstatus.com/incidents/902")
+        #expect(atomEntries[1].publishedAt != nil)
+    }
+
+    @Test("Muted channels, TickerFocusFilter, MCP ticker_channels, channel-scoped clear, and status metadata")
+    @MainActor
+    func mutedChannelsAndFocusFiltering() throws {
+        let suiteName = "com.tiago.minibox.ticker.channels.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-channels-\(UUID().uuidString).json")
+        let feedsURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-channels-feeds-\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+            try? FileManager.default.removeItem(at: feedsURL)
+        }
+
+        let config = TickerConfigStore(defaults: defaults)
+        let store = TickerStore(storageURL: tempURL, feedsStorageURL: feedsURL)
+        let handler = TickerMCPHandler(store: store, config: config)
+
+        let pinnedItem = try #require(store.post(text: "Daily goal", channel: "focus", priority: .normal, pinned: true))
+        let breakingItem = try #require(store.post(text: "Prod incident", channel: "alerts", priority: .breaking))
+        let normalUnread = try #require(store.post(text: "HN story", channel: "tech-news", priority: .normal))
+        let normalRead = try #require(store.post(text: "Old release", channel: "deploys", priority: .normal))
+        store.markRead(id: normalRead.id, isRead: true)
+
+        // Focus filters without muted channels
+        #expect(store.visibleItems(mutedChannels: [], focusFilter: .all).count == 4)
+
+        let breakingAndPinned = store.visibleItems(mutedChannels: [], focusFilter: .breakingAndPinned)
+        #expect(Set(breakingAndPinned.map(\.id)) == Set([pinnedItem.id, breakingItem.id]))
+
+        let unreadOnly = store.visibleItems(mutedChannels: [], focusFilter: .unreadOnly)
+        #expect(Set(unreadOnly.map(\.id)) == Set([pinnedItem.id, breakingItem.id, normalUnread.id]))
+
+        // MCP ticker_channels mute -> filters out muted channel
+        let muteResp = try callMCPTool(handler: handler, id: 20, name: "ticker_channels", arguments: [
+            "action": "mute",
+            "channel": "tech-news"
+        ])
+        #expect(muteResp.isError == false)
+        #expect(muteResp.payload["muted"] as? Bool == true)
+        #expect(config.isChannelMuted("tech-news"))
+
+        let afterMute = store.visibleItems(mutedChannels: config.mutedChannels, focusFilter: .all)
+        #expect(afterMute.count == 3)
+        #expect(!afterMute.contains(where: { $0.id == normalUnread.id }))
+
+        // MCP ticker_channels list reports item count & muted state
+        let listChannelsResp = try callMCPTool(handler: handler, id: 21, name: "ticker_channels", arguments: [
+            "action": "list"
+        ])
+        #expect(listChannelsResp.isError == false)
+        let channels = try #require(listChannelsResp.payload["channels"] as? [[String: Any]])
+        let techChannel = try #require(channels.first(where: { $0["name"] as? String == "tech-news" }))
+        #expect(techChannel["item_count"] as? Int == 1)
+        #expect(techChannel["muted"] as? Bool == true)
+
+        // MCP ticker_list filters by channel
+        let listDeploys = try callMCPTool(handler: handler, id: 22, name: "ticker_list", arguments: [
+            "channel": "deploys"
+        ])
+        #expect(listDeploys.isError == false)
+        #expect(listDeploys.payload["count"] as? Int == 1)
+
+        // MCP ticker_channels unmute restores visibility
+        let unmuteResp = try callMCPTool(handler: handler, id: 23, name: "ticker_channels", arguments: [
+            "action": "unmute",
+            "channel": "tech-news"
+        ])
+        #expect(unmuteResp.isError == false)
+        #expect(unmuteResp.payload["muted"] as? Bool == false)
+        #expect(store.visibleItems(mutedChannels: config.mutedChannels, focusFilter: .all).count == 4)
+
+        // MCP ticker_status includes Studio v2 metadata
+        config.appearanceTheme = .amberTerminal
+        config.displayMode = .calmFade
+        config.focusFilter = .unreadOnly
+        let statusResp = try callMCPTool(handler: handler, id: 24, name: "ticker_status", arguments: [:])
+        #expect(statusResp.isError == false)
+        #expect(statusResp.payload["theme"] as? String == TickerAppearanceTheme.amberTerminal.rawValue)
+        #expect(statusResp.payload["display_mode"] as? String == TickerDisplayMode.calmFade.rawValue)
+        #expect(statusResp.payload["focus_filter"] as? String == TickerFocusFilter.unreadOnly.rawValue)
+        #expect(statusResp.payload["feed_count"] as? Int == 0)
+        let statusChannels = try #require(statusResp.payload["channels"] as? [String])
+        #expect(statusChannels.contains("deploys"))
+
+        // MCP ticker_clear scoped to a single channel preserves other channels
+        let clearChannelResp = try callMCPTool(handler: handler, id: 25, name: "ticker_clear", arguments: [
+            "channel": "deploys"
+        ])
+        #expect(clearChannelResp.isError == false)
+        #expect(clearChannelResp.payload["removed_count"] as? Int == 1)
+        #expect(store.activeItems.count == 3)
+    }
+
+    @Test("MCP ticker_subscribe_feed supports add, list, and remove")
+    @MainActor
+    func mcpSubscribeFeedLifecycle() throws {
+        let suiteName = "com.tiago.minibox.ticker.feeds.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-feeds-board-\(UUID().uuidString).json")
+        let feedsURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-feeds-list-\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+            try? FileManager.default.removeItem(at: feedsURL)
+        }
+
+        let config = TickerConfigStore(defaults: defaults)
+        let store = TickerStore(storageURL: tempURL, feedsStorageURL: feedsURL)
+        let handler = TickerMCPHandler(store: store, config: config)
+
+        // Add feed
+        let addResp = try callMCPTool(handler: handler, id: 30, name: "ticker_subscribe_feed", arguments: [
+            "action": "add",
+            "name": "Hacker News",
+            "url": "https://hnrss.org/frontpage?count=6",
+            "channel": "tech-news",
+            "refresh_minutes": 15,
+            "max_items": 6
+        ])
+        #expect(addResp.isError == false)
+        #expect(addResp.payload["subscribed"] as? Bool == true)
+        #expect(addResp.payload["feed_count"] as? Int == 1)
+        let feedDict = try #require(addResp.payload["feed"] as? [String: Any])
+        let feedID = try #require(feedDict["id"] as? String)
+
+        // List feeds
+        let listResp = try callMCPTool(handler: handler, id: 31, name: "ticker_subscribe_feed", arguments: [
+            "action": "list"
+        ])
+        #expect(listResp.isError == false)
+        #expect(listResp.payload["count"] as? Int == 1)
+        let feedsArr = try #require(listResp.payload["feeds"] as? [[String: Any]])
+        #expect(feedsArr.first?["name"] as? String == "Hacker News")
+
+        // Remove feed
+        let removeResp = try callMCPTool(handler: handler, id: 32, name: "ticker_subscribe_feed", arguments: [
+            "action": "remove",
+            "id": feedID
+        ])
+        #expect(removeResp.isError == false)
+        #expect(removeResp.payload["removed"] as? Bool == true)
+        #expect(removeResp.payload["feed_count"] as? Int == 0)
+        #expect(store.feeds.isEmpty)
+
+        // Removing again fails cleanly
+        let removeMissing = try callMCPTool(handler: handler, id: 33, name: "ticker_subscribe_feed", arguments: [
+            "action": "remove",
+            "id": feedID
+        ])
+        #expect(removeMissing.isError == true)
+    }
+
+    @Test("TickerConfigStore persists Studio appearance, typography, layout, muted channels, and custom frame keys")
+    @MainActor
+    func configStorePersistsStudioAppearanceKeys() throws {
+        let suiteName = "com.tiago.minibox.ticker.studio.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = TickerConfigStore(defaults: defaults)
+        config.appearanceTheme = .frostedLight
+        config.accentSwatch = .sage
+        config.fontStyle = .serif
+        config.fontSize = 14.5
+        config.density = .editorial
+        config.cornerRadius = 18.0
+        config.displayMode = .calmFade
+        config.direction = .leftToRight
+        config.focusFilter = .breakingAndPinned
+        config.setChannelMuted("status", muted: true)
+        config.setChannelMuted("tech-news", muted: true)
+        config.saveCustomFrame(NSRect(x: 120, y: 640, width: 960, height: 44))
+
+        // Reload fresh instance from same UserDefaults suite
+        let reloaded = TickerConfigStore(defaults: defaults)
+        #expect(reloaded.appearanceTheme == .frostedLight)
+        #expect(reloaded.accentSwatch == .sage)
+        #expect(reloaded.fontStyle == .serif)
+        #expect(reloaded.fontSize == 14.5)
+        #expect(reloaded.density == .editorial)
+        #expect(reloaded.cornerRadius == 18.0)
+        #expect(reloaded.displayMode == .calmFade)
+        #expect(reloaded.direction == .leftToRight)
+        #expect(reloaded.focusFilter == .breakingAndPinned)
+        #expect(reloaded.mutedChannels == Set(["status", "tech-news"]))
+        #expect(reloaded.hasCustomFrame == true)
+        #expect(reloaded.customOriginX == 120)
+        #expect(reloaded.customOriginY == 640)
+        #expect(reloaded.customWidth == 960)
+    }
+
+    @MainActor
+    private func callMCPTool(
+        handler: TickerMCPHandler,
+        id: Int,
+        name: String,
+        arguments: [String: Any]
+    ) throws -> (isError: Bool, payload: [String: Any]) {
+        let req = try makeJSONRequest(method: "POST", path: "/mcp", body: [
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": [
+                "name": name,
+                "arguments": arguments
+            ]
+        ])
+        let resp = handler.handle(req)
+        #expect(resp.statusCode == 200)
+        let rpcJSON = try #require(JSONSerialization.jsonObject(with: resp.body) as? [String: Any])
+        let result = try #require(rpcJSON["result"] as? [String: Any])
+        let isError = (result["isError"] as? Bool) ?? false
+        let content = try #require(result["content"] as? [[String: Any]])
+        let text = try #require(content.first?["text"] as? String)
+        let payload = (try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]) ?? ["raw": text]
+        return (isError, payload)
     }
 
     private func makeJSONRequest(

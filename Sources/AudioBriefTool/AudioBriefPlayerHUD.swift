@@ -41,6 +41,12 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
         self.speechEngine = speechEngine
         self.config = config
         super.init()
+        self.speechEngine.onAudioFileSaved = { [weak self] url in
+            guard let self, var record = self.hudState.record else { return }
+            record.audioFilePath = url.path
+            self.hudState.record = record
+            self.config.attachAudioFile(url, toRecordID: record.id)
+        }
     }
 
     public var isVisible: Bool {
@@ -270,6 +276,59 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
         )
     }
 
+    public func copyAudioFile(for record: AudioBriefRecord? = nil) {
+        guard let target = record ?? hudState.record else { return }
+        if let existing = target.audioFileURL {
+            if AudioBriefStorage.copyAudioFileToClipboard(existing) {
+                ToastHUD.shared.show(
+                    title: "Audio MP3 Copied",
+                    subtitle: "Paste with ⌘V in Slack, WhatsApp, or Finder",
+                    symbolName: "waveform.badge.plus",
+                    accent: MiniBoxTheme.signalGreen
+                )
+            }
+            return
+        }
+
+        ToastHUD.shared.show(
+            title: "Exporting Audio MP3…",
+            subtitle: "Generating shareable audio file",
+            symbolName: "waveform",
+            accent: AudioBriefTheme.accent
+        )
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let exported = await self.speechEngine.exportMP3File(
+                for: target.script,
+                language: target.languageCode,
+                existingURL: target.audioFileURL,
+                config: self.config
+            ) {
+                self.config.attachAudioFile(exported, toRecordID: target.id)
+                if var active = self.hudState.record, active.id == target.id {
+                    active.audioFilePath = exported.path
+                    self.hudState.record = active
+                }
+                if AudioBriefStorage.copyAudioFileToClipboard(exported) {
+                    ToastHUD.shared.show(
+                        title: "Audio MP3 Copied",
+                        subtitle: "Paste with ⌘V in Slack, WhatsApp, or Finder",
+                        symbolName: "waveform.badge.plus",
+                        accent: MiniBoxTheme.signalGreen
+                    )
+                }
+            } else {
+                ToastHUD.shared.show(
+                    title: "Could Not Export MP3",
+                    subtitle: "Check Edge Neural (uv) or OpenAI TTS in Settings",
+                    symbolName: "exclamationmark.triangle.fill",
+                    accent: MiniBoxTheme.signalAmber
+                )
+            }
+        }
+    }
+
     public func dismiss() {
         generationTask?.cancel()
         generationTask = nil
@@ -335,6 +394,7 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
             onSelectLanguageMode: { [weak self] mode in self?.selectLanguageMode(mode) },
             onToggleTranscript: { [weak self] in self?.toggleTranscript() },
             onCopyScript: { [weak self] in self?.copyScript() },
+            onCopyAudio: { [weak self] in self?.copyAudioFile() },
             onSpeakFallback: { [weak self] in self?.speakOfflineFallback() },
             onRetry: { [weak self] in self?.retryGeneration() },
             onDismiss: { [weak self] in self?.dismiss() }
@@ -413,6 +473,7 @@ private struct AudioBriefPlayerHUDView: View {
     let onSelectLanguageMode: (AudioBriefLanguageMode) -> Void
     let onToggleTranscript: () -> Void
     let onCopyScript: () -> Void
+    let onCopyAudio: () -> Void
     let onSpeakFallback: () -> Void
     let onRetry: () -> Void
     let onDismiss: () -> Void
@@ -787,10 +848,18 @@ private struct AudioBriefPlayerHUDView: View {
             .buttonStyle(.plain)
             .help("Cycle playback speed (1.0× / 1.2× / 1.4×)")
 
+            // Copy Audio MP3 file (for ⌘V into Slack/WhatsApp/Finder)
+            hudControlButton(
+                symbol: "square.and.arrow.up",
+                tint: state.record?.audioFileURL != nil ? AudioBriefTheme.accent : .white.opacity(0.82),
+                help: "Copy MP3 audio file to clipboard (⌘V in Slack, WhatsApp, Finder)",
+                action: onCopyAudio
+            )
+
             // Copy Script
             hudControlButton(
                 symbol: "doc.on.doc",
-                help: "Copy spoken script",
+                help: "Copy spoken script text",
                 action: onCopyScript
             )
 

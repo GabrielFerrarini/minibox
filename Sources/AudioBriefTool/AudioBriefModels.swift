@@ -345,6 +345,7 @@ public struct AudioBriefRecord: Identifiable, Codable, Equatable, Sendable {
     public let estimatedSeconds: Int
     public let usedFallback: Bool
     public let modelLabel: String?
+    public var audioFilePath: String?
 
     public init(
         id: UUID = UUID(),
@@ -356,7 +357,8 @@ public struct AudioBriefRecord: Identifiable, Codable, Equatable, Sendable {
         languageCode: String,
         estimatedSeconds: Int,
         usedFallback: Bool = false,
-        modelLabel: String? = nil
+        modelLabel: String? = nil,
+        audioFilePath: String? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -369,6 +371,13 @@ public struct AudioBriefRecord: Identifiable, Codable, Equatable, Sendable {
         self.estimatedSeconds = estimatedSeconds
         self.usedFallback = usedFallback
         self.modelLabel = modelLabel
+        self.audioFilePath = audioFilePath
+    }
+
+    public var audioFileURL: URL? {
+        guard let audioFilePath, !audioFilePath.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: audioFilePath)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     public var languageBadge: String {
@@ -620,6 +629,11 @@ public final class AudioBriefConfigStore {
         history = updated
     }
 
+    public func attachAudioFile(_ fileURL: URL, toRecordID id: UUID) {
+        guard let idx = history.firstIndex(where: { $0.id == id }) else { return }
+        history[idx].audioFilePath = fileURL.path
+    }
+
     public func removeBriefing(id: UUID) {
         history.removeAll(where: { $0.id == id })
     }
@@ -648,6 +662,67 @@ public final class AudioBriefConfigStore {
         if let encoded = try? JSONEncoder().encode(history) {
             defaults.set(encoded, forKey: AudioBriefDefaultsKey.history)
         }
+    }
+}
+
+// MARK: - Saved Audio Brief Storage & Clipboard Export
+
+public enum AudioBriefStorage {
+    public static var audioFolderURL: URL {
+        let music = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music", isDirectory: true)
+        return music
+            .appendingPathComponent("MiniBox", isDirectory: true)
+            .appendingPathComponent("AudioBrief", isDirectory: true)
+    }
+
+    /// Saves synthesized audio bytes to `~/Music/MiniBox/AudioBrief/audiobrief-<timestamp>-<lang>.mp3`
+    /// (or custom folder in tests).
+    @discardableResult
+    public static func saveAudioData(
+        _ data: Data,
+        languageCode: String,
+        ext: String = "mp3",
+        directory: URL? = nil
+    ) -> URL? {
+        guard !data.isEmpty else { return nil }
+        let folder = directory ?? audioFolderURL
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let stamp = formatter.string(from: Date())
+            let langSlug = languageCode.lowercased().hasPrefix("pt") ? "ptbr" : "en"
+            let shortID = UUID().uuidString.prefix(4).lowercased()
+            let fileURL = folder.appendingPathComponent("audiobrief-\(stamp)-\(langSlug)-\(shortID).\(ext)")
+            try data.write(to: fileURL, options: .atomic)
+            return fileURL
+        } catch {
+            return nil
+        }
+    }
+
+    /// Copies the audio file URL onto the macOS system clipboard so `⌘V` attaches the real MP3
+    /// directly inside Slack, WhatsApp, Discord, Telegram, Messages, Mail, or Finder.
+    @MainActor
+    @discardableResult
+    public static func copyAudioFileToClipboard(_ fileURL: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return false }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        return pasteboard.writeObjects([fileURL as NSURL])
+    }
+
+    @MainActor
+    public static func openAudioFolder() {
+        try? FileManager.default.createDirectory(at: audioFolderURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(audioFolderURL)
+    }
+
+    @MainActor
+    public static func revealInFinder(_ fileURL: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
     }
 }
 

@@ -51,6 +51,8 @@ public final class SpeechEngine {
     public private(set) var activeProvider: AudioBriefVoiceProvider = .edgeNeural
     public private(set) var activeCharacterRange: NSRange? = nil
     public private(set) var lastFallbackNotice: String? = nil
+    public private(set) var lastAudioFileURL: URL? = nil
+    public var onAudioFileSaved: (@MainActor (URL) -> Void)?
     public var rate: Float = AudioBriefConfigStore.defaultRate
 
     private let synthesizer = AVSpeechSynthesizer()
@@ -208,6 +210,10 @@ public final class SpeechEngine {
                     guard !Task.isCancelled, self.generation == activeGen else { return }
                     self.cachedAudioKey = cacheKey
                     self.cachedAudioData = mp3Data
+                    if let savedURL = AudioBriefStorage.saveAudioData(mp3Data, languageCode: language, ext: "mp3") {
+                        self.lastAudioFileURL = savedURL
+                        self.onAudioFileSaved?(savedURL)
+                    }
                     self.playMP3Data(mp3Data, generation: activeGen)
                 } catch is CancellationError {
                     return
@@ -309,6 +315,54 @@ public final class SpeechEngine {
 
         if restartIfSpeaking && (state == .speaking || state == .paused) {
             restart()
+        }
+    }
+
+    /// Exports (or returns cached) MP3 file URL for a briefing so the user can copy/paste the real audio file.
+    public func exportMP3File(
+        for text: String,
+        language: String,
+        existingURL: URL? = nil,
+        config: AudioBriefConfigStore
+    ) async -> URL? {
+        if let existingURL, FileManager.default.fileExists(atPath: existingURL.path) {
+            return existingURL
+        }
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        // Reuse cached in-memory MP3 if matching current text
+        if cleaned == currentText, let existing = lastAudioFileURL, FileManager.default.fileExists(atPath: existing.path) {
+            return existing
+        }
+
+        let exportProvider: AudioBriefVoiceProvider = (config.voiceProvider == .openAI && config.effectiveOpenAIAPIKey() != nil)
+            ? .openAI
+            : .edgeNeural
+        let voiceID = config.resolvedVoiceID(for: language, provider: exportProvider)
+
+        do {
+            let mp3Data: Data
+            if exportProvider == .openAI, let key = config.effectiveOpenAIAPIKey() {
+                mp3Data = try await NeuralVoiceSynthesizer.shared.synthesizeOpenAI(
+                    text: cleaned,
+                    voiceID: voiceID,
+                    model: config.openAIModel,
+                    apiKey: key
+                )
+            } else {
+                mp3Data = try await NeuralVoiceSynthesizer.shared.synthesizeEdgeNeural(
+                    text: cleaned,
+                    voiceID: voiceID
+                )
+            }
+            let saved = AudioBriefStorage.saveAudioData(mp3Data, languageCode: language, ext: "mp3")
+            if let saved {
+                lastAudioFileURL = saved
+            }
+            return saved
+        } catch {
+            return nil
         }
     }
 
