@@ -33,12 +33,13 @@ struct PrismLongInputTests {
         let xml = """
         <transcript>
           <text start="0.0" dur="3.2">Hello &amp; welcome</text>
-          <text start="62.5" dur="4.0">It&#39;s minute one</text>
+          <text start="62.5" dur="4.0">It&amp;#39;s minute one</text>
         </transcript>
         """
         let parsedXML = PrismYouTubeTranscriptFetcher.parseTimedTextXML(xml)
         #expect(parsedXML.contains("[00:00] Hello & welcome"))
         #expect(parsedXML.contains("[01:02] It's minute one"))
+        #expect(PrismYouTubeTranscriptFetcher.extractInnertubeAPIKey(from: #"{"INNERTUBE_API_KEY":"AIzaTestKey123"}"#) == "AIzaTestKey123")
     }
 
     @Test("PrismSubtitleParser cleans SRT & rolling VTT captions and deduplicates repeated lines")

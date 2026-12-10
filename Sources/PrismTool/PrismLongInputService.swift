@@ -137,7 +137,7 @@ public enum PrismYouTubeTranscriptFetcher {
         }
     }
 
-    // MARK: - Stage 1: Native Swift Watch Page + Caption Track Parser
+    // MARK: - Stage 1: Native Swift Watch Page + Innertube IOS/ANDROID Player + Caption Parser
 
     private static func fetchNative(videoID: String) async throws -> PrismYouTubeTranscript {
         guard let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)") else {
@@ -145,7 +145,7 @@ public enum PrismYouTubeTranscriptFetcher {
         }
 
         var req = URLRequest(url: watchURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
         req.setValue("en-US,en;q=0.9,pt-BR;q=0.8", forHTTPHeaderField: "Accept-Language")
         req.setValue("CONSENT=YES+cb.20210328-17-p0.en+FX+417", forHTTPHeaderField: "Cookie")
 
@@ -155,6 +155,27 @@ public enum PrismYouTubeTranscriptFetcher {
             throw PrismYouTubeError.fetchFailed("HTTP error loading watch page")
         }
 
+        // Primary: YouTube Innertube Player API (IOS client returns reliable non-empty timedtext captions)
+        if let apiKey = extractInnertubeAPIKey(from: html) {
+            let clients: [(name: String, version: String, ua: String)] = [
+                ("IOS", "20.10.4", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)"),
+                ("ANDROID", "20.10.38", "com.google.android.youtube/20.10.38 (Linux; U; Android 14)")
+            ]
+            for client in clients {
+                if let result = try? await fetchViaInnertube(
+                    videoID: videoID,
+                    apiKey: apiKey,
+                    clientName: client.name,
+                    clientVersion: client.version,
+                    userAgent: client.ua,
+                    watchURL: watchURL
+                ) {
+                    return result
+                }
+            }
+        }
+
+        // Fallback: Embedded watch-page ytInitialPlayerResponse
         guard let playerJSON = extractBalancedJSON(in: html, afterMarker: "ytInitialPlayerResponse = ")
             ?? extractBalancedJSON(in: html, afterMarker: "var ytInitialPlayerResponse = "),
               let jsonData = playerJSON.data(using: .utf8),
@@ -162,6 +183,76 @@ public enum PrismYouTubeTranscriptFetcher {
             throw PrismYouTubeError.fetchFailed("Could not locate player metadata")
         }
 
+        return try await fetchCaptionTrack(
+            fromPlayerRoot: root,
+            videoID: videoID,
+            watchURL: watchURL,
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
+        )
+    }
+
+    public static func extractInnertubeAPIKey(from html: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #""INNERTUBE_API_KEY"\s*:\s*"([^"]+)""#) else {
+            return nil
+        }
+        let ns = html as NSString
+        guard let match = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges >= 2 else {
+            return nil
+        }
+        let key = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return key.isEmpty ? nil : key
+    }
+
+    private static func fetchViaInnertube(
+        videoID: String,
+        apiKey: String,
+        clientName: String,
+        clientVersion: String,
+        userAgent: String,
+        watchURL: URL
+    ) async throws -> PrismYouTubeTranscript {
+        guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(apiKey)") else {
+            throw PrismYouTubeError.invalidURL
+        }
+        let payload: [String: Any] = [
+            "videoId": videoID,
+            "context": [
+                "client": [
+                    "clientName": clientName,
+                    "clientVersion": clientVersion,
+                    "hl": "en",
+                    "gl": "US"
+                ]
+            ]
+        ]
+
+        var req = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw PrismYouTubeError.fetchFailed("Innertube \(clientName) returned error")
+        }
+
+        return try await fetchCaptionTrack(
+            fromPlayerRoot: root,
+            videoID: videoID,
+            watchURL: watchURL,
+            userAgent: userAgent
+        )
+    }
+
+    private static func fetchCaptionTrack(
+        fromPlayerRoot root: [String: Any],
+        videoID: String,
+        watchURL: URL,
+        userAgent: String
+    ) async throws -> PrismYouTubeTranscript {
         let details = root["videoDetails"] as? [String: Any]
         let title = (details?["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "YouTube Video \(videoID)"
         let author = details?["author"] as? String
@@ -181,7 +272,28 @@ public enum PrismYouTubeTranscriptFetcher {
         }
         let langCode = bestTrack?["languageCode"] as? String
 
-        // Request JSON3 first (cleanest timestamps & UTF-8), falling back to default XML
+        // 1. Try direct XML timedtext first (IOS Innertube URLs return full XML reliably)
+        var xmlReq = URLRequest(url: baseURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
+        xmlReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        if let (xmlData, xmlResp) = try? await URLSession.shared.data(for: xmlReq),
+           let xmlHTTP = xmlResp as? HTTPURLResponse,
+           (200..<300).contains(xmlHTTP.statusCode),
+           let xmlString = String(data: xmlData, encoding: .utf8) {
+            let parsedXML = parseTimedTextXML(xmlString)
+            if !parsedXML.isEmpty {
+                return PrismYouTubeTranscript(
+                    videoID: videoID,
+                    title: title,
+                    author: author,
+                    durationSeconds: lengthSec,
+                    languageCode: langCode,
+                    transcriptText: parsedXML,
+                    watchURL: watchURL
+                )
+            }
+        }
+
+        // 2. Fallback to fmt=json3
         var json3Components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
         var qItems = json3Components?.queryItems ?? []
         qItems.removeAll { $0.name == "fmt" }
@@ -190,7 +302,7 @@ public enum PrismYouTubeTranscriptFetcher {
 
         if let json3URL = json3Components?.url {
             var capReq = URLRequest(url: json3URL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
-            capReq.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", forHTTPHeaderField: "User-Agent")
+            capReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             if let (capData, capResp) = try? await URLSession.shared.data(for: capReq),
                let capHTTP = capResp as? HTTPURLResponse,
                (200..<300).contains(capHTTP.statusCode),
@@ -208,26 +320,7 @@ public enum PrismYouTubeTranscriptFetcher {
             }
         }
 
-        // XML fallback
-        let (xmlData, xmlResp) = try await URLSession.shared.data(from: baseURL)
-        guard let xmlHTTP = xmlResp as? HTTPURLResponse, (200..<300).contains(xmlHTTP.statusCode),
-              let xmlString = String(data: xmlData, encoding: .utf8) else {
-            throw PrismYouTubeError.noCaptionsAvailable
-        }
-        let parsedXML = parseTimedTextXML(xmlString)
-        guard !parsedXML.isEmpty else {
-            throw PrismYouTubeError.noCaptionsAvailable
-        }
-
-        return PrismYouTubeTranscript(
-            videoID: videoID,
-            title: title,
-            author: author,
-            durationSeconds: lengthSec,
-            languageCode: langCode,
-            transcriptText: parsedXML,
-            watchURL: watchURL
-        )
+        throw PrismYouTubeError.noCaptionsAvailable
     }
 
     private static func pickBestCaptionTrack(_ tracks: [[String: Any]]) -> [String: Any]? {
@@ -444,15 +537,20 @@ public enum PrismYouTubeTranscriptFetcher {
     }
 
     private static func decodeHTMLEntities(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&apos;", with: "'")
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&#x27;", with: "'")
+        // YouTube timedtext XML frequently double-escapes entities (e.g. `It&amp;#39;s`), so decode in two passes.
+        var s = text
+        for _ in 0..<2 {
+            s = s
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#39;", with: "'")
+                .replacingOccurrences(of: "&apos;", with: "'")
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .replacingOccurrences(of: "&#x27;", with: "'")
+        }
+        return s
     }
 }
 
