@@ -167,5 +167,54 @@ struct TickerSecureStreamTests {
         #expect(store.items.count == 1)
         #expect(store.items[0].incidentStatus == .blocked)
         #expect(store.items[0].text == "Attack blocked")
+
+        // Remote stream upsert with pinned:true -> pinned:false must clear isPinned
+        let pinnedFrame = TickerSSEFrame(
+            event: "item",
+            id: "4",
+            data: #"{"dedupe_key":"atk-2","text":"Needs decision","channel":"waf-attacks","priority":"breaking","status":"mitigating","pinned":true}"#
+        )
+        manager.handleSSEFrame(pinnedFrame, streamID: stream.id)
+        #expect(store.items.first(where: { $0.text == "Needs decision" })?.isPinned == true)
+
+        let unpinnedFrame = TickerSSEFrame(
+            event: "item",
+            id: "5",
+            data: #"{"dedupe_key":"atk-2","text":"Approved and blocked","channel":"waf-attacks","priority":"high","status":"blocked","pinned":false}"#
+        )
+        manager.handleSSEFrame(unpinnedFrame, streamID: stream.id)
+        #expect(store.items.first(where: { $0.text == "Approved and blocked" })?.isPinned == false)
+    }
+
+    @Test("TickerSSEByteLineReader preserves blank lines so SSE frames terminate cleanly over live streams")
+    func byteLineReaderPreservesBlankLinesAndSnapshotCursor() {
+        let wire = "id: 10\nevent: item\ndata: {\"text\":\"Live 1\"}\n\n: ping\n\nid: 11\r\nevent: dismiss\r\ndata: {\"dedupe_key\":\"k1\"}\r\n\r\n"
+        var reader = TickerSSEByteLineReader()
+        var parser = TickerSSEParser()
+        var frames: [TickerSSEFrame] = []
+        var heartbeats = 0
+
+        for byte in wire.utf8 {
+            guard let line = reader.feed(byte) else { continue }
+            if line.hasPrefix(":") {
+                heartbeats += 1
+                continue
+            }
+            if let frame = parser.feedLine(line) {
+                frames.append(frame)
+            }
+        }
+
+        #expect(heartbeats == 1)
+        #expect(frames.count == 2)
+        #expect(frames[0].id == "10")
+        #expect(frames[0].event == "item")
+        #expect(frames[1].id == "11")
+        #expect(frames[1].event == "dismiss")
+
+        let snapJSON = Data(#"{"events":[{"dedupe_key":"inc_1","text":"Blocked","channel":"waf-attacks","priority":"high","status":"blocked"}],"cursor":"42"}"#.utf8)
+        let decoded = TickerRemoteStreamManager.decodeSnapshotPayload(from: snapJSON)
+        #expect(decoded.events.count == 1)
+        #expect(decoded.cursor == "42")
     }
 }

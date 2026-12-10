@@ -332,6 +332,43 @@ public struct TickerSSEParser: Sendable {
     }
 }
 
+/// Byte-level UTF-8 SSE line splitter that preserves blank lines (`""`).
+/// `URLSession.AsyncBytes.lines` drops empty lines, which breaks SSE frame termination.
+public struct TickerSSEByteLineReader: Sendable {
+    private var buffer: [UInt8] = []
+    private var sawCR: Bool = false
+    private let maxLineBytes: Int
+
+    public init(maxLineBytes: Int = 512 * 1024) {
+        self.maxLineBytes = maxLineBytes
+    }
+
+    /// Feeds one byte and returns a completed line (without CR/LF), including `""` for blank lines.
+    public mutating func feed(_ byte: UInt8) -> String? {
+        if sawCR {
+            sawCR = false
+            if byte == 0x0A {
+                return nil
+            }
+        }
+        if byte == 0x0A {
+            let line = String(decoding: buffer, as: UTF8.self)
+            buffer.removeAll(keepingCapacity: true)
+            return line
+        }
+        if byte == 0x0D {
+            sawCR = true
+            let line = String(decoding: buffer, as: UTF8.self)
+            buffer.removeAll(keepingCapacity: true)
+            return line
+        }
+        if buffer.count < maxLineBytes {
+            buffer.append(byte)
+        }
+        return nil
+    }
+}
+
 // MARK: - Wire Event Payloads (Safe Strict JSON Decoding)
 
 public struct TickerRemoteEventPayload: Decodable, Equatable, Sendable {
@@ -687,7 +724,8 @@ public final class TickerRemoteStreamManager {
                 if !token.isEmpty {
                     req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 }
-                if let lastID = stream.lastEventID, !lastID.isEmpty {
+                let effectiveLastID = streams.first(where: { $0.id == streamID })?.lastEventID ?? stream.lastEventID
+                if let lastID = effectiveLastID, !lastID.isEmpty {
                     req.setValue(lastID, forHTTPHeaderField: "Last-Event-ID")
                 }
 
@@ -713,8 +751,10 @@ public final class TickerRemoteStreamManager {
                 }
 
                 var parser = TickerSSEParser()
-                for try await line in bytes.lines {
+                var lineReader = TickerSSEByteLineReader()
+                for try await byte in bytes {
                     try Task.checkCancellation()
+                    guard let line = lineReader.feed(byte) else { continue }
                     if line.hasPrefix(":") {
                         lastHeartbeatByStream[streamID] = Date()
                         continue
@@ -762,9 +802,14 @@ public final class TickerRemoteStreamManager {
         }
         guard (200..<300).contains(http.statusCode) else { return }
 
-        let events = Self.decodeEventArray(from: data)
-        for event in events {
+        let snapshot = Self.decodeSnapshotPayload(from: data)
+        for event in snapshot.events {
             ingest(event: event, streamID: stream.id)
+        }
+        if let cursor = snapshot.cursor, !cursor.isEmpty,
+           let idx = streams.firstIndex(where: { $0.id == stream.id }) {
+            streams[idx].lastEventID = cursor
+            save()
         }
     }
 
@@ -980,18 +1025,23 @@ public final class TickerRemoteStreamManager {
         return []
     }
 
-    public nonisolated static func decodeEventArray(from data: Data) -> [TickerRemoteEventPayload] {
+    public nonisolated static func decodeSnapshotPayload(from data: Data) -> (events: [TickerRemoteEventPayload], cursor: String?) {
         struct Wrapper: Decodable {
             let events: [TickerRemoteEventPayload]?
             let items: [TickerRemoteEventPayload]?
+            let cursor: String?
         }
         if let wrapped = try? JSONDecoder().decode(Wrapper.self, from: data) {
-            return wrapped.events ?? wrapped.items ?? []
+            return (wrapped.events ?? wrapped.items ?? [], wrapped.cursor)
         }
         if let direct = try? JSONDecoder().decode([TickerRemoteEventPayload].self, from: data) {
-            return direct
+            return (direct, nil)
         }
-        return []
+        return ([], nil)
+    }
+
+    public nonisolated static func decodeEventArray(from data: Data) -> [TickerRemoteEventPayload] {
+        decodeSnapshotPayload(from: data).events
     }
 
     // MARK: - Persistence (No secrets written to disk)

@@ -1999,7 +1999,11 @@ public final class TickerStore {
             if let streamID { candidate.streamID = streamID }
             if let urlString { candidate.urlString = urlString }
             if let symbolName { candidate.symbolName = symbolName }
-            if pinned { candidate.isPinned = true }
+            if streamID != nil {
+                candidate.isPinned = pinned
+            } else if pinned {
+                candidate.isPinned = true
+            }
 
             // Idempotent upsert: only touch `updatedAt`/`isRead` when substantive content actually changed,
             // so repeated identical RSS polls never resurrect read items or rewrite the board file.
