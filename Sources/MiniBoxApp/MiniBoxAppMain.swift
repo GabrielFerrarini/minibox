@@ -12,6 +12,7 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
     private var statusItem: NSStatusItem?
     private var hubWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var changelogWindow: NSWindow?
     private var standaloneWindows: [String: NSWindow] = [:]
 
     // Retain action callbacks for dynamic NSMenuItems
@@ -145,8 +146,8 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
             menu.addItem(updateItem)
 
             let notesItem = NSMenuItem(
-                title: "View \(release.version.displayTag) Release Notes…",
-                action: #selector(openReleaseNotes),
+                title: "What's New in \(release.version.displayTag)…",
+                action: #selector(showChangelogWindow),
                 keyEquivalent: ""
             )
             notesItem.target = self
@@ -304,6 +305,11 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         checkUpdatesItem.target = self
         checkUpdatesItem.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
         menu.addItem(checkUpdatesItem)
+
+        let changelogItem = NSMenuItem(title: "What's New & Changelog…", action: #selector(showChangelogWindow), keyEquivalent: "")
+        changelogItem.target = self
+        changelogItem.image = NSImage(systemSymbolName: "list.bullet.rectangle", accessibilityDescription: nil)
+        menu.addItem(changelogItem)
 
         menu.addItem(.separator())
 
@@ -507,6 +513,28 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
                 )
             }
 
+            if let score = MiniBoxCommandSearch.matchScore(
+                query: query,
+                title: "What's New & Changelog",
+                subtitle: "View MiniBox release history (installed: \(MiniBoxUpdater.shared.currentVersion.displayTag))",
+                extra: "changelog whats new release notes version history updates"
+            ) {
+                results.append(
+                    MiniBoxSearchResult(
+                        id: "action.shell.changelog",
+                        title: "What's New & Changelog",
+                        subtitle: "Installed version: \(MiniBoxUpdater.shared.currentVersion.displayTag)",
+                        category: .action,
+                        symbolName: "list.bullet.rectangle",
+                        accent: MiniBoxTheme.vermilion,
+                        badge: MiniBoxUpdater.shared.currentVersion.displayTag,
+                        score: score + 3
+                    ) { [weak self] in
+                        self?.showChangelogWindow()
+                    }
+                )
+            }
+
             return results
         }
 
@@ -570,6 +598,7 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
             registry: registry,
             onOpenSettings: { [weak self] in self?.showSettingsWindow() },
             onOpenCommandPalette: { [weak self] in self?.toggleCommandPalette() },
+            onOpenChangelog: { [weak self] in self?.showChangelogWindow() },
             onPopOutTool: { [weak self] app in self?.openStandaloneWindow(for: app) }
         )
 
@@ -619,6 +648,9 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
             },
             onMenuBarStyleChanged: { [weak self] in
                 self?.refreshStatusItemAppearance()
+            },
+            onOpenChangelog: { [weak self] in
+                self?.showChangelogWindow()
             }
         )
 
@@ -673,6 +705,35 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
     }
 
+    @objc func showChangelogWindow() {
+        if let existing = changelogWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            Task { await MiniBoxUpdater.shared.loadChangelog(force: false) }
+            return
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 520),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "What's New — MiniBox \(MiniBoxUpdater.shared.currentVersion.displayTag)"
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 560, height: 440)
+        window.center()
+
+        let view = ChangelogSheetView { [weak window] in
+            window?.close()
+        }
+        window.contentView = NSHostingView(rootView: view)
+
+        self.changelogWindow = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func checkForUpdatesNow() {
         Task {
             await MiniBoxUpdater.shared.checkForUpdates(userInitiated: true)
@@ -702,6 +763,7 @@ final class MiniBoxApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuD
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "MiniBox")
         appMenu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdatesNow), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "What's New & Changelog…", action: #selector(showChangelogWindow), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Command Palette…", action: #selector(toggleCommandPalette), keyEquivalent: "k").target = self
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettingsWindow), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())

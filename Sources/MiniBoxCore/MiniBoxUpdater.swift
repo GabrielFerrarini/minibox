@@ -379,6 +379,176 @@ public enum GitHubReleaseParser {
     }
 }
 
+// MARK: - Zero-Rate-Limit GitHub Releases Atom Feed Parser
+
+public enum GitHubReleasesAtomParser {
+    public static func parseFeed(
+        data: Data,
+        repository: String = MiniBoxUpdater.defaultRepository,
+        preferredArch: String = GitHubReleaseParser.currentArchitecture(),
+        includePrereleases: Bool = false
+    ) -> [MiniBoxReleaseInfo] {
+        let delegate = AtomFeedDelegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+
+        let isoWithFrac = ISO8601DateFormatter()
+        isoWithFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoPlain = ISO8601DateFormatter()
+
+        var releases: [MiniBoxReleaseInfo] = []
+        var seenTags: Set<String> = []
+
+        for entry in delegate.entries {
+            guard let tag = extractTagName(from: entry.linkHref, fallbackID: entry.id) else { continue }
+            guard seenTags.insert(tag).inserted else { continue }
+            guard let version = SemanticVersion(parsing: tag) else { continue }
+            if version.prerelease != nil && !includePrereleases { continue }
+
+            let htmlURL = URL(string: entry.linkHref)
+                ?? URL(string: "https://github.com/\(repository)/releases/tag/\(tag)")!
+            let assetName = "MiniBox-v\(version.description)-macos-\(preferredArch).zip"
+            let downloadURL = URL(string: "https://github.com/\(repository)/releases/download/\(tag)/\(assetName)")
+            let sha256URL = URL(string: "https://github.com/\(repository)/releases/download/\(tag)/\(assetName).sha256")
+
+            let published = isoWithFrac.date(from: entry.updated) ?? isoPlain.date(from: entry.updated)
+            let cleanTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let notes = htmlToReadableMarkdown(entry.contentHTML)
+
+            releases.append(
+                MiniBoxReleaseInfo(
+                    version: version,
+                    tagName: tag,
+                    title: cleanTitle.isEmpty ? "MiniBox \(version.displayTag)" : cleanTitle,
+                    releaseNotes: notes,
+                    htmlURL: htmlURL,
+                    publishedAt: published,
+                    assetName: assetName,
+                    downloadURL: downloadURL,
+                    assetSizeBytes: nil,
+                    sha256URL: sha256URL,
+                    sha256Digest: nil
+                )
+            )
+        }
+
+        return releases.sorted { $0.version > $1.version }
+    }
+
+    private static func extractTagName(from linkHref: String, fallbackID: String) -> String? {
+        if let range = linkHref.range(of: "/releases/tag/") {
+            let tag = String(linkHref[range.upperBound...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .components(separatedBy: "?").first ?? ""
+            if !tag.isEmpty { return tag }
+        }
+        if let last = fallbackID.split(separator: "/").last {
+            let candidate = String(last).trimmingCharacters(in: .whitespacesAndNewlines)
+            if SemanticVersion(parsing: candidate) != nil {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    public static func htmlToReadableMarkdown(_ html: String) -> String {
+        guard !html.isEmpty else { return "" }
+        var text = html
+        // Convert list items & block tags into clean line breaks/bullets
+        text = text.replacingOccurrences(of: #"(?i)<li[^>]*>"#, with: "\n- ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?i)</li>"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?i)</(p|div|h[1-6]|ul|ol)>"#, with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?i)<h[1-6][^>]*>"#, with: "\n", options: .regularExpression)
+        // Strip remaining HTML tags
+        text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        // Decode common HTML entities
+        let entities: [(String, String)] = [
+            ("&amp;", "&"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&quot;", "\""),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+            ("&nbsp;", " ")
+        ]
+        for (entity, replacement) in entities {
+            text = text.replacingOccurrences(of: entity, with: replacement)
+        }
+
+        let cleanedLines = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        return cleanedLines.joined(separator: "\n")
+    }
+
+    private struct RawEntry {
+        var id: String = ""
+        var title: String = ""
+        var updated: String = ""
+        var linkHref: String = ""
+        var contentHTML: String = ""
+    }
+
+    private final class AtomFeedDelegate: NSObject, XMLParserDelegate {
+        var entries: [RawEntry] = []
+        private var currentEntry: RawEntry?
+        private var currentElement: String = ""
+        private var buffer: String = ""
+
+        func parser(
+            _ parser: XMLParser,
+            didStartElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?,
+            attributes attributeDict: [String: String] = [:]
+        ) {
+            currentElement = elementName.lowercased()
+            buffer = ""
+            if currentElement == "entry" {
+                currentEntry = RawEntry()
+            } else if currentElement == "link", currentEntry != nil {
+                if let href = attributeDict["href"], !href.isEmpty {
+                    currentEntry?.linkHref = href
+                }
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if currentEntry != nil {
+                buffer.append(string)
+            }
+        }
+
+        func parser(
+            _ parser: XMLParser,
+            didEndElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?
+        ) {
+            let name = elementName.lowercased()
+            if name == "entry", let entry = currentEntry {
+                entries.append(entry)
+                currentEntry = nil
+            } else if currentEntry != nil {
+                let text = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                switch name {
+                case "id": currentEntry?.id = text
+                case "title": currentEntry?.title = text
+                case "updated": currentEntry?.updated = text
+                case "content": currentEntry?.contentHTML = text
+                default: break
+                }
+            }
+            buffer = ""
+            currentElement = ""
+        }
+    }
+}
+
 // MARK: - Updater Preferences Keys
 
 public enum MiniBoxUpdaterDefaultsKey {
@@ -428,16 +598,22 @@ public final class MiniBoxUpdater {
 
     public nonisolated static let defaultRepository = "tyagow/minibox"
     public nonisolated static let defaultReleasesEndpoint = URL(string: "https://api.github.com/repos/tyagow/minibox/releases/latest")!
+    public nonisolated static let defaultReleasesAtomFeed = URL(string: "https://github.com/tyagow/minibox/releases.atom")!
     public nonisolated static let defaultReleasesPageURL = URL(string: "https://github.com/tyagow/minibox/releases")!
     public nonisolated static let fallbackVersion = SemanticVersion(major: 2, minor: 1, patch: 0)
     public nonisolated static let expectedBundleIdentifier = "com.tiago.minibox"
-    public nonisolated static let backgroundCheckInterval: TimeInterval = 6 * 60 * 60 // 6 hours
+    public nonisolated static let backgroundCheckInterval: TimeInterval = 30 * 60 // 30 minutes
 
     public private(set) var state: MiniBoxUpdateState = .idle {
         didSet {
             onStateDidChange?()
         }
     }
+
+    /// Recent releases loaded from GitHub's zero-rate-limit Atom feed for the in-app Changelog viewer.
+    public private(set) var releaseHistory: [MiniBoxReleaseInfo] = []
+    public private(set) var isLoadingChangelog: Bool = false
+    public private(set) var changelogError: String?
 
     public var autoCheckEnabled: Bool {
         didSet {
@@ -482,6 +658,7 @@ public final class MiniBoxUpdater {
 
     public let currentVersion: SemanticVersion
     public let releasesEndpoint: URL
+    public let releasesAtomFeedURL: URL
 
     private let defaults: UserDefaults
     private var backgroundTask: Task<Void, Never>?
@@ -492,10 +669,12 @@ public final class MiniBoxUpdater {
     public init(
         defaults: UserDefaults = .standard,
         currentVersion: SemanticVersion? = nil,
-        releasesEndpoint: URL = MiniBoxUpdater.defaultReleasesEndpoint
+        releasesEndpoint: URL = MiniBoxUpdater.defaultReleasesEndpoint,
+        releasesAtomFeedURL: URL = MiniBoxUpdater.defaultReleasesAtomFeed
     ) {
         self.defaults = defaults
         self.releasesEndpoint = releasesEndpoint
+        self.releasesAtomFeedURL = releasesAtomFeedURL
 
         defaults.register(defaults: [
             MiniBoxUpdaterDefaultsKey.autoCheckEnabled: true,
@@ -561,49 +740,62 @@ public final class MiniBoxUpdater {
         }
     }
 
-    // MARK: - Check for Updates
+    // MARK: - Changelog & Check for Updates
+
+    /// Loads the full release changelog from GitHub's zero-rate-limit Atom feed.
+    public func loadChangelog(force: Bool = false) async {
+        if !force && !releaseHistory.isEmpty { return }
+        guard !isLoadingChangelog else { return }
+
+        isLoadingChangelog = true
+        changelogError = nil
+        defer { isLoadingChangelog = false }
+
+        do {
+            let releases = try await fetchReleasesFromAtomFeed()
+            if !releases.isEmpty {
+                releaseHistory = releases
+            } else {
+                changelogError = "No published releases found yet."
+            }
+        } catch {
+            changelogError = error.localizedDescription
+        }
+    }
 
     public func checkForUpdates(userInitiated: Bool) async {
         guard !state.isBusy else { return }
         state = .checking
 
-        var request = URLRequest(url: releasesEndpoint, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("MiniBox/\(currentVersion.description) (macOS)", forHTTPHeaderField: "User-Agent")
-
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw MiniBoxUpdaterError.invalidEndpoint
+            // 1. Primary path: GitHub Releases Atom feed (zero API rate limit, includes full changelog history!)
+            let atomReleases = (try? await fetchReleasesFromAtomFeed()) ?? []
+            if !atomReleases.isEmpty {
+                releaseHistory = atomReleases
+            }
+
+            // 2. Enrich with GitHub REST API when available (for exact asset byte size & custom digests);
+            //    gracefully fall back to the zero-rate-limit Atom release if API is rate-limited (HTTP 403/429).
+            var resolvedRelease: MiniBoxReleaseInfo? = atomReleases.first
+            if let apiRelease = try await fetchLatestFromGitHubAPI(fallbackAvailable: resolvedRelease != nil) {
+                resolvedRelease = apiRelease
+                // Merge richer API release notes into history entry if present
+                if let idx = releaseHistory.firstIndex(where: { $0.version == apiRelease.version }) {
+                    releaseHistory[idx] = apiRelease
+                } else {
+                    releaseHistory.insert(apiRelease, at: 0)
+                }
             }
 
             let now = Date()
             lastCheckedAt = now
 
-            if http.statusCode == 404 {
-                // Repository has no published GitHub releases yet.
+            guard let release = resolvedRelease else {
                 state = .upToDate(current: currentVersion, checkedAt: now)
                 if userInitiated {
                     ToastHUD.shared.show(
                         title: "MiniBox \(currentVersion.displayTag) is Up to Date",
                         subtitle: "No newer GitHub releases published yet",
-                        symbolName: "checkmark.circle.fill",
-                        accent: MiniBoxTheme.signalGreen
-                    )
-                }
-                return
-            }
-
-            guard (200..<300).contains(http.statusCode) else {
-                throw MiniBoxUpdaterError.httpError(http.statusCode)
-            }
-
-            guard let release = try GitHubReleaseParser.parseRelease(data: data) else {
-                state = .upToDate(current: currentVersion, checkedAt: now)
-                if userInitiated {
-                    ToastHUD.shared.show(
-                        title: "MiniBox \(currentVersion.displayTag) is Up to Date",
-                        subtitle: "You're running the latest build",
                         symbolName: "checkmark.circle.fill",
                         accent: MiniBoxTheme.signalGreen
                     )
@@ -633,7 +825,6 @@ public final class MiniBoxUpdater {
                     )
                 }
 
-                // Auto-install only when explicitly enabled, on background check, and running as a packaged .app bundle.
                 if !userInitiated && autoInstallEnabled && release.canAutoInstall && Self.isRunningFromAppBundle() {
                     downloadAndInstallUpdate()
                 }
@@ -660,11 +851,54 @@ public final class MiniBoxUpdater {
                     duration: 4.0
                 )
             } else {
-                // Stay quiet on transient offline background checks
                 if case .checking = state {
                     state = .idle
                 }
             }
+        }
+    }
+
+    private func fetchReleasesFromAtomFeed() async throws -> [MiniBoxReleaseInfo] {
+        var request = URLRequest(url: releasesAtomFeedURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 12)
+        request.setValue("application/atom+xml, application/xml, text/xml", forHTTPHeaderField: "Accept")
+        request.setValue("MiniBox/\(currentVersion.description) (macOS)", forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MiniBoxUpdaterError.invalidEndpoint
+        }
+        if http.statusCode == 404 {
+            return []
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MiniBoxUpdaterError.httpError(http.statusCode)
+        }
+        return GitHubReleasesAtomParser.parseFeed(data: data)
+    }
+
+    private func fetchLatestFromGitHubAPI(fallbackAvailable: Bool) async throws -> MiniBoxReleaseInfo? {
+        var request = URLRequest(url: releasesEndpoint, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("MiniBox/\(currentVersion.description) (macOS)", forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                if fallbackAvailable { return nil }
+                throw MiniBoxUpdaterError.invalidEndpoint
+            }
+            if http.statusCode == 404 {
+                return nil
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                // Gracefully ignore 403/429 rate limits when Atom feed already succeeded
+                if fallbackAvailable { return nil }
+                throw MiniBoxUpdaterError.httpError(http.statusCode)
+            }
+            return try GitHubReleaseParser.parseRelease(data: data)
+        } catch {
+            if fallbackAvailable { return nil }
+            throw error
         }
     }
 

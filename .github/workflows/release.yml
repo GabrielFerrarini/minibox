@@ -119,11 +119,28 @@ jobs:
           ZIP_FILE="$(ls dist/MiniBox-v${VERSION}-macos-*.zip | head -n 1)"
           SHA_FILE="${ZIP_FILE}.sha256"
 
+          # Build rich changelog notes (works for both PR merges and direct commits)
+          PREV_TAG="$(git tag -l 'v*' --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+          NOTES_FILE="dist/release-notes.md"
+          {
+            echo "## What's Changed"
+            echo ""
+            if [[ -n "$PREV_TAG" ]]; then
+              git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h)" | head -n 40
+              echo ""
+              echo ""
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+            else
+              git log -n 20 --no-merges --pretty=format:"- %s (%h)"
+              echo ""
+            fi
+          } > "$NOTES_FILE"
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ZIP_FILE" "$SHA_FILE" --clobber
           else
             gh release create "$TAG" "$ZIP_FILE" "$SHA_FILE" \
               --target "${GITHUB_SHA}" \
               --title "MiniBox v${VERSION}" \
-              --generate-notes
+              --notes-file "$NOTES_FILE"
           fi

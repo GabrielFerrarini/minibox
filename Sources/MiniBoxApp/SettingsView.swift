@@ -36,6 +36,7 @@ struct SettingsView: View {
     @Bindable var navigation: SettingsNavigationModel
     let onDockPolicyChanged: (Bool) -> Void
     let onMenuBarStyleChanged: () -> Void
+    let onOpenChangelog: () -> Void
 
     @AppStorage(AppPreferences.showInDockKey) private var showInDock = false
     @AppStorage(AppPreferences.openHubOnLaunchKey) private var openHubOnLaunch = true
@@ -760,13 +761,24 @@ struct SettingsView: View {
     private var softwareUpdatesSection: some View {
         VStack(alignment: .leading, spacing: MiniBoxTheme.spaceSM) {
             MiniAppSectionHeader("Software Updates") {
-                MiniAppActionButton(
-                    "Releases",
-                    symbolName: "arrow.up.right",
-                    variant: .ghost,
-                    size: .compact
-                ) {
-                    updater.openReleasePage()
+                HStack(spacing: 6) {
+                    MiniAppActionButton(
+                        "Changelog",
+                        symbolName: "list.bullet.rectangle",
+                        variant: .ghost,
+                        size: .compact
+                    ) {
+                        onOpenChangelog()
+                    }
+
+                    MiniAppActionButton(
+                        "GitHub",
+                        symbolName: "arrow.up.right",
+                        variant: .ghost,
+                        size: .compact
+                    ) {
+                        updater.openReleasePage()
+                    }
                 }
             }
 
@@ -898,7 +910,7 @@ struct SettingsView: View {
 
                     preferenceToggleRow(
                         title: "Automatically check for updates",
-                        subtitle: "Checks GitHub Releases on launch and every 6 hours in the background",
+                        subtitle: "Checks GitHub Releases on launch and every 30 minutes in the background",
                         isOn: $updater.autoCheckEnabled
                     )
 

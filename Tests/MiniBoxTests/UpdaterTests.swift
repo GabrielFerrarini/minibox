@@ -170,5 +170,43 @@ struct UpdaterTests {
         #expect(reloaded.autoCheckEnabled == false)
         #expect(reloaded.autoInstallEnabled == true)
         #expect(reloaded.skippedVersion == "2.1.1")
+        #expect(MiniBoxUpdater.backgroundCheckInterval == 30 * 60)
+    }
+
+    @Test("GitHubReleasesAtomParser parses zero-rate-limit Atom feed and HTML changelog bullets")
+    func atomFeedParserParsesReleasesAndChangelog() {
+        let atom = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Release notes from minibox</title>
+          <entry>
+            <id>tag:github.com,2008:Repository/1487644938/v2.1.2</id>
+            <updated>2026-12-10T00:30:00Z</updated>
+            <link rel="alternate" type="text/html" href="https://github.com/tyagow/minibox/releases/tag/v2.1.2"/>
+            <title>MiniBox v2.1.2</title>
+            <content type="html">&lt;h2&gt;What&#39;s Changed&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;30-minute auto-update checks&lt;/li&gt;&lt;li&gt;In-app Changelog viewer&lt;/li&gt;&lt;/ul&gt;</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1487644938/v2.1.1</id>
+            <updated>2026-12-10T00:16:08Z</updated>
+            <link rel="alternate" type="text/html" href="https://github.com/tyagow/minibox/releases/tag/v2.1.1"/>
+            <title>MiniBox v2.1.1</title>
+            <content type="html">&lt;p&gt;Live model dropdown&lt;/p&gt;</content>
+          </entry>
+        </feed>
+        """
+
+        let releases = GitHubReleasesAtomParser.parseFeed(
+            data: Data(atom.utf8),
+            preferredArch: "arm64"
+        )
+        #expect(releases.count == 2)
+        #expect(releases[0].version == SemanticVersion(major: 2, minor: 1, patch: 2))
+        #expect(releases[0].assetName == "MiniBox-v2.1.2-macos-arm64.zip")
+        #expect(releases[0].downloadURL?.absoluteString.hasSuffix("/v2.1.2/MiniBox-v2.1.2-macos-arm64.zip") == true)
+        #expect(releases[0].sha256URL?.absoluteString.hasSuffix(".sha256") == true)
+        #expect(releases[0].releaseNotes.contains("- 30-minute auto-update checks"))
+        #expect(releases[0].releaseNotes.contains("- In-app Changelog viewer"))
+        #expect(releases[1].version == SemanticVersion(major: 2, minor: 1, patch: 1))
     }
 }

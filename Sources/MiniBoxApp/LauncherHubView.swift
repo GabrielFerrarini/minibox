@@ -12,6 +12,7 @@ struct LauncherHubView: View {
     let registry: MiniAppRegistry
     let onOpenSettings: () -> Void
     let onOpenCommandPalette: () -> Void
+    let onOpenChangelog: () -> Void
     let onPopOutTool: (any MiniApp) -> Void
 
     @Bindable private var snapShotStorage = SnapShotStorage.shared
@@ -24,6 +25,7 @@ struct LauncherHubView: View {
     @State private var isHoveringPrefs = false
     @State private var isHoveringPermission = false
     @State private var isHoveringUpdatePill = false
+    @State private var isHoveringVersionPill = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -74,11 +76,59 @@ struct LauncherHubView: View {
             // Brand header (clears native macOS traffic lights cleanly)
             HStack(spacing: 10) {
                 MiniBoxLogoMark(size: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("MiniBox")
-                        .font(.system(size: 14, weight: .bold))
-                        .tracking(-0.3)
-                    Text("\(registry.apps.count) \(registry.apps.count == 1 ? "utility" : "utilities") · \(updater.currentVersion.displayTag)")
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("MiniBox")
+                            .font(.system(size: 14, weight: .bold))
+                            .tracking(-0.3)
+
+                        Button {
+                            onOpenChangelog()
+                        } label: {
+                            HStack(spacing: 4) {
+                                if updater.state.availableRelease != nil {
+                                    Circle()
+                                        .fill(MiniBoxTheme.signalGreen)
+                                        .frame(width: 5, height: 5)
+                                }
+                                Text(updater.currentVersion.displayTag)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(
+                                        updater.state.availableRelease != nil
+                                            ? MiniBoxTheme.signalGreen
+                                            : (isHoveringVersionPill ? Color.primary : Color.secondary)
+                                    )
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        updater.state.availableRelease != nil
+                                            ? MiniBoxTheme.signalGreen.opacity(0.14)
+                                            : (isHoveringVersionPill ? MiniBoxTheme.subtleHover : MiniBoxTheme.subtleFill)
+                                    )
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        updater.state.availableRelease != nil
+                                            ? MiniBoxTheme.signalGreen.opacity(0.32)
+                                            : MiniBoxTheme.hairline,
+                                        lineWidth: 0.75
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            withAnimation(MiniBoxTheme.hoverAnimation) {
+                                isHoveringVersionPill = hovering
+                            }
+                        }
+                        .help("MiniBox \(updater.currentVersion.displayTag) — Click to view What's New & Changelog")
+                    }
+
+                    Text("\(registry.apps.count) \(registry.apps.count == 1 ? "utility" : "utilities")")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -358,8 +408,8 @@ struct LauncherHubView: View {
 
                 Spacer(minLength: 8)
 
-                MiniAppActionButton("Notes", variant: .ghost, size: .compact) {
-                    updater.openReleasePage()
+                MiniAppActionButton("Changelog", symbolName: "list.bullet.rectangle", variant: .ghost, size: .compact) {
+                    onOpenChangelog()
                 }
 
                 MiniAppActionButton(
