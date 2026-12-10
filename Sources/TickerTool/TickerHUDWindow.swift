@@ -276,7 +276,7 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         inspectedItemID = item.id
         inspectAnchorX = NSEvent.mouseLocation.x
 
-        let cardWidth: CGFloat = 422
+        let cardWidth = TickerItemInspectView.cardWidth
         let view = TickerItemInspectView(
             itemID: item.id,
             fallbackItem: item,
@@ -293,8 +293,13 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
         )
 
         let hosting = NSHostingView(rootView: view)
+        // Measure the card's natural height at its fixed width, then freeze the hosting view's
+        // sizing so the panel frame (bounded to the screen) stays authoritative. When the card is
+        // capped, its middle content scrolls while the header and action bar stay pinned.
         let fitting = hosting.fittingSize
-        let cardHeight = min(max(fitting.height, 160), 380)
+        hosting.sizingOptions = []
+        let naturalHeight = fitting.height.isFinite ? ceil(fitting.height) : 0
+        let cardHeight = min(max(naturalHeight, 180), maxInspectCardHeight())
         let targetFrame = computeInspectFrame(width: cardWidth, height: cardHeight, anchorX: inspectAnchorX)
 
         let panel = TickerItemInspectPanel(
@@ -343,6 +348,22 @@ public final class TickerHUDController: NSObject, NSWindowDelegate {
             anchorX: inspectAnchorX
         )
         inspect.setFrame(updated, display: true, animate: true)
+    }
+
+    /// Tallest the inspect card may be: whichever side of the HUD it will open on, minus the
+    /// HUD gap and a comfortable screen-edge margin, and never taller than a calm reading height.
+    private func maxInspectCardHeight() -> CGFloat {
+        let hudFrame = hudPanel?.frame ?? computeTargetFrame(for: config.position)
+        let screen = screenFor(frame: hudFrame) ?? activeScreen() ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let spaceAbove = visible.maxY - hudFrame.maxY
+        let spaceBelow = hudFrame.minY - visible.minY
+        let usable = (config.position == .bottom) ? spaceAbove : max(spaceAbove, spaceBelow)
+
+        let edgeAllowance: CGFloat = 8 + 20  // HUD spacing + screen-edge margin
+        let bounded = min(usable - edgeAllowance, visible.height - 24, 660)
+        return max(220, bounded)
     }
 
     private func computeInspectFrame(width: CGFloat, height: CGFloat, anchorX: CGFloat?) -> NSRect {
@@ -882,6 +903,19 @@ private struct TickerHUDPalette {
         case .urgent: return TickerTheme.urgent
         case .normal: return accent
         }
+    }
+
+    /// Bridges the HUD palette into the shared native visual components (KPI tiles, charts, tags)
+    /// so they match every theme — Obsidian Glass, Frosted Light, Amber Terminal, and Adaptive.
+    var visualStyle: TickerVisualStyle {
+        TickerVisualStyle(
+            primaryText: primaryText,
+            secondaryText: secondaryText,
+            tertiaryText: tertiaryText,
+            surface: subtleSurface,
+            hairline: divider,
+            gridline: divider.opacity(0.75)
+        )
     }
 }
 
@@ -1599,6 +1633,10 @@ private struct TickerHeadlineChip: View {
 // MARK: - Rich Floating Inspect Popover Card
 
 private struct TickerItemInspectView: View {
+    /// Fixed card width — the controller sizes the floating panel from this.
+    static let cardWidth: CGFloat = 520
+    private static let horizontalPadding: CGFloat = 20
+
     let itemID: UUID
     let fallbackItem: TickerItem
     @Bindable var store: TickerStore
@@ -1607,6 +1645,9 @@ private struct TickerItemInspectView: View {
     let onClose: () -> Void
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @State private var isCloseHovered = false
+    @State private var isLinkHovered = false
+    @State private var isSendHovered = false
 
     private var liveItem: TickerItem {
         store.items.first(where: { $0.id == itemID }) ?? fallbackItem
@@ -1623,192 +1664,34 @@ private struct TickerItemInspectView: View {
 
     var body: some View {
         let item = liveItem
-        let tint = palette.sourceTint(for: item)
-        let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
-        VStack(alignment: .leading, spacing: 11) {
-            // Top Meta Row
-            HStack(spacing: 6) {
-                Text(item.source.uppercased())
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .tracking(0.55)
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill(tint.opacity(palette.isLight ? 0.13 : 0.17)))
+        VStack(alignment: .leading, spacing: 0) {
+            header(for: item)
+                .padding(.horizontal, Self.horizontalPadding)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
 
-                Text("#\(item.channel)")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.secondaryText)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill(palette.subtleSurface))
-
-                if let priorityLabel = item.priority.badgeLabel {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(tint)
-                            .frame(width: 5, height: 5)
-                        Text(priorityLabel)
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .tracking(0.5)
-                            .foregroundStyle(tint)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill(tint.opacity(palette.isLight ? 0.12 : 0.15)))
-                }
-
-                Spacer(minLength: 4)
-
-                Text(formattedTimestamp(item.updatedAt))
-                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.tertiaryText)
-
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(palette.subtleSurface))
-                }
-                .buttonStyle(.plain)
-                .help("Close (Esc)")
+            // Scrolls only when the card is capped by the screen height; otherwise hugs content.
+            ScrollView(.vertical) {
+                content(for: item)
+                    .padding(.horizontal, Self.horizontalPadding)
+                    .padding(.top, 2)
+                    .padding(.bottom, 18)
             }
-
-            // Full Selectable Headline
-            Text(item.text)
-                .font(.system(size: 13.5, weight: .semibold, design: config.fontStyle.fontDesign))
-                .foregroundStyle(palette.primaryText)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-
-            // Optional Details Body
-            if let details = item.details, !details.isEmpty {
-                ScrollView {
-                    Text(details)
-                        .font(.system(size: 12, weight: .regular, design: config.fontStyle.fontDesign))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-                .frame(maxHeight: 120)
-                .padding(9)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(palette.subtleSurface)
-                )
-            }
-
-            // Optional URL preview strip
-            if let url = item.url {
-                HStack(spacing: 5) {
-                    Image(systemName: "link")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(palette.accent)
-                    Text(url.absoluteString)
-                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
-                        .foregroundStyle(palette.tertiaryText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
+            .scrollBounceBehavior(.basedOnSize)
 
             Rectangle()
                 .fill(palette.divider)
                 .frame(height: 0.75)
 
-            // Primary Action Row
-            HStack(spacing: 6) {
-                // Prominent 1-Click Dismiss
-                inspectActionButton(
-                    title: "Dismiss",
-                    symbol: "xmark.circle.fill",
-                    tint: TickerTheme.breaking,
-                    emphasized: true
-                ) {
-                    onDismissItem(item.id)
-                }
-
-                if let url = item.url {
-                    inspectActionButton(
-                        title: "Open",
-                        symbol: "arrow.up.right",
-                        tint: palette.accent
-                    ) {
-                        NSWorkspace.shared.open(url)
-                        onClose()
-                    }
-                }
-
-                if MiniBoxHandoff.shared.canOpenInPrism {
-                    inspectActionButton(
-                        title: "Prism",
-                        symbol: "diamond.fill",
-                        tint: Color(red: 0.36, green: 0.44, blue: 0.96)
-                    ) {
-                        sendToPrism(item)
-                    }
-                }
-
-                if MiniBoxHandoff.shared.canListenAudioBrief {
-                    inspectIconButton(
-                        symbol: "waveform",
-                        active: false,
-                        help: "Listen as 30s Audio Brief"
-                    ) {
-                        sendToAudioBrief(item)
-                    }
-                }
-
-                inspectActionButton(
-                    title: "Digest",
-                    symbol: "text.quote",
-                    tint: palette.accent
-                ) {
-                    sendToDigest(item)
-                }
-
-                MiniAppEntityShareMenu(
-                    kind: .text,
-                    excludingAppID: "ticker",
-                    compact: true,
-                    darkChrome: !palette.isLight
-                ) {
-                    makeEntity(from: item)
-                }
-
-                Spacer(minLength: 2)
-
-                // Secondary Icon-Toggles: Pin, Read/Unread, Copy
-                inspectIconButton(
-                    symbol: item.isPinned ? "pin.fill" : "pin",
-                    active: item.isPinned,
-                    help: item.isPinned ? "Unpin headline" : "Pin headline"
-                ) {
-                    store.togglePin(id: item.id)
-                }
-
-                inspectIconButton(
-                    symbol: item.isRead ? "envelope.open.fill" : "envelope.badge",
-                    active: !item.isRead,
-                    help: item.isRead ? "Mark as unread" : "Mark as read"
-                ) {
-                    store.markRead(id: item.id, isRead: !item.isRead)
-                }
-
-                inspectIconButton(
-                    symbol: "doc.on.doc",
-                    active: false,
-                    help: "Copy headline"
-                ) {
-                    copyItem(item)
-                }
-            }
+            actionBar(for: item)
+                .padding(.horizontal, Self.horizontalPadding)
+                .padding(.vertical, 12)
+                .background(palette.subtleSurface.opacity(0.55))
         }
-        .padding(14)
-        .frame(width: 422)
+        .frame(width: Self.cardWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(
             ZStack {
                 VisualEffectBackdrop(
@@ -1844,60 +1727,370 @@ private struct TickerItemInspectView: View {
         }
     }
 
-    private func inspectActionButton(
-        title: String,
-        symbol: String,
-        tint: Color,
-        emphasized: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4.5) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+    // MARK: Header — source · #channel · status … timestamp ×
+
+    private func header(for item: TickerItem) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            if item.priority != .normal {
+                Circle()
+                    .fill(palette.sourceTint(for: item))
+                    .frame(width: 6, height: 6)
+                    .help(item.priority.displayName)
             }
-            .foregroundStyle(emphasized ? tint : palette.primaryText)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        emphasized
-                            ? tint.opacity(palette.isLight ? 0.13 : 0.18)
-                            : palette.subtleSurface
+
+            Text(item.source)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.primaryText)
+                .lineLimit(1)
+
+            Text("#\(item.channel)")
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(palette.secondaryText)
+                .lineLimit(1)
+
+            if let status = item.incidentStatus {
+                headerBadge(
+                    text: status.label,
+                    symbol: status.symbolName,
+                    color: status.color
+                )
+            } else if let priorityLabel = item.priority.badgeLabel {
+                headerBadge(
+                    text: priorityLabel,
+                    symbol: nil,
+                    color: palette.sourceTint(for: item)
+                )
+            }
+
+            Spacer(minLength: 10)
+
+            Text(formattedTimestamp(item.updatedAt))
+                .font(.system(size: 11, weight: .regular))
+                .monospacedDigit()
+                .foregroundStyle(palette.tertiaryText)
+                .lineLimit(1)
+                .fixedSize()
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(isCloseHovered ? palette.primaryText : palette.tertiaryText)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        Circle().fill(isCloseHovered ? palette.hoverSurface : Color.clear)
                     )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(
-                        emphasized ? tint.opacity(0.28) : palette.divider,
-                        lineWidth: 0.6
-                    )
-            )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Close (Esc)")
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) { isCloseHovered = hovering }
+            }
         }
-        .buttonStyle(.plain)
     }
 
-    private func inspectIconButton(
-        symbol: String,
-        active: Bool,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(active ? palette.accent : palette.secondaryText)
-                .frame(width: 26, height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(active ? palette.accent.opacity(0.15) : palette.subtleSurface)
+    private func headerBadge(text: String, symbol: String?, color: Color) -> some View {
+        HStack(spacing: 4) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 8.5, weight: .bold))
+            }
+            Text(text)
+                .font(.system(size: 9.5, weight: .bold))
+                .tracking(0.5)
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(color.opacity(palette.isLight ? 0.12 : 0.16)))
+        .fixedSize()
+    }
+
+    // MARK: Body — headline, details, link, visuals
+
+    private func content(for item: TickerItem) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(item.text)
+                .font(.system(size: 15, weight: .semibold, design: config.fontStyle.fontDesign))
+                .foregroundStyle(palette.primaryText)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+
+            if let details = item.details, !details.isEmpty {
+                detailsSurface(details)
+            }
+
+            if let url = item.url {
+                linkPill(url)
+            }
+
+            if let visual = item.visual, visual.hasCompactPreviewContent {
+                TickerCompactVisualPreview(
+                    visual: visual,
+                    accent: palette.sourceTint(for: item),
+                    style: palette.visualStyle
                 )
+            }
+        }
+    }
+
+    private func detailsSurface(_ details: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return ScrollView(.vertical) {
+            Text(details)
+                .font(.system(size: 12.5, weight: .regular, design: config.fontStyle.fontDesign))
+                .foregroundStyle(palette.secondaryText)
+                .lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: 160)
+        .background(shape.fill(palette.subtleSurface))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(palette.divider, lineWidth: 0.75))
+    }
+
+    private func linkPill(_ url: URL) -> some View {
+        let host = url.host(percentEncoded: false) ?? ""
+        var remainder = url.path(percentEncoded: false)
+        if let query = url.query(percentEncoded: false), !query.isEmpty {
+            remainder += "?\(query)"
+        }
+        if remainder == "/" { remainder = "" }
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+
+        return Button {
+            NSWorkspace.shared.open(url)
+            onClose()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "link")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(palette.accent.opacity(palette.isLight ? 0.12 : 0.16))
+                    )
+
+                HStack(spacing: 0) {
+                    Text(host.isEmpty ? url.absoluteString : host)
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    if !host.isEmpty, !remainder.isEmpty {
+                        Text(remainder)
+                            .foregroundStyle(palette.tertiaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .font(.system(size: 11.5, weight: .medium))
+
+                Spacer(minLength: 10)
+
+                HStack(spacing: 4) {
+                    Text("Open")
+                        .font(.system(size: 11, weight: .medium))
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(isLinkHovered ? palette.accent : palette.tertiaryText)
+                .fixedSize()
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
+            .background(shape.fill(isLinkHovered ? palette.hoverSurface : palette.subtleSurface))
+            .overlay(shape.strokeBorder(palette.divider, lineWidth: 0.75))
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .help(help)
+        .help(url.absoluteString)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isLinkHovered = hovering }
+        }
+        .contextMenu {
+            Button("Open Link") {
+                NSWorkspace.shared.open(url)
+                onClose()
+            }
+            Button("Copy Link") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+            }
+        }
+    }
+
+    // MARK: Action Bar — primary handoffs (left) · utilities + dismiss (right)
+
+    private func actionBar(for item: TickerItem) -> some View {
+        HStack(spacing: 8) {
+            if MiniBoxHandoff.shared.canOpenInPrism {
+                Button {
+                    sendToPrism(item)
+                } label: {
+                    pillLabel("Ask Prism", symbol: "diamond.fill")
+                }
+                .buttonStyle(InspectPillButtonStyle(kind: .primary, palette: palette))
+                .help("Explain this headline with Prism")
+            } else if let url = item.url {
+                Button {
+                    NSWorkspace.shared.open(url)
+                    onClose()
+                } label: {
+                    pillLabel("Open Link", symbol: "arrow.up.right")
+                }
+                .buttonStyle(InspectPillButtonStyle(kind: .primary, palette: palette))
+                .help(url.absoluteString)
+            }
+
+            sendToMenu(for: item)
+
+            Spacer(minLength: 12)
+
+            HStack(spacing: 2) {
+                InspectIconButton(
+                    symbol: item.isPinned ? "pin.fill" : "pin",
+                    help: item.isPinned ? "Unpin headline" : "Pin to front",
+                    isActive: item.isPinned,
+                    palette: palette
+                ) {
+                    store.togglePin(id: item.id)
+                }
+
+                InspectIconButton(
+                    symbol: item.isRead ? "envelope.open" : "envelope.badge",
+                    help: item.isRead ? "Mark as unread" : "Mark as read",
+                    isActive: false,
+                    palette: palette
+                ) {
+                    store.markRead(id: item.id, isRead: !item.isRead)
+                }
+
+                InspectIconButton(
+                    symbol: "doc.on.doc",
+                    help: "Copy headline",
+                    isActive: false,
+                    palette: palette
+                ) {
+                    copyItem(item)
+                }
+            }
+
+            Rectangle()
+                .fill(palette.divider)
+                .frame(width: 0.75, height: 18)
+                .padding(.horizontal, 2)
+
+            Button {
+                onDismissItem(item.id)
+            } label: {
+                pillLabel("Dismiss", symbol: "xmark")
+            }
+            .buttonStyle(InspectPillButtonStyle(kind: .destructive, palette: palette))
+            .help("Remove this headline from the Ticker")
+        }
+    }
+
+    private func pillLabel(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    /// Calm "Send To…" menu: Audio Brief + Digest (with their native toasts) first, then any
+    /// other registered MiniBox entity actions — so handoffs never crowd the action bar.
+    private func sendToMenu(for item: TickerItem) -> some View {
+        let handoff = MiniBoxHandoff.shared
+        let extraActions = handoff.actions(for: .text, excludingAppID: "ticker").filter { action in
+            action.id != "prism.open" && action.id != "prism.audiobrief" && action.targetAppID != "digest"
+        }
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+        return Menu {
+            if handoff.canListenAudioBrief {
+                Button {
+                    sendToAudioBrief(item)
+                } label: {
+                    Label("Listen as Audio Brief", systemImage: "waveform")
+                }
+            }
+            Button {
+                sendToDigest(item)
+            } label: {
+                Label("Send to Digest", systemImage: "text.quote")
+            }
+
+            if !extraActions.isEmpty {
+                Divider()
+                ForEach(extraActions) { action in
+                    Button {
+                        dispatch(action, item: item)
+                    } label: {
+                        Label(action.title, systemImage: action.symbolName)
+                    }
+                }
+            }
+
+            if let url = item.url {
+                Divider()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                } label: {
+                    Label("Copy Link", systemImage: "link")
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text("Send To…")
+                    .font(.system(size: 12, weight: .semibold))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(palette.tertiaryText)
+            }
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(palette.primaryText)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(shape.fill(isSendHovered ? palette.hoverSurface : palette.subtleSurface))
+            .overlay(shape.strokeBorder(palette.divider, lineWidth: 0.75))
+            .contentShape(shape)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Send to another MiniBox app")
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isSendHovered = hovering }
+        }
+    }
+
+    private func dispatch(_ action: MiniBoxEntityAction, item: TickerItem) {
+        let dispatched = MiniBoxHandoff.shared.dispatch(entity: makeEntity(from: item), toActionID: action.id)
+        onClose()
+        ToastHUD.shared.show(
+            title: dispatched ? action.title : "\(action.title) Unavailable",
+            subtitle: item.source,
+            symbolName: dispatched ? action.symbolName : "exclamationmark.triangle",
+            accent: dispatched ? palette.accent : TickerTheme.urgent
+        )
     }
 
     private func makeEntity(from item: TickerItem) -> MiniBoxEntity {
@@ -1982,6 +2175,114 @@ private struct TickerItemInspectView: View {
         formatter.dateStyle = .none
         formatter.timeStyle = .short
         return "\(liveItem.shortAgeLabel) · \(formatter.string(from: date))"
+    }
+}
+
+// MARK: - Inspect Card Controls
+
+/// Rounded pill used by the inspect card's action bar (primary / destructive).
+private struct InspectPillButtonStyle: ButtonStyle {
+    enum Kind {
+        case primary
+        case secondary
+        case destructive
+    }
+
+    let kind: Kind
+    let palette: TickerHUDPalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        InspectPillButtonBody(configuration: configuration, kind: kind, palette: palette)
+    }
+}
+
+private struct InspectPillButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let kind: InspectPillButtonStyle.Kind
+    let palette: TickerHUDPalette
+
+    @State private var isHovered = false
+
+    private var foreground: Color {
+        switch kind {
+        case .primary: return .white
+        case .secondary: return palette.primaryText
+        case .destructive: return isHovered ? TickerTheme.breaking : palette.secondaryText
+        }
+    }
+
+    private var fill: Color {
+        switch kind {
+        case .primary:
+            return palette.accent.opacity(configuration.isPressed ? 0.78 : (isHovered ? 1.0 : 0.9))
+        case .secondary:
+            return isHovered ? palette.hoverSurface : palette.subtleSurface
+        case .destructive:
+            return isHovered
+                ? TickerTheme.breaking.opacity(palette.isLight ? 0.11 : 0.17)
+                : palette.subtleSurface
+        }
+    }
+
+    private var stroke: Color {
+        switch kind {
+        case .primary: return Color.white.opacity(palette.isLight ? 0.22 : 0.14)
+        case .secondary: return palette.divider
+        case .destructive: return isHovered ? TickerTheme.breaking.opacity(0.32) : palette.divider
+        }
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        configuration.label
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(shape.fill(fill))
+            .overlay(shape.strokeBorder(stroke, lineWidth: 0.75))
+            .contentShape(shape)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+    }
+}
+
+/// 28×28 hoverable utility icon (Pin, Read/Unread, Copy).
+private struct InspectIconButton: View {
+    let symbol: String
+    let help: String
+    let isActive: Bool
+    let palette: TickerHUDPalette
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(
+                    isActive ? palette.accent : (isHovered ? palette.primaryText : palette.secondaryText)
+                )
+                .frame(width: 28, height: 28)
+                .background(
+                    shape.fill(
+                        isActive
+                            ? palette.accent.opacity(palette.isLight ? 0.12 : 0.16)
+                            : (isHovered ? palette.hoverSurface : Color.clear)
+                    )
+                )
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
+        }
     }
 }
 

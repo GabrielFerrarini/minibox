@@ -157,6 +157,14 @@ public struct TickerMainView: View {
                             symbolName: "newspaper",
                             badge: store.activeItems.isEmpty ? nil : "\(store.activeItems.count)"
                         ),
+                        MiniAppTabItem(
+                            .warRoom,
+                            title: "War Room",
+                            symbolName: "shield.lefthalf.filled",
+                            badge: TickerRemoteStreamManager.shared.connectedStreamCount > 0
+                                ? "\(TickerRemoteStreamManager.shared.connectedStreamCount)"
+                                : nil
+                        ),
                         MiniAppTabItem(.design, title: "Design Studio", symbolName: "paintpalette"),
                         MiniAppTabItem(
                             .feeds,
@@ -188,6 +196,8 @@ public struct TickerMainView: View {
                             composerSection
                             channelAndFocusFilterBar
                             liveQueueSection
+                        case .warRoom:
+                            TickerWarRoomView(store: store, streamManager: .shared)
                         case .design:
                             liveMiniPreviewSection
                             themeAndAccentSection

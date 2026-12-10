@@ -371,6 +371,7 @@ public enum TickerSpeed: String, CaseIterable, Identifiable, Codable, Sendable {
 
 public enum TickerTab: String, CaseIterable, Identifiable, Sendable {
     case board = "Board"
+    case warRoom = "War Room"
     case design = "Design"
     case feeds = "Feeds"
     case agents = "AI Agents"
@@ -869,6 +870,298 @@ public enum TickerInstructionPackBuilder {
     }
 }
 
+// MARK: - Secure War Room Incident Status & Safe Native Visuals
+
+public enum TickerIncidentStatus: String, CaseIterable, Identifiable, Codable, Sendable {
+    case detected
+    case investigating
+    case mitigating
+    case blocked
+    case resolved
+    case advisory
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .detected: return "DETECTED"
+        case .investigating: return "INVESTIGATING"
+        case .mitigating: return "MITIGATING"
+        case .blocked: return "BLOCKED"
+        case .resolved: return "RESOLVED"
+        case .advisory: return "ADVISORY"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .detected: return "exclamationmark.shield.fill"
+        case .investigating: return "magnifyingglass.circle.fill"
+        case .mitigating: return "bolt.shield.fill"
+        case .blocked: return "checkmark.shield.fill"
+        case .resolved: return "checkmark.circle.fill"
+        case .advisory: return "info.circle.fill"
+        }
+    }
+
+    public var color: Color {
+        switch self {
+        case .detected: return Color(red: 0.98, green: 0.28, blue: 0.24)
+        case .investigating: return Color(red: 0.96, green: 0.62, blue: 0.14)
+        case .mitigating: return Color(red: 0.25, green: 0.62, blue: 0.98)
+        case .blocked: return Color(red: 0.16, green: 0.78, blue: 0.48)
+        case .resolved: return Color(red: 0.48, green: 0.54, blue: 0.62)
+        case .advisory: return Color(red: 0.56, green: 0.48, blue: 0.96)
+        }
+    }
+
+    public var isActiveIncident: Bool {
+        switch self {
+        case .detected, .investigating, .mitigating:
+            return true
+        case .blocked, .resolved, .advisory:
+            return false
+        }
+    }
+
+    public static func normalized(from raw: String?) -> TickerIncidentStatus? {
+        guard let raw else { return nil }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "detected", "active", "alert", "attack", "open": return .detected
+        case "investigating", "triage", "analyzing": return .investigating
+        case "mitigating", "defending", "containing": return .mitigating
+        case "blocked", "contained", "mitigated": return .blocked
+        case "resolved", "closed", "clear": return .resolved
+        case "advisory", "intel", "news", "info": return .advisory
+        default: return nil
+        }
+    }
+}
+
+public enum TickerMetricTone: String, Codable, Equatable, Sendable {
+    case normal
+    case good
+    case warning
+    case critical
+
+    public var color: Color {
+        switch self {
+        case .normal: return .primary
+        case .good: return Color(red: 0.16, green: 0.78, blue: 0.48)
+        case .warning: return Color(red: 0.96, green: 0.62, blue: 0.14)
+        case .critical: return Color(red: 0.98, green: 0.28, blue: 0.24)
+        }
+    }
+}
+
+public struct TickerMetricCard: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public var label: String
+    public var value: String
+    public var delta: String?
+    public var tone: TickerMetricTone
+
+    public init(
+        id: String? = nil,
+        label: String,
+        value: String,
+        delta: String? = nil,
+        tone: TickerMetricTone = .normal
+    ) {
+        self.id = id ?? "\(label):\(value)"
+        self.label = label
+        self.value = value
+        self.delta = delta
+        self.tone = tone
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, value, delta, tone
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.label = try c.decode(String.self, forKey: .label)
+        self.value = try c.decode(String.self, forKey: .value)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? "\(label):\(value)"
+        self.delta = try c.decodeIfPresent(String.self, forKey: .delta)
+        self.tone = try c.decodeIfPresent(TickerMetricTone.self, forKey: .tone) ?? .normal
+    }
+}
+
+public enum TickerChartType: String, Codable, Equatable, Sendable {
+    case sparkline
+    case bars
+}
+
+public struct TickerChartPoint: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public var label: String
+    public var value: Double
+
+    public init(id: String? = nil, label: String, value: Double) {
+        self.id = id ?? "\(label):\(value)"
+        self.label = label
+        self.value = value
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, value
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.label = try c.decode(String.self, forKey: .label)
+        self.value = try c.decode(Double.self, forKey: .value)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? "\(label):\(value)"
+    }
+}
+
+public struct TickerChartSeries: Codable, Equatable, Sendable {
+    public var title: String
+    public var unit: String?
+    public var chartType: TickerChartType
+    public var points: [TickerChartPoint]
+    public var threshold: Double?
+
+    public init(
+        title: String,
+        unit: String? = nil,
+        chartType: TickerChartType = .sparkline,
+        points: [TickerChartPoint],
+        threshold: Double? = nil
+    ) {
+        self.title = title
+        self.unit = unit
+        self.chartType = chartType
+        self.points = points
+        self.threshold = threshold
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, unit, chartType, chart_type, points, threshold
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.unit = try c.decodeIfPresent(String.self, forKey: .unit)
+        self.chartType = try c.decodeIfPresent(TickerChartType.self, forKey: .chartType)
+            ?? c.decodeIfPresent(TickerChartType.self, forKey: .chart_type)
+            ?? .sparkline
+        self.points = try c.decodeIfPresent([TickerChartPoint].self, forKey: .points) ?? []
+        self.threshold = try c.decodeIfPresent(Double.self, forKey: .threshold)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(unit, forKey: .unit)
+        try c.encode(chartType, forKey: .chartType)
+        try c.encode(points, forKey: .points)
+        try c.encodeIfPresent(threshold, forKey: .threshold)
+    }
+}
+
+public struct TickerTimelineEntry: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public var timestamp: String
+    public var actor: String
+    public var summary: String
+    public var status: TickerIncidentStatus?
+
+    public init(
+        id: String? = nil,
+        timestamp: String,
+        actor: String,
+        summary: String,
+        status: TickerIncidentStatus? = nil
+    ) {
+        self.id = id ?? "\(timestamp):\(actor):\(summary.prefix(24))"
+        self.timestamp = timestamp
+        self.actor = actor
+        self.summary = summary
+        self.status = status
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, timestamp, actor, summary, status
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp) ?? ""
+        self.actor = try c.decodeIfPresent(String.self, forKey: .actor) ?? "System"
+        self.summary = try c.decode(String.self, forKey: .summary)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? "\(timestamp):\(actor):\(summary.prefix(24))"
+        if let rawStatus = try c.decodeIfPresent(String.self, forKey: .status) {
+            self.status = TickerIncidentStatus.normalized(from: rawStatus)
+        } else {
+            self.status = nil
+        }
+    }
+}
+
+/// Pure structured visual payload rendered natively by SwiftUI (never executes arbitrary remote HTML/JS).
+public struct TickerVisualPayload: Codable, Equatable, Sendable {
+    public var metrics: [TickerMetricCard]
+    public var series: TickerChartSeries?
+    public var timeline: [TickerTimelineEntry]
+    public var tags: [String]
+    public var diagramMermaid: String?
+    public var imageURL: String?
+
+    public init(
+        metrics: [TickerMetricCard] = [],
+        series: TickerChartSeries? = nil,
+        timeline: [TickerTimelineEntry] = [],
+        tags: [String] = [],
+        diagramMermaid: String? = nil,
+        imageURL: String? = nil
+    ) {
+        self.metrics = metrics
+        self.series = series
+        self.timeline = timeline
+        self.tags = tags
+        let trimmedDiagram = diagramMermaid?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.diagramMermaid = (trimmedDiagram?.isEmpty == false) ? trimmedDiagram : nil
+        let trimmedImage = imageURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.imageURL = (trimmedImage?.isEmpty == false) ? trimmedImage : nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case metrics, series, timeline, tags
+        case diagramMermaid, diagram_mermaid
+        case imageURL, image_url
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.metrics = try c.decodeIfPresent([TickerMetricCard].self, forKey: .metrics) ?? []
+        self.series = try c.decodeIfPresent(TickerChartSeries.self, forKey: .series)
+        self.timeline = try c.decodeIfPresent([TickerTimelineEntry].self, forKey: .timeline) ?? []
+        self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        self.diagramMermaid = try c.decodeIfPresent(String.self, forKey: .diagramMermaid)
+            ?? c.decodeIfPresent(String.self, forKey: .diagram_mermaid)
+        self.imageURL = try c.decodeIfPresent(String.self, forKey: .imageURL)
+            ?? c.decodeIfPresent(String.self, forKey: .image_url)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(metrics, forKey: .metrics)
+        try c.encodeIfPresent(series, forKey: .series)
+        try c.encode(timeline, forKey: .timeline)
+        try c.encode(tags, forKey: .tags)
+        try c.encodeIfPresent(diagramMermaid, forKey: .diagramMermaid)
+        try c.encodeIfPresent(imageURL, forKey: .imageURL)
+    }
+
+    public var isEmpty: Bool {
+        metrics.isEmpty && series == nil && timeline.isEmpty && tags.isEmpty && diagramMermaid == nil && imageURL == nil
+    }
+}
+
 // MARK: - Rich News Item Model (Backwards-Compatible Codable)
 
 public struct TickerItem: Identifiable, Codable, Equatable, Sendable {
@@ -879,6 +1172,9 @@ public struct TickerItem: Identifiable, Codable, Equatable, Sendable {
     public var channel: String
     public var category: String?
     public var priority: TickerPriority
+    public var incidentStatus: TickerIncidentStatus?
+    public var visual: TickerVisualPayload?
+    public var streamID: UUID?
     public var urlString: String?
     public var dedupeKey: String?
     public var symbolName: String?
@@ -896,6 +1192,9 @@ public struct TickerItem: Identifiable, Codable, Equatable, Sendable {
         channel: String = "general",
         category: String? = nil,
         priority: TickerPriority = .normal,
+        incidentStatus: TickerIncidentStatus? = nil,
+        visual: TickerVisualPayload? = nil,
+        streamID: UUID? = nil,
         urlString: String? = nil,
         dedupeKey: String? = nil,
         symbolName: String? = nil,
@@ -916,6 +1215,9 @@ public struct TickerItem: Identifiable, Codable, Equatable, Sendable {
         let cleanedCat = category?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.category = (cleanedCat?.isEmpty == false) ? cleanedCat : nil
         self.priority = priority
+        self.incidentStatus = incidentStatus
+        self.visual = (visual?.isEmpty == true) ? nil : visual
+        self.streamID = streamID
         let cleanedURL = urlString?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.urlString = (cleanedURL?.isEmpty == false) ? cleanedURL : nil
         let cleanedKey = dedupeKey?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -930,8 +1232,9 @@ public struct TickerItem: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, details, source, channel, category, priority, urlString
-        case dedupeKey, symbolName, createdAt, updatedAt, expiresAt, isPinned, isRead
+        case id, text, details, source, channel, category, priority
+        case incidentStatus, visual, streamID
+        case urlString, dedupeKey, symbolName, createdAt, updatedAt, expiresAt, isPinned, isRead
     }
 
     public init(from decoder: Decoder) throws {
@@ -943,6 +1246,9 @@ public struct TickerItem: Identifiable, Codable, Equatable, Sendable {
         self.channel = Self.normalizeChannel(try c.decodeIfPresent(String.self, forKey: .channel))
         self.category = try c.decodeIfPresent(String.self, forKey: .category)
         self.priority = try c.decodeIfPresent(TickerPriority.self, forKey: .priority) ?? .normal
+        self.incidentStatus = try c.decodeIfPresent(TickerIncidentStatus.self, forKey: .incidentStatus)
+        self.visual = try c.decodeIfPresent(TickerVisualPayload.self, forKey: .visual)
+        self.streamID = try c.decodeIfPresent(UUID.self, forKey: .streamID)
         self.urlString = try c.decodeIfPresent(String.self, forKey: .urlString)
         self.dedupeKey = try c.decodeIfPresent(String.self, forKey: .dedupeKey)
         self.symbolName = try c.decodeIfPresent(String.self, forKey: .symbolName)
@@ -1003,6 +1309,8 @@ public struct TickerItem: Identifiable, Codable, Equatable, Sendable {
         ]
         if let details { dict["details"] = details }
         if let category { dict["category"] = category }
+        if let incidentStatus { dict["status"] = incidentStatus.rawValue }
+        if let visual, !visual.isEmpty { dict["has_visual"] = true }
         if let urlString { dict["url"] = urlString }
         if let dedupeKey { dict["dedupe_key"] = dedupeKey }
         if let symbolName { dict["symbol"] = symbolName }
@@ -1652,6 +1960,9 @@ public final class TickerStore {
         channel: String = "general",
         category: String? = nil,
         priority: TickerPriority = .normal,
+        incidentStatus: TickerIncidentStatus? = nil,
+        visual: TickerVisualPayload? = nil,
+        streamID: UUID? = nil,
         urlString: String? = nil,
         dedupeKey: String? = nil,
         symbolName: String? = nil,
@@ -1682,6 +1993,9 @@ public final class TickerStore {
             existing.channel = TickerItem.normalizeChannel(channel)
             if let category { existing.category = category }
             existing.priority = priority
+            if let incidentStatus { existing.incidentStatus = incidentStatus }
+            if let visual, !visual.isEmpty { existing.visual = visual }
+            if let streamID { existing.streamID = streamID }
             if let urlString { existing.urlString = urlString }
             if let symbolName { existing.symbolName = symbolName }
             existing.updatedAt = now
@@ -1700,6 +2014,9 @@ public final class TickerStore {
             channel: channel,
             category: category,
             priority: priority,
+            incidentStatus: incidentStatus,
+            visual: visual,
+            streamID: streamID,
             urlString: urlString,
             dedupeKey: cleanedKey,
             symbolName: symbolName,
@@ -1727,6 +2044,9 @@ public final class TickerStore {
         channel: String = "general",
         category: String? = nil,
         priority: TickerPriority = .normal,
+        incidentStatus: TickerIncidentStatus? = nil,
+        visual: TickerVisualPayload? = nil,
+        streamID: UUID? = nil,
         urlString: String? = nil,
         dedupeKey: String? = nil,
         symbolName: String? = nil,
@@ -1740,6 +2060,9 @@ public final class TickerStore {
             channel: channel,
             category: category,
             priority: priority,
+            incidentStatus: incidentStatus,
+            visual: visual,
+            streamID: streamID,
             urlString: urlString,
             dedupeKey: dedupeKey,
             symbolName: symbolName,

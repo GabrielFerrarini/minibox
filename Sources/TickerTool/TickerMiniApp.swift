@@ -83,12 +83,13 @@ public final class TickerMiniApp: MiniApp {
             self?.commandSearchResults(for: query) ?? []
         }
 
-        // Start embedded MCP server & feed poller only when running inside the live macOS app (not headless tests)
+        // Start embedded MCP server, feed poller & secure remote streams only when running inside the live macOS app (not headless tests)
         if startServerAutomatically && NSApp != nil {
             if config.mcpEnabled {
                 mcpServer.start(port: config.mcpPort, allowExternalBind: config.allowExternalBind)
             }
             poller.start()
+            TickerRemoteStreamManager.shared.startAllEnabled()
             if config.isHUDVisible {
                 hud.showHUD()
             }

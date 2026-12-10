@@ -1,0 +1,171 @@
+import Foundation
+import MiniBoxCore
+import Testing
+import TickerTool
+
+private final class InMemoryTokenStore: TickerTokenStoring, @unchecked Sendable {
+    private var storage: [UUID: String] = [:]
+
+    func token(forStreamID id: UUID) -> String? {
+        storage[id]
+    }
+
+    func setToken(_ token: String, forStreamID id: UUID) {
+        storage[id] = token
+    }
+
+    func removeToken(forStreamID id: UUID) {
+        storage.removeValue(forKey: id)
+    }
+}
+
+@Suite("Ticker Closed Secure Streams & War Room Visuals")
+struct TickerSecureStreamTests {
+    @Test("TickerRemoteStreamSecurity enforces HTTPS and allows localhost HTTP only with explicit opt-in")
+    func tlsAndOriginSecurityEnforcement() throws {
+        let httpsURL = try TickerRemoteStreamSecurity.validateBaseURL("https://soc.internal.company.com/minibox-feed/")
+        #expect(httpsURL.absoluteString == "https://soc.internal.company.com/minibox-feed")
+
+        #expect(throws: TickerRemoteStreamSecurity.ValidationError.httpsRequired) {
+            _ = try TickerRemoteStreamSecurity.validateBaseURL("http://127.0.0.1:9000/feed", allowInsecureLocalhost: false)
+        }
+
+        let localAllowed = try TickerRemoteStreamSecurity.validateBaseURL("http://127.0.0.1:9000/feed", allowInsecureLocalhost: true)
+        #expect(localAllowed.host == "127.0.0.1")
+
+        #expect(throws: TickerRemoteStreamSecurity.ValidationError.insecureNonLocalhostHost("soc.example.com")) {
+            _ = try TickerRemoteStreamSecurity.validateBaseURL("http://soc.example.com/feed", allowInsecureLocalhost: true)
+        }
+
+        // Same-origin image token guard prevents leaking Bearer tokens to 3rd-party hosts
+        let sameOriginImg = URL(string: "https://soc.internal.company.com/assets/chart.png")!
+        let thirdPartyImg = URL(string: "https://evil.example.net/pixel.png")!
+        #expect(TickerRemoteStreamSecurity.shouldAttachBearerToken(imageURL: sameOriginImg, streamBaseURL: httpsURL) == true)
+        #expect(TickerRemoteStreamSecurity.shouldAttachBearerToken(imageURL: thirdPartyImg, streamBaseURL: httpsURL) == false)
+    }
+
+    @Test("TickerSSEParser parses multi-line frames, event names, ids, and ignores heartbeat comments")
+    func sseParserHandlesFramesAndComments() {
+        var parser = TickerSSEParser()
+
+        #expect(parser.feedLine(": ping") == nil)
+        #expect(parser.feedLine("id: 42") == nil)
+        #expect(parser.feedLine("event: item") == nil)
+        #expect(parser.feedLine("data: {\"text\":\"Spike\",") == nil)
+        #expect(parser.feedLine("data: \"channel\":\"waf-attacks\"}") == nil)
+
+        let frame = parser.feedLine("")
+        #expect(frame?.id == "42")
+        #expect(frame?.event == "item")
+        #expect(frame?.data == "{\"text\":\"Spike\",\n\"channel\":\"waf-attacks\"}")
+    }
+
+    @Test("TickerRemoteEventPayload & TickerVisualPayload decode full war-room telemetry cleanly")
+    func warRoomPayloadDecodingAndRoundTrip() throws {
+        let json = """
+        {
+          "dedupe_key": "inc-884",
+          "text": "L7 Surge on /api/v1/auth",
+          "details": "WAF mitigating 14.2k req/s",
+          "source": "Edge WAF",
+          "channel": "waf-attacks",
+          "severity": "critical",
+          "status": "mitigating",
+          "pinned": true,
+          "visual": {
+            "metrics": [
+              {"label": "Rate", "value": "14.2k/s", "delta": "+2700%", "tone": "critical"}
+            ],
+            "series": {
+              "title": "Blocked req/s",
+              "unit": "req/s",
+              "chart_type": "bars",
+              "threshold": 5000,
+              "points": [
+                {"label": "-4m", "value": 400},
+                {"label": "now", "value": 14200}
+              ]
+            },
+            "timeline": [
+              {"timestamp": "21:40", "actor": "AI Defense", "summary": "Rule #884 deployed", "status": "mitigating"}
+            ],
+            "tags": ["/api/v1/auth", "WAF-884"],
+            "diagram_mermaid": "flowchart LR\\nA --> B"
+          }
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(TickerRemoteEventPayload.self, from: Data(json.utf8))
+        #expect(decoded.text == "L7 Surge on /api/v1/auth")
+        #expect(decoded.priority == .breaking)
+        #expect(decoded.status == .mitigating)
+        #expect(decoded.dedupeKey == "inc-884")
+        #expect(decoded.visual?.metrics.count == 1)
+        #expect(decoded.visual?.series?.chartType == .bars)
+        #expect(decoded.visual?.series?.points.count == 2)
+        #expect(decoded.visual?.timeline.first?.status == .mitigating)
+        #expect(decoded.visual?.tags == ["/api/v1/auth", "WAF-884"])
+    }
+
+    @Test("TickerRemoteStreamManager enforces opt-in channel filtering and live dedupe_key status transitions")
+    @MainActor
+    func optInChannelFilteringAndLiveUpsert() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-stream-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let store = TickerStore(storageURL: tmpDir.appendingPathComponent("items.json"))
+        let tokenStore = InMemoryTokenStore()
+        let manager = TickerRemoteStreamManager(
+            store: store,
+            tokenStore: tokenStore,
+            storageURL: tmpDir.appendingPathComponent("streams.json")
+        )
+
+        let stream = try manager.addStream(
+            name: "Prod SOC",
+            baseURL: "https://soc.internal.example/feed",
+            subscriberToken: "read-only-secret-token",
+            subscribeAllChannels: false,
+            subscribedChannels: ["waf-attacks", "ai-defense"],
+            minPriority: .normal
+        )
+        manager.disconnect(streamID: stream.id)
+
+        // Token must live in tokenStore and NEVER appear in persisted JSON on disk
+        #expect(tokenStore.token(forStreamID: stream.id) == "read-only-secret-token")
+        let diskJSON = try String(contentsOf: tmpDir.appendingPathComponent("streams.json"), encoding: .utf8)
+        #expect(!diskJSON.contains("read-only-secret-token"))
+
+        // Event on non-opted-in channel ("cve-news") must be ignored
+        let ignoredFrame = TickerSSEFrame(
+            event: "item",
+            id: "1",
+            data: #"{"dedupe_key":"cve-1","text":"Ignored news","channel":"cve-news","priority":"high","status":"advisory"}"#
+        )
+        manager.handleSSEFrame(ignoredFrame, streamID: stream.id)
+        #expect(store.items.isEmpty)
+
+        // Event on opted-in channel ("waf-attacks") is ingested as DETECTED
+        let detectedFrame = TickerSSEFrame(
+            event: "item",
+            id: "2",
+            data: #"{"dedupe_key":"atk-1","text":"Attack detected","channel":"waf-attacks","priority":"breaking","status":"detected"}"#
+        )
+        manager.handleSSEFrame(detectedFrame, streamID: stream.id)
+        #expect(store.items.count == 1)
+        #expect(store.items[0].incidentStatus == .detected)
+
+        // Same dedupe_key transitions live in-place from DETECTED -> BLOCKED without duplicating
+        let blockedFrame = TickerSSEFrame(
+            event: "item",
+            id: "3",
+            data: #"{"dedupe_key":"atk-1","text":"Attack blocked","channel":"waf-attacks","priority":"high","status":"blocked"}"#
+        )
+        manager.handleSSEFrame(blockedFrame, streamID: stream.id)
+        #expect(store.items.count == 1)
+        #expect(store.items[0].incidentStatus == .blocked)
+        #expect(store.items[0].text == "Attack blocked")
+    }
+}

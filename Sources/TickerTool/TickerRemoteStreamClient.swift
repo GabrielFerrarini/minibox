@@ -1,0 +1,1016 @@
+import Foundation
+import MiniBoxCore
+import Observation
+import Security
+
+// MARK: - Remote Stream Models & Security Policy
+
+public struct TickerRemoteChannelInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public var name: String
+    public var description: String?
+    public var category: String?
+    public var activeCount: Int?
+
+    public init(
+        id: String,
+        name: String? = nil,
+        description: String? = nil,
+        category: String? = nil,
+        activeCount: Int? = nil
+    ) {
+        let norm = TickerItem.normalizeChannel(id)
+        self.id = norm
+        self.name = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? norm
+        self.description = description
+        self.category = category
+        self.activeCount = activeCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, description, category
+        case activeCount, active_count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawID = try c.decode(String.self, forKey: .id)
+        let norm = TickerItem.normalizeChannel(rawID)
+        self.id = norm
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? norm
+        self.description = try c.decodeIfPresent(String.self, forKey: .description)
+        self.category = try c.decodeIfPresent(String.self, forKey: .category)
+        self.activeCount = try c.decodeIfPresent(Int.self, forKey: .activeCount)
+            ?? c.decodeIfPresent(Int.self, forKey: .active_count)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(description, forKey: .description)
+        try c.encodeIfPresent(category, forKey: .category)
+        try c.encodeIfPresent(activeCount, forKey: .activeCount)
+    }
+}
+
+public enum TickerStreamConnectionState: Equatable, Sendable {
+    case disconnected
+    case connecting
+    case connected(since: Date)
+    case reconnecting(attempt: Int, lastError: String)
+    case authError(String)
+    case configError(String)
+
+    public var isConnected: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+
+    public var label: String {
+        switch self {
+        case .disconnected: return "Disconnected"
+        case .connecting: return "Connecting…"
+        case .connected: return "Live"
+        case .reconnecting(let attempt, _): return "Reconnecting (#\(attempt))…"
+        case .authError: return "Auth Error"
+        case .configError: return "Invalid URL"
+        }
+    }
+
+    public var detailMessage: String? {
+        switch self {
+        case .reconnecting(_, let err), .authError(let err), .configError(let err):
+            return err
+        default:
+            return nil
+        }
+    }
+}
+
+public struct TickerRemoteStream: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var baseURL: String
+    public var subscribeAllChannels: Bool
+    public var subscribedChannels: [String]
+    public var availableChannels: [TickerRemoteChannelInfo]
+    public var minPriority: TickerPriority
+    public var allowInsecureLocalhost: Bool
+    public var isEnabled: Bool
+    public var lastEventID: String?
+    public var lastConnectedAt: Date?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        baseURL: String,
+        subscribeAllChannels: Bool = true,
+        subscribedChannels: [String] = [],
+        availableChannels: [TickerRemoteChannelInfo] = [],
+        minPriority: TickerPriority = .normal,
+        allowInsecureLocalhost: Bool = false,
+        isEnabled: Bool = true,
+        lastEventID: String? = nil,
+        lastConnectedAt: Date? = nil
+    ) {
+        self.id = id
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        self.subscribeAllChannels = subscribeAllChannels
+        self.subscribedChannels = Array(Set(subscribedChannels.map { TickerItem.normalizeChannel($0) })).sorted()
+        self.availableChannels = availableChannels
+        self.minPriority = minPriority
+        self.allowInsecureLocalhost = allowInsecureLocalhost
+        self.isEnabled = isEnabled
+        self.lastEventID = lastEventID
+        self.lastConnectedAt = lastConnectedAt
+    }
+
+    /// Checks whether an incoming event matches this engineer's opt-in channel + severity filter.
+    public func accepts(channel: String, priority: TickerPriority) -> Bool {
+        guard priority.sortRank <= minPriority.sortRank else { return false }
+        if subscribeAllChannels { return true }
+        let norm = TickerItem.normalizeChannel(channel)
+        return subscribedChannels.contains(norm)
+    }
+
+    public var channelQueryValue: String? {
+        guard !subscribeAllChannels, !subscribedChannels.isEmpty else { return nil }
+        return subscribedChannels.joined(separator: ",")
+    }
+}
+
+// MARK: - Strict Transport & Token Security Helpers
+
+public enum TickerRemoteStreamSecurity {
+    public enum ValidationError: Error, LocalizedError, Equatable, Sendable {
+        case malformedURL
+        case httpsRequired
+        case insecureNonLocalhostHost(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .malformedURL:
+                return "Invalid stream base URL."
+            case .httpsRequired:
+                return "HTTPS is required for private defense streams (enable Localhost Dev only for 127.0.0.1/localhost)."
+            case .insecureNonLocalhostHost(let host):
+                return "Refusing cleartext HTTP to remote host '\(host)'. Use HTTPS."
+            }
+        }
+    }
+
+    public static func validateBaseURL(_ raw: String, allowInsecureLocalhost: Bool = false) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            throw ValidationError.malformedURL
+        }
+
+        if scheme == "https" {
+            return url
+        }
+
+        if scheme == "http" {
+            guard allowInsecureLocalhost else {
+                throw ValidationError.httpsRequired
+            }
+            let allowedLocalHosts: Set<String> = ["127.0.0.1", "localhost", "::1"]
+            guard allowedLocalHosts.contains(host) else {
+                throw ValidationError.insecureNonLocalhostHost(host)
+            }
+            return url
+        }
+
+        throw ValidationError.httpsRequired
+    }
+
+    /// Ensures subscriber Bearer tokens are NEVER attached to third-party image hosts (same scheme + host + port only).
+    public static func shouldAttachBearerToken(imageURL: URL, streamBaseURL: URL) -> Bool {
+        guard imageURL.scheme?.lowercased() == "https" || imageURL.scheme?.lowercased() == streamBaseURL.scheme?.lowercased() else {
+            return false
+        }
+        return imageURL.scheme?.lowercased() == streamBaseURL.scheme?.lowercased()
+            && imageURL.host?.lowercased() == streamBaseURL.host?.lowercased()
+            && imageURL.port == streamBaseURL.port
+    }
+}
+
+// MARK: - Keychain Token Store (Never persists Bearer tokens in plaintext JSON)
+
+public protocol TickerTokenStoring: Sendable {
+    func token(forStreamID id: UUID) -> String?
+    func setToken(_ token: String, forStreamID id: UUID)
+    func removeToken(forStreamID id: UUID)
+}
+
+public final class TickerKeychainTokenStore: TickerTokenStoring, @unchecked Sendable {
+    public static let shared = TickerKeychainTokenStore()
+    private let service = "com.tiago.minibox.ticker.streams"
+
+    public init() {}
+
+    public func token(forStreamID id: UUID) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: id.uuidString,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess,
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8),
+              !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    public func setToken(_ token: String, forStreamID id: UUID) {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        removeToken(forStreamID: id)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }
+
+        let attrs: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: id.uuidString,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: data
+        ]
+        SecItemAdd(attrs as CFDictionary, nil)
+    }
+
+    public func removeToken(forStreamID id: UUID) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: id.uuidString
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+// MARK: - Incremental Server-Sent Events (SSE) Parser
+
+public struct TickerSSEFrame: Equatable, Sendable {
+    public let event: String
+    public let id: String?
+    public let data: String
+
+    public init(event: String = "message", id: String? = nil, data: String) {
+        self.event = event
+        self.id = id
+        self.data = data
+    }
+}
+
+public struct TickerSSEParser: Sendable {
+    private var currentEvent: String = "message"
+    private var currentID: String?
+    private var dataLines: [String] = []
+
+    public init() {}
+
+    /// Feeds one line (without trailing `\n`/`\r`) and emits a complete `TickerSSEFrame` on blank-line boundary.
+    public mutating func feedLine(_ rawLine: String) -> TickerSSEFrame? {
+        let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+
+        if line.isEmpty {
+            guard !dataLines.isEmpty else {
+                currentEvent = "message"
+                return nil
+            }
+            let frame = TickerSSEFrame(
+                event: currentEvent,
+                id: currentID,
+                data: dataLines.joined(separator: "\n")
+            )
+            currentEvent = "message"
+            dataLines.removeAll(keepingCapacity: true)
+            return frame
+        }
+
+        // Comment / heartbeat line (`: ping`)
+        if line.hasPrefix(":") {
+            return nil
+        }
+
+        let field: String
+        let value: String
+        if let colon = line.firstIndex(of: ":") {
+            field = String(line[..<colon])
+            var rest = String(line[line.index(after: colon)...])
+            if rest.hasPrefix(" ") { rest.removeFirst() }
+            value = rest
+        } else {
+            field = line
+            value = ""
+        }
+
+        switch field {
+        case "event":
+            currentEvent = value.isEmpty ? "message" : value
+        case "data":
+            dataLines.append(value)
+        case "id":
+            if !value.contains("\0") {
+                currentID = value
+            }
+        default:
+            break
+        }
+        return nil
+    }
+}
+
+// MARK: - Wire Event Payloads (Safe Strict JSON Decoding)
+
+public struct TickerRemoteEventPayload: Decodable, Equatable, Sendable {
+    public let text: String
+    public let details: String?
+    public let source: String?
+    public let channel: String?
+    public let category: String?
+    public let priority: TickerPriority
+    public let status: TickerIncidentStatus?
+    public let dedupeKey: String?
+    public let urlString: String?
+    public let symbolName: String?
+    public let ttlMinutes: Int?
+    public let pinned: Bool
+    public let visual: TickerVisualPayload?
+
+    private enum CodingKeys: String, CodingKey {
+        case text, title, headline
+        case details, summary, body
+        case source, channel, category
+        case priority, severity
+        case status
+        case dedupeKey, dedupe_key
+        case url, urlString
+        case symbol, symbolName
+        case ttlMinutes, ttl_minutes
+        case pinned
+        case visual
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawText = try c.decodeIfPresent(String.self, forKey: .text)
+            ?? c.decodeIfPresent(String.self, forKey: .title)
+            ?? c.decodeIfPresent(String.self, forKey: .headline)
+            ?? ""
+        self.text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.details = try c.decodeIfPresent(String.self, forKey: .details)
+            ?? c.decodeIfPresent(String.self, forKey: .summary)
+            ?? c.decodeIfPresent(String.self, forKey: .body)
+        self.source = try c.decodeIfPresent(String.self, forKey: .source)
+        self.channel = try c.decodeIfPresent(String.self, forKey: .channel)
+        self.category = try c.decodeIfPresent(String.self, forKey: .category)
+
+        let rawPriority = try c.decodeIfPresent(String.self, forKey: .priority)
+            ?? c.decodeIfPresent(String.self, forKey: .severity)
+        self.priority = Self.mapPriority(rawPriority)
+
+        let rawStatus = try c.decodeIfPresent(String.self, forKey: .status)
+        self.status = TickerIncidentStatus.normalized(from: rawStatus)
+
+        self.dedupeKey = try c.decodeIfPresent(String.self, forKey: .dedupeKey)
+            ?? c.decodeIfPresent(String.self, forKey: .dedupe_key)
+        self.urlString = try c.decodeIfPresent(String.self, forKey: .url)
+            ?? c.decodeIfPresent(String.self, forKey: .urlString)
+        self.symbolName = try c.decodeIfPresent(String.self, forKey: .symbol)
+            ?? c.decodeIfPresent(String.self, forKey: .symbolName)
+        self.ttlMinutes = try c.decodeIfPresent(Int.self, forKey: .ttlMinutes)
+            ?? c.decodeIfPresent(Int.self, forKey: .ttl_minutes)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.visual = try c.decodeIfPresent(TickerVisualPayload.self, forKey: .visual)
+    }
+
+    private static func mapPriority(_ raw: String?) -> TickerPriority {
+        guard let raw else { return .normal }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "breaking", "critical", "sev0", "sev1", "p0", "p1":
+            return .breaking
+        case "urgent", "high", "warning", "warn", "alert", "sev2", "p2":
+            return .urgent
+        default:
+            return .normal
+        }
+    }
+}
+
+public struct TickerRemoteDismissPayload: Decodable, Sendable {
+    public let dedupeKey: String?
+    public let id: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case dedupeKey, dedupe_key, id
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.dedupeKey = try c.decodeIfPresent(String.self, forKey: .dedupeKey)
+            ?? c.decodeIfPresent(String.self, forKey: .dedupe_key)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id)
+    }
+}
+
+// MARK: - Remote Stream Manager (SSE + Snapshot + Opt-In Channels)
+
+@MainActor
+@Observable
+public final class TickerRemoteStreamManager {
+    public static let shared = TickerRemoteStreamManager()
+
+    public private(set) var streams: [TickerRemoteStream] = []
+    public private(set) var connectionStates: [UUID: TickerStreamConnectionState] = [:]
+    public private(set) var lastHeartbeatByStream: [UUID: Date] = [:]
+    public private(set) var receivedCountByStream: [UUID: Int] = [:]
+
+    private let store: TickerStore
+    private let tokenStore: any TickerTokenStoring
+    private let storageURL: URL
+    private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    private var drillTask: Task<Void, Never>?
+
+    public init(
+        store: TickerStore = .shared,
+        tokenStore: any TickerTokenStoring = TickerKeychainTokenStore.shared,
+        storageURL: URL = TickerRemoteStreamManager.defaultStorageURL
+    ) {
+        self.store = store
+        self.tokenStore = tokenStore
+        self.storageURL = storageURL
+        load()
+    }
+
+    public static var defaultStorageURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return appSupport
+            .appendingPathComponent("MiniBox", isDirectory: true)
+            .appendingPathComponent("ticker-remote-streams.json")
+    }
+
+    public var connectedStreamCount: Int {
+        streams.filter { $0.isEnabled && (connectionStates[$0.id]?.isConnected == true) }.count
+    }
+
+    public func connectionState(for streamID: UUID) -> TickerStreamConnectionState {
+        connectionStates[streamID] ?? .disconnected
+    }
+
+    public func hasToken(for streamID: UUID) -> Bool {
+        !(tokenStore.token(forStreamID: streamID)?.isEmpty ?? true)
+    }
+
+    // MARK: - CRUD & Lifecycle
+
+    public func startAllEnabled() {
+        for stream in streams where stream.isEnabled {
+            connect(streamID: stream.id)
+        }
+    }
+
+    public func stopAll() {
+        for (_, task) in activeTasks {
+            task.cancel()
+        }
+        activeTasks.removeAll()
+        for stream in streams {
+            connectionStates[stream.id] = .disconnected
+        }
+    }
+
+    @discardableResult
+    public func addStream(
+        name: String,
+        baseURL: String,
+        subscriberToken: String,
+        subscribeAllChannels: Bool = true,
+        subscribedChannels: [String] = [],
+        minPriority: TickerPriority = .normal,
+        allowInsecureLocalhost: Bool = false
+    ) throws -> TickerRemoteStream {
+        let validatedURL = try TickerRemoteStreamSecurity.validateBaseURL(
+            baseURL,
+            allowInsecureLocalhost: allowInsecureLocalhost
+        )
+        let stream = TickerRemoteStream(
+            name: name.isEmpty ? (validatedURL.host ?? "Defense Stream") : name,
+            baseURL: validatedURL.absoluteString,
+            subscribeAllChannels: subscribeAllChannels,
+            subscribedChannels: subscribedChannels,
+            minPriority: minPriority,
+            allowInsecureLocalhost: allowInsecureLocalhost,
+            isEnabled: true
+        )
+        streams.append(stream)
+        tokenStore.setToken(subscriberToken, forStreamID: stream.id)
+        save()
+        connect(streamID: stream.id)
+        return stream
+    }
+
+    public func updateStream(_ updated: TickerRemoteStream, newToken: String? = nil) throws {
+        _ = try TickerRemoteStreamSecurity.validateBaseURL(
+            updated.baseURL,
+            allowInsecureLocalhost: updated.allowInsecureLocalhost
+        )
+        guard let idx = streams.firstIndex(where: { $0.id == updated.id }) else { return }
+        streams[idx] = updated
+        if let newToken {
+            tokenStore.setToken(newToken, forStreamID: updated.id)
+        }
+        save()
+        if updated.isEnabled {
+            connect(streamID: updated.id)
+        } else {
+            disconnect(streamID: updated.id)
+        }
+    }
+
+    public func setChannelOptIn(streamID: UUID, channel: String, optedIn: Bool) {
+        guard let idx = streams.firstIndex(where: { $0.id == streamID }) else { return }
+        let norm = TickerItem.normalizeChannel(channel)
+        var stream = streams[idx]
+
+        // Transition from "all channels" to explicit opt-in set cleanly when user unchecks a single channel
+        if stream.subscribeAllChannels && !optedIn {
+            stream.subscribeAllChannels = false
+            let allIDs = Set(stream.availableChannels.map(\.id)).union(stream.subscribedChannels)
+            stream.subscribedChannels = allIDs.subtracting([norm]).sorted()
+        } else {
+            var set = Set(stream.subscribedChannels)
+            if optedIn {
+                set.insert(norm)
+            } else {
+                set.remove(norm)
+            }
+            stream.subscribedChannels = set.sorted()
+        }
+
+        streams[idx] = stream
+        save()
+        if stream.isEnabled {
+            connect(streamID: stream.id)
+        }
+    }
+
+    public func removeStream(id: UUID) {
+        disconnect(streamID: id)
+        streams.removeAll { $0.id == id }
+        tokenStore.removeToken(forStreamID: id)
+        connectionStates.removeValue(forKey: id)
+        lastHeartbeatByStream.removeValue(forKey: id)
+        receivedCountByStream.removeValue(forKey: id)
+        save()
+    }
+
+    public func disconnect(streamID: UUID) {
+        activeTasks[streamID]?.cancel()
+        activeTasks.removeValue(forKey: streamID)
+        connectionStates[streamID] = .disconnected
+    }
+
+    public func connect(streamID: UUID) {
+        activeTasks[streamID]?.cancel()
+        guard let stream = streams.first(where: { $0.id == streamID }), stream.isEnabled else {
+            connectionStates[streamID] = .disconnected
+            return
+        }
+
+        do {
+            _ = try TickerRemoteStreamSecurity.validateBaseURL(
+                stream.baseURL,
+                allowInsecureLocalhost: stream.allowInsecureLocalhost
+            )
+        } catch {
+            connectionStates[streamID] = .configError(error.localizedDescription)
+            return
+        }
+
+        connectionStates[streamID] = .connecting
+        activeTasks[streamID] = Task { [weak self] in
+            await self?.runStreamLoop(streamID: streamID)
+        }
+    }
+
+    /// Probes `/channels` on a candidate or existing server to test auth & discover available opt-in categories.
+    public func discoverChannels(
+        baseURL: String,
+        token: String,
+        allowInsecureLocalhost: Bool
+    ) async throws -> [TickerRemoteChannelInfo] {
+        let validBase = try TickerRemoteStreamSecurity.validateBaseURL(
+            baseURL,
+            allowInsecureLocalhost: allowInsecureLocalhost
+        )
+        guard let url = URL(string: "\(validBase.absoluteString)/channels") else {
+            throw TickerRemoteStreamSecurity.ValidationError.malformedURL
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedToken.isEmpty {
+            request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+        }
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw TickerRemoteStreamSecurity.ValidationError.malformedURL
+        }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw NSError(domain: "TickerRemoteStream", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Unauthorized (HTTP \(http.statusCode)) — check your read-only subscriber token."])
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "TickerRemoteStream", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server returned HTTP \(http.statusCode) on /channels"])
+        }
+        return Self.decodeChannelList(from: data)
+    }
+
+    // MARK: - SSE Connection Loop with Exponential Backoff
+
+    private func runStreamLoop(streamID: UUID) async {
+        var attempt = 0
+
+        while !Task.isCancelled {
+            guard let stream = streams.first(where: { $0.id == streamID }), stream.isEnabled else {
+                connectionStates[streamID] = .disconnected
+                return
+            }
+            let token = tokenStore.token(forStreamID: streamID) ?? ""
+
+            do {
+                let validBase = try TickerRemoteStreamSecurity.validateBaseURL(
+                    stream.baseURL,
+                    allowInsecureLocalhost: stream.allowInsecureLocalhost
+                )
+
+                // 1. Discover channels (non-fatal if backend only implements /stream)
+                if let channels = try? await discoverChannels(
+                    baseURL: validBase.absoluteString,
+                    token: token,
+                    allowInsecureLocalhost: stream.allowInsecureLocalhost
+                ), !channels.isEmpty {
+                    if let idx = streams.firstIndex(where: { $0.id == streamID }) {
+                        streams[idx].availableChannels = channels
+                        save()
+                    }
+                }
+
+                // 2. Fetch initial snapshot (/events) before opening live SSE
+                try await fetchInitialSnapshot(stream: stream, baseURL: validBase, token: token)
+
+                // 3. Open live SSE connection (/stream)
+                var components = URLComponents(string: "\(validBase.absoluteString)/stream")
+                if let channelsParam = stream.channelQueryValue {
+                    components?.queryItems = [URLQueryItem(name: "channels", value: channelsParam)]
+                }
+                guard let streamURL = components?.url else {
+                    throw TickerRemoteStreamSecurity.ValidationError.malformedURL
+                }
+
+                var req = URLRequest(url: streamURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3600)
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+                if !token.isEmpty {
+                    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                }
+                if let lastID = stream.lastEventID, !lastID.isEmpty {
+                    req.setValue(lastID, forHTTPHeaderField: "Last-Event-ID")
+                }
+
+                let (bytes, response) = try await URLSession.shared.bytes(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    throw TickerRemoteStreamSecurity.ValidationError.malformedURL
+                }
+
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    connectionStates[streamID] = .authError("HTTP \(http.statusCode) — Subscriber token rejected or revoked.")
+                    return
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    throw NSError(domain: "TickerRemoteStream", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Stream HTTP \(http.statusCode)"])
+                }
+
+                attempt = 0
+                let connectedAt = Date()
+                connectionStates[streamID] = .connected(since: connectedAt)
+                if let idx = streams.firstIndex(where: { $0.id == streamID }) {
+                    streams[idx].lastConnectedAt = connectedAt
+                    save()
+                }
+
+                var parser = TickerSSEParser()
+                for try await line in bytes.lines {
+                    try Task.checkCancellation()
+                    if line.hasPrefix(":") {
+                        lastHeartbeatByStream[streamID] = Date()
+                        continue
+                    }
+                    if let frame = parser.feedLine(line) {
+                        handleSSEFrame(frame, streamID: streamID)
+                    }
+                }
+
+                // Clean EOF from server — reconnect with backoff
+                attempt += 1
+                connectionStates[streamID] = .reconnecting(attempt: attempt, lastError: "Stream closed by server")
+            } catch is CancellationError {
+                connectionStates[streamID] = .disconnected
+                return
+            } catch {
+                attempt += 1
+                connectionStates[streamID] = .reconnecting(attempt: attempt, lastError: error.localizedDescription)
+            }
+
+            let delaySeconds = min(30, Int(pow(2.0, Double(min(attempt, 5)))))
+            try? await Task.sleep(nanoseconds: UInt64(delaySeconds) * 1_000_000_000)
+        }
+    }
+
+    private func fetchInitialSnapshot(stream: TickerRemoteStream, baseURL: URL, token: String) async throws {
+        var components = URLComponents(string: "\(baseURL.absoluteString)/events")
+        var items = [URLQueryItem(name: "limit", value: "30")]
+        if let channelsParam = stream.channelQueryValue {
+            items.append(URLQueryItem(name: "channels", value: channelsParam))
+        }
+        components?.queryItems = items
+        guard let url = components?.url else { return }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { return }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw NSError(domain: "TickerRemoteStream", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode) Unauthorized"])
+        }
+        guard (200..<300).contains(http.statusCode) else { return }
+
+        let events = Self.decodeEventArray(from: data)
+        for event in events {
+            ingest(event: event, streamID: stream.id)
+        }
+    }
+
+    public func handleSSEFrame(_ frame: TickerSSEFrame, streamID: UUID) {
+        lastHeartbeatByStream[streamID] = Date()
+        if let eventID = frame.id, !eventID.isEmpty,
+           let idx = streams.firstIndex(where: { $0.id == streamID }) {
+            streams[idx].lastEventID = eventID
+        }
+
+        let data = Data(frame.data.utf8)
+        let eventName = frame.event.lowercased()
+
+        switch eventName {
+        case "heartbeat", "ping":
+            return
+        case "dismiss", "delete", "resolve":
+            if let payload = try? JSONDecoder().decode(TickerRemoteDismissPayload.self, from: data) {
+                if let key = payload.dedupeKey, !key.isEmpty {
+                    let scoped = "stream:\(streamID.uuidString):\(key)"
+                    if !store.dismiss(dedupeKey: scoped) {
+                        _ = store.dismiss(dedupeKey: key)
+                    }
+                } else if let idStr = payload.id, let uuid = UUID(uuidString: idStr) {
+                    _ = store.dismiss(id: uuid)
+                }
+            }
+        case "snapshot":
+            let events = Self.decodeEventArray(from: data)
+            for event in events {
+                ingest(event: event, streamID: streamID)
+            }
+        default:
+            if let event = try? JSONDecoder().decode(TickerRemoteEventPayload.self, from: data) {
+                ingest(event: event, streamID: streamID)
+            }
+        }
+    }
+
+    @discardableResult
+    public func ingest(event: TickerRemoteEventPayload, streamID: UUID) -> TickerItem? {
+        guard !event.text.isEmpty else { return nil }
+        guard let stream = streams.first(where: { $0.id == streamID }) else { return nil }
+        let channel = TickerItem.normalizeChannel(event.channel)
+        guard stream.accepts(channel: channel, priority: event.priority) else { return nil }
+
+        let scopedDedupeKey = event.dedupeKey.map { "stream:\(streamID.uuidString):\($0)" }
+        let item = store.post(
+            text: event.text,
+            details: event.details,
+            source: event.source ?? stream.name,
+            channel: channel,
+            category: event.category,
+            priority: event.priority,
+            incidentStatus: event.status,
+            visual: event.visual,
+            streamID: streamID,
+            urlString: event.urlString,
+            dedupeKey: scopedDedupeKey,
+            symbolName: event.symbolName ?? event.status?.symbolName ?? "shield.lefthalf.filled",
+            ttlMinutes: event.ttlMinutes,
+            pinned: event.pinned
+        )
+
+        if item != nil {
+            receivedCountByStream[streamID, default: 0] += 1
+        }
+        return item
+    }
+
+    // MARK: - Safe Local War Room Drill (Demo / Verification without touching production)
+
+    public func runLocalWarRoomDrill() {
+        drillTask?.cancel()
+
+        // Step 1: Threat Intel Advisory (instant)
+        store.post(
+            text: "CVE-2026-4108: Active exploitation reported on edge reverse proxies — patch verified clean on our fleet",
+            details: "Threat-intel feed flagged active scanning from 3 botnet ASNs targeting HTTP/2 header parsing. Automated inventory check confirmed all production edge nodes are already patched.",
+            source: "Threat Intel",
+            channel: "cve-news",
+            category: "Advisory",
+            priority: .normal,
+            incidentStatus: .advisory,
+            visual: TickerVisualPayload(
+                metrics: [
+                    TickerMetricCard(label: "Fleet Patched", value: "100%", delta: "24/24 nodes", tone: .good),
+                    TickerMetricCard(label: "CVSS", value: "8.8", delta: "High", tone: .warning)
+                ],
+                tags: ["CVE-2026-4108", "edge-proxy", "patched"]
+            ),
+            dedupeKey: "drill-cve-2026-4108",
+            symbolName: "newspaper.fill"
+        )
+
+        // Step 2: Live Credential Stuffing / Layer-7 Spike DETECTED
+        let spikeSeries = TickerChartSeries(
+            title: "Blocked Requests / sec (Edge WAF)",
+            unit: "req/s",
+            chartType: .sparkline,
+            points: [
+                TickerChartPoint(label: "-10m", value: 420),
+                TickerChartPoint(label: "-8m", value: 460),
+                TickerChartPoint(label: "-6m", value: 510),
+                TickerChartPoint(label: "-4m", value: 3800),
+                TickerChartPoint(label: "-2m", value: 11400),
+                TickerChartPoint(label: "now", value: 14200)
+            ],
+            threshold: 5000
+        )
+
+        store.post(
+            text: "L7 Credential Stuffing Spike on /api/v1/auth — 14.2k req/s from 312 rotating IPs",
+            details: "Automated WAF telemetry detected a 28× surge in POST /api/v1/auth attempts with distributed residential proxies. Zero successful account takeovers observed; AI Defense Agent is deploying progressive challenge + ASN rate-limit.",
+            source: "SOC Edge WAF",
+            channel: "waf-attacks",
+            category: "L7 Attack",
+            priority: .breaking,
+            incidentStatus: .detected,
+            visual: TickerVisualPayload(
+                metrics: [
+                    TickerMetricCard(label: "Attack Rate", value: "14.2k/s", delta: "+2,740%", tone: .critical),
+                    TickerMetricCard(label: "Origin Health", value: "99.98%", delta: "Protected", tone: .good),
+                    TickerMetricCard(label: "Source IPs", value: "312", delta: "4 ASNs", tone: .warning),
+                    TickerMetricCard(label: "Auth Failures", value: "99.4%", delta: "0 takeovers", tone: .good)
+                ],
+                series: spikeSeries,
+                timeline: [
+                    TickerTimelineEntry(timestamp: "00:00", actor: "Edge WAF", summary: "Anomaly threshold (5k req/s) breached on /api/v1/auth", status: .detected),
+                    TickerTimelineEntry(timestamp: "+18s", actor: "AI Defense Agent", summary: "Clustered 312 IPs across 4 residential proxy ASNs; drafted rule #WAF-884", status: .investigating)
+                ],
+                tags: ["/api/v1/auth", "ASN-14061", "WAF-884", "us-east-1"],
+                diagramMermaid: """
+                flowchart LR
+                  Botnet[312 Rotating Proxies] -->|14.2k req/s| EdgeWAF[Edge WAF Rule #884]
+                  EdgeWAF -->|99.4% Dropped| Sink[Tarpit / 429]
+                  EdgeWAF -->|Clean Traffic| AuthAPI[/api/v1/auth]
+                """
+            ),
+            dedupeKey: "drill-waf-auth-spike",
+            symbolName: "exclamationmark.shield.fill",
+            pinned: true
+        )
+
+        // Step 3: Live progression to MITIGATING → BLOCKED after 4 seconds (demonstrates live dedupe_key updates!)
+        drillTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+
+            let mitigatedSeries = TickerChartSeries(
+                title: "Blocked Requests / sec (Edge WAF)",
+                unit: "req/s",
+                chartType: .sparkline,
+                points: [
+                    TickerChartPoint(label: "-10m", value: 420),
+                    TickerChartPoint(label: "-8m", value: 3800),
+                    TickerChartPoint(label: "-6m", value: 14200),
+                    TickerChartPoint(label: "-4m", value: 9100),
+                    TickerChartPoint(label: "-2m", value: 1850),
+                    TickerChartPoint(label: "now", value: 490)
+                ],
+                threshold: 5000
+            )
+
+            self.store.post(
+                text: "L7 Auth Spike CONTAINED — Rule #WAF-884 dropped 99.7% at edge, latency nominal",
+                details: "AI Defense Agent deployed dynamic JA4 fingerprint + ASN rate-limit rule #WAF-884. Origin CPU stayed under 22%, p99 auth latency back to 41ms. Audit log archived.",
+                source: "AI Defense Agent",
+                channel: "ai-defense",
+                category: "Mitigated",
+                priority: .urgent,
+                incidentStatus: .blocked,
+                visual: TickerVisualPayload(
+                    metrics: [
+                        TickerMetricCard(label: "Current Rate", value: "490/s", delta: "-96.5%", tone: .good),
+                        TickerMetricCard(label: "Dropped at Edge", value: "99.7%", delta: "Rule #WAF-884", tone: .good),
+                        TickerMetricCard(label: "Auth p99", value: "41ms", delta: "Nominal", tone: .good),
+                        TickerMetricCard(label: "Takeovers", value: "0", delta: "Verified", tone: .good)
+                    ],
+                    series: mitigatedSeries,
+                    timeline: [
+                        TickerTimelineEntry(timestamp: "00:00", actor: "Edge WAF", summary: "Anomaly threshold (5k req/s) breached on /api/v1/auth", status: .detected),
+                        TickerTimelineEntry(timestamp: "+18s", actor: "AI Defense Agent", summary: "Clustered 312 IPs across 4 ASNs; staged JA4 rule #WAF-884", status: .investigating),
+                        TickerTimelineEntry(timestamp: "+35s", actor: "AI Defense Agent", summary: "Activated edge challenge + rate-limit rule #WAF-884", status: .mitigating),
+                        TickerTimelineEntry(timestamp: "+1m 12s", actor: "SOC Verifier", summary: "Attack volume dropped 96.5%; origin p99 nominal at 41ms", status: .blocked)
+                    ],
+                    tags: ["/api/v1/auth", "JA4-block", "WAF-884", "contained"],
+                    diagramMermaid: """
+                    flowchart LR
+                      Botnet[312 Rotating Proxies] -->|Blocked 99.7%| EdgeWAF[Edge WAF Rule #884]
+                      EdgeWAF -->|Clean Traffic 41ms| AuthAPI[/api/v1/auth]
+                    """
+                ),
+                dedupeKey: "drill-waf-auth-spike",
+                symbolName: "checkmark.shield.fill",
+                pinned: false
+            )
+        }
+    }
+
+    // MARK: - Decoding Helpers
+
+    public nonisolated static func decodeChannelList(from data: Data) -> [TickerRemoteChannelInfo] {
+        struct Wrapper: Decodable {
+            let channels: [TickerRemoteChannelInfo]
+        }
+        if let wrapped = try? JSONDecoder().decode(Wrapper.self, from: data) {
+            return wrapped.channels
+        }
+        if let direct = try? JSONDecoder().decode([TickerRemoteChannelInfo].self, from: data) {
+            return direct
+        }
+        return []
+    }
+
+    public nonisolated static func decodeEventArray(from data: Data) -> [TickerRemoteEventPayload] {
+        struct Wrapper: Decodable {
+            let events: [TickerRemoteEventPayload]?
+            let items: [TickerRemoteEventPayload]?
+        }
+        if let wrapped = try? JSONDecoder().decode(Wrapper.self, from: data) {
+            return wrapped.events ?? wrapped.items ?? []
+        }
+        if let direct = try? JSONDecoder().decode([TickerRemoteEventPayload].self, from: data) {
+            return direct
+        }
+        return []
+    }
+
+    // MARK: - Persistence (No secrets written to disk)
+
+    private func load() {
+        guard let data = try? Data(contentsOf: storageURL),
+              let decoded = try? JSONDecoder().decode([TickerRemoteStream].self, from: data) else {
+            return
+        }
+        self.streams = decoded
+    }
+
+    private func save() {
+        let dir = storageURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(streams) {
+            try? data.write(to: storageURL, options: .atomic)
+        }
+    }
+}
