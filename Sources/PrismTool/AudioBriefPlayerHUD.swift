@@ -222,9 +222,16 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
         )
     }
 
+    private var isAudioBriefOwnedPlayback: Bool {
+        speechEngine.activeOwnerID == nil || speechEngine.activeOwnerID == "audiobrief"
+    }
+
     public func togglePlayPause() {
         if speechEngine.state == .speaking || speechEngine.state == .paused || speechEngine.state == .synthesizing {
-            speechEngine.togglePlayPause()
+            // Only pause/resume AudioBrief-owned playback — never interrupt active Stage narration.
+            if isAudioBriefOwnedPlayback {
+                speechEngine.togglePlayPause()
+            }
             return
         }
         if let record = hudState.record ?? config.history.first {
@@ -253,7 +260,9 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
 
     public func stopPlayback() {
         generationTask?.cancel()
-        speechEngine.stop()
+        if isAudioBriefOwnedPlayback {
+            speechEngine.stop()
+        }
     }
 
     public func cycleSpeed() {
@@ -336,7 +345,9 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
     public func dismiss() {
         generationTask?.cancel()
         generationTask = nil
-        speechEngine.stop()
+        if isAudioBriefOwnedPlayback {
+            speechEngine.stop()
+        }
         panel?.orderOut(nil)
         panel?.close()
         panel = nil
@@ -345,7 +356,9 @@ public final class AudioBriefPlayerHUDController: NSObject, NSWindowDelegate {
     public func windowWillClose(_ notification: Notification) {
         generationTask?.cancel()
         generationTask = nil
-        speechEngine.stop()
+        if isAudioBriefOwnedPlayback {
+            speechEngine.stop()
+        }
         panel = nil
     }
 

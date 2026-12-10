@@ -70,6 +70,7 @@ public struct PrismVisualCanvasView: View {
 
             PrismWebCanvasRepresentable(
                 html: wrappedHTML,
+                artifact: artifact,
                 box: webViewRef,
                 onMermaidError: onMermaidError
             )
@@ -163,31 +164,43 @@ public struct PrismVisualCanvasView: View {
               }
             </style>
             <script type="module">
+              let mermaid;
               try {
-                const mermaid = (await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs')).default;
-                mermaid.initialize({
-                  startOnLoad: false,
-                  theme: 'dark',
-                  themeVariables: {
-                    primaryColor: '#252933',
-                    primaryTextColor: '#f3f4f6',
-                    primaryBorderColor: '#e8452c',
-                    lineColor: '#8d96a8',
-                    secondaryColor: '#1b1f27',
-                    tertiaryColor: '#14161a',
-                    fontFamily: '-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif'
-                  }
-                });
-                await mermaid.run({ querySelector: '.mermaid' });
-              } catch (err) {
+                mermaid = (await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs')).default;
+              } catch (_) {
+                // Offline / CDN load failure: show clean source fallback without triggering AI syntax repair.
                 document.querySelector('.mermaid').style.display = 'none';
-                const fb = document.querySelector('pre.fallback');
-                fb.style.display = 'block';
+                document.querySelector('pre.fallback').style.display = 'block';
+                mermaid = null;
+              }
+              if (mermaid) {
                 try {
-                  window.webkit?.messageHandlers?.miniboxMermaidError?.postMessage(
-                    String((err && err.message) ? err.message : err)
-                  );
-                } catch (_) {}
+                  mermaid.initialize({
+                    startOnLoad: false,
+                    theme: 'dark',
+                    themeVariables: {
+                      primaryColor: '#252933',
+                      primaryTextColor: '#f3f4f6',
+                      primaryBorderColor: '#e8452c',
+                      lineColor: '#8d96a8',
+                      secondaryColor: '#1b1f27',
+                      tertiaryColor: '#14161a',
+                      fontFamily: '-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif'
+                    }
+                  });
+                  await mermaid.run({ querySelector: '.mermaid' });
+                } catch (err) {
+                  document.querySelector('.mermaid').style.display = 'none';
+                  const fb = document.querySelector('pre.fallback');
+                  fb.style.display = 'block';
+                  try {
+                    const source = fb.textContent || '';
+                    window.webkit?.messageHandlers?.miniboxMermaidError?.postMessage({
+                      source,
+                      message: String((err && err.message) ? err.message : err)
+                    });
+                  } catch (_) {}
+                }
               }
             </script>
             </head>
@@ -243,18 +256,29 @@ private final class WeakWebViewBox {
 
 private struct PrismWebCanvasRepresentable: NSViewRepresentable {
     let html: String
+    let artifact: PrismVisualArtifact
     let box: WeakWebViewBox
     let onMermaidError: (@MainActor (String) -> Void)?
+
+    private var isMermaid: Bool {
+        if case .mermaid = artifact { return true }
+        return false
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        // Generated HTML/SVG renders strictly as static content (JS disabled); only controlled Mermaid module script runs.
+        config.defaultWebpagePreferences.allowsContentJavaScript = isMermaid
         let bridge = MermaidErrorBridge(coordinator: context.coordinator)
         config.userContentController.add(bridge, name: "miniboxMermaidError")
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
         box.webView = webView
         context.coordinator.onMermaidError = onMermaidError
+        context.coordinator.allowsJS = isMermaid
+        context.coordinator.expectedMermaidSource = mermaidSource(for: artifact)
         context.coordinator.lastHTML = html
         webView.loadHTMLString(html, baseURL: nil)
         return webView
@@ -263,25 +287,56 @@ private struct PrismWebCanvasRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {
         box.webView = nsView
         context.coordinator.onMermaidError = onMermaidError
+        context.coordinator.allowsJS = isMermaid
+        nsView.configuration.defaultWebpagePreferences.allowsContentJavaScript = isMermaid
         if context.coordinator.lastHTML != html {
+            context.coordinator.expectedMermaidSource = mermaidSource(for: artifact)
             context.coordinator.lastHTML = html
             nsView.loadHTMLString(html, baseURL: nil)
         }
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.navigationDelegate = nil
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "miniboxMermaidError")
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    private func mermaidSource(for artifact: PrismVisualArtifact) -> String? {
+        if case .mermaid(let code) = artifact {
+            return code.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
     @MainActor
-    final class Coordinator {
+    final class Coordinator: NSObject, WKNavigationDelegate {
         var lastHTML: String = ""
+        var allowsJS: Bool = false
+        var expectedMermaidSource: String?
         var onMermaidError: (@MainActor (String) -> Void)?
 
-        func handleMermaidError(_ message: String) {
+        func handleMermaidError(source: String?, message: String) {
+            // Require the exact Mermaid source from the failing diagram and match it against the
+            // currently displayed diagram so a sourceless or late error can never repair the wrong turn.
+            guard let expected = expectedMermaidSource, let source else { return }
+            let normalizedIncoming = source.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalizedIncoming.isEmpty, normalizedIncoming == expected else { return }
             onMermaidError?(message)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            // Allow only the initial local `loadHTMLString` (`about:blank`); cancel all external links & remote navigations.
+            if let url = navigationAction.request.url, url.absoluteString == "about:blank" {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
         }
     }
 
@@ -293,10 +348,18 @@ private struct PrismWebCanvasRepresentable: NSViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            let errText = (message.body as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Mermaid syntax error"
+            let source: String?
+            let errText: String
+            if let dict = message.body as? [String: Any] {
+                source = dict["source"] as? String
+                errText = (dict["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Mermaid syntax error"
+            } else {
+                source = nil
+                errText = (message.body as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Mermaid syntax error"
+            }
             guard !errText.isEmpty else { return }
             Task { @MainActor [weak coordinator] in
-                coordinator?.handleMermaidError(errText)
+                coordinator?.handleMermaidError(source: source, message: errText)
             }
         }
     }

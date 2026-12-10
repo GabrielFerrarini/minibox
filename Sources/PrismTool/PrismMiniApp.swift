@@ -3,6 +3,12 @@ import Carbon.HIToolbox
 import MiniBoxCore
 import SwiftUI
 
+/// Where smart-ingested content (selection / clipboard / YouTube) is presented.
+enum PrismPresentationTarget: Equatable {
+    case card
+    case stage(PrismStageLayoutMode?)
+}
+
 @MainActor
 public final class PrismMiniApp: MiniApp {
     public static let clipboardActionID = "prism.clipboard"
@@ -10,6 +16,12 @@ public final class PrismMiniApp: MiniApp {
     public static let audioBriefActionID = "prism.audiobrief"
     public static let audioToggleActionID = "prism.audiobrief.toggle"
     public static let reopenHistoryActionID = "prism.history"
+    public static let spatialStageActionID = "prism.spatial-stage"
+    /// ⌥⇧E — Prism Spatial Stage (never collides with ⌘⇧E card, ⌃⇧E clipboard, ⌃⇧T ticker, ⌘⇧L audio).
+    public static let spatialStageHotkey = HotkeyDescriptor(
+        keyCode: UInt32(kVK_ANSI_E),
+        carbonModifiers: UInt32(optionKey | shiftKey)
+    )
     public static let tickerTTLDefaultsKey = "minibox.prism.tickerStreamTTLMinutes"
     public static let defaultTickerTTLMinutes = 45
 
@@ -30,10 +42,13 @@ public final class PrismMiniApp: MiniApp {
     public let audioConfig: AudioBriefConfigStore
     public let speechEngine: SpeechEngine
     public let audioHUDController: AudioBriefPlayerHUDController
+    /// Prism Spatial Stage — multi-window 3D glass briefing over the live desktop (⌥⇧E).
+    public let stageController: PrismStageController
 
     private let cardController = PrismFloatingCardController()
     private var pendingAudioSessionID: UUID?
     private var audioRecordSessionMap: [UUID: UUID] = [:]
+    private var launchToken: UInt64 = 0
 
     public private(set) var lastHandledImage: IngestedText?
     public private(set) var lastHandledImageInstruction: String?
@@ -48,12 +63,31 @@ public final class PrismMiniApp: MiniApp {
             speechEngine: engine,
             config: audioConfig
         )
+        self.stageController = PrismStageController(
+            speechEngine: engine,
+            audioConfig: audioConfig
+        )
 
         _ = PrismConfigStore.shared
         _ = PrismSessionStore.shared
 
         cardController.onTriggerAudioBrief = { [weak self] text, source, sessionID in
             self?.briefText(text, source: source, sessionID: sessionID)
+        }
+
+        // Bidirectional zero-loss handoff: Prism Card ⇄ Spatial Stage share the same live session.
+        cardController.onRequestSpatialStage = { [weak self] session in
+            self?.stageController.present(session: session)
+        }
+        cardController.onResolveLiveSession = { [weak self] id in
+            guard let self, self.stageController.activeSessionID == id else { return nil }
+            return self.stageController.surrenderActiveSession()
+        }
+        stageController.onExpandToFullCard = { [weak self] session, showVisual, _ in
+            self?.cardController.presentAdopted(session: session, showVisual: showVisual)
+        }
+        stageController.onDismissed = { [weak self] in
+            self?.launchToken &+= 1
         }
 
         audioHUDController.onBriefRecorded = { [weak self] record in
@@ -140,6 +174,32 @@ public final class PrismMiniApp: MiniApp {
                 let text = entity.combinedText
                 guard !text.isEmpty else { return }
                 self?.briefText(text, source: entity.sourceName)
+            }
+        )
+
+        MiniBoxHandoff.shared.registerEntityAction(
+            MiniBoxEntityAction(
+                id: "prism.stage",
+                targetAppID: "prism",
+                title: "Spatial Stage (3D)",
+                symbolName: "cube.transparent",
+                acceptedKinds: [.text, .link, .image]
+            ) { [weak self] entity in
+                guard let self else { return }
+                if let png = entity.pngData, !png.isEmpty {
+                    self.presentSpatialStage(
+                        image: ImageHandoffPayload(
+                            pngData: png,
+                            pixelWidth: entity.pixelWidth ?? 0,
+                            pixelHeight: entity.pixelHeight ?? 0,
+                            sourceName: entity.sourceName
+                        )
+                    )
+                    return
+                }
+                let text = entity.combinedText
+                guard !text.isEmpty else { return }
+                self.presentSpatialStage(text: text, source: entity.sourceName)
             }
         )
 
@@ -230,6 +290,39 @@ public final class PrismMiniApp: MiniApp {
                 return ("Started Audio Brief (\(direct ? "direct read" : "condensed"), \(text.count) chars).", false)
             }
         )
+
+        MiniBoxMCPRegistry.shared.register(
+            MiniBoxMCPTool(
+                name: "prism_stage_open",
+                ownerAppID: "prism",
+                description: "Open Prism Spatial Stage on the user's live desktop: interactive floating 3D glass cards (signal & verdict, insights & actions, context, assistant dock) with spatial sound, neural narration, and a live assistant. Great for presenting a report, briefing, or long transcript.",
+                inputSchemaJSON: #"{"type":"object","properties":{"text":{"type":"string","description":"Text, report, transcript, or YouTube URL to brief on the Stage."},"source":{"type":"string","description":"Origin agent or app label (default: AI Agent)."},"layout":{"type":"string","enum":["orbit","deck","rail","theater"],"description":"Spatial layout (default: user's preferred layout)."}},"required":["text"]}"#
+            ) { [weak self] argsJSON in
+                let args = MiniBoxMCPRegistry.decodeArguments(argsJSON)
+                let text = (args["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !text.isEmpty else { return ("Error: 'text' is required.", true) }
+                let rawLayout = (args["layout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let layout = PrismStageLayoutMode(lenient: rawLayout)
+                if let rawLayout, !rawLayout.isEmpty, layout == nil {
+                    return ("Error: 'layout' must be one of orbit, deck, rail, theater.", true)
+                }
+                let source = (args["source"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedSource = (source?.isEmpty == false ? source! : "AI Agent")
+                guard let self, NSApp != nil else {
+                    return ("Error: Prism Spatial Stage requires a live macOS app session.", true)
+                }
+                let isYouTube = PrismYouTubeTranscriptFetcher.extractVideoID(from: text) != nil
+                self.presentSmartIngested(
+                    IngestedText(text: text, sourceAppName: resolvedSource, method: "MCP"),
+                    target: .stage(layout)
+                )
+                let layoutName = (layout ?? PrismStagePreferences.layoutMode()).longTitle
+                if isYouTube {
+                    return ("Queued Prism Spatial Stage (\(layoutName) — fetching YouTube transcript).", false)
+                }
+                return ("Opened Prism Spatial Stage (\(layoutName), \(text.count) chars).", false)
+            }
+        )
     }
 
     private func registerSearchProvider() {
@@ -278,6 +371,14 @@ public final class PrismMiniApp: MiniApp {
                 )
             ) { [weak self] in
                 self?.analyzeClipboard()
+            },
+            MiniAppShortcutAction(
+                id: Self.spatialStageActionID,
+                title: "Spatial Stage (3D) — Selected Text",
+                symbolName: "cube.transparent",
+                defaultHotkey: Self.spatialStageHotkey
+            ) { [weak self] in
+                self?.analyzeSelectedTextInSpatialStage()
             },
             MiniAppShortcutAction(
                 id: Self.sendToTickerActionID,
@@ -329,6 +430,14 @@ public final class PrismMiniApp: MiniApp {
                 shortcutHint: "⌘⇧E"
             ) { [weak self] in
                 self?.analyzeSelectedText()
+            },
+            MiniAppMenuAction(
+                id: Self.spatialStageActionID,
+                title: "Spatial Stage (3D) — Selected Text",
+                symbolName: "cube.transparent",
+                shortcutHint: "⌥⇧E"
+            ) { [weak self] in
+                self?.analyzeSelectedTextInSpatialStage()
             },
             MiniAppMenuAction(
                 id: Self.sendToTickerActionID,
@@ -585,7 +694,13 @@ public final class PrismMiniApp: MiniApp {
         return SelectedTextIngestor.captureClipboardText()
     }
 
-    private func presentSmartIngested(_ ingested: IngestedText, initialInstruction: String? = nil) {
+    private func presentSmartIngested(
+        _ ingested: IngestedText,
+        initialInstruction: String? = nil,
+        target: PrismPresentationTarget = .card
+    ) {
+        launchToken &+= 1
+        let requestToken = launchToken
         if let videoID = PrismYouTubeTranscriptFetcher.extractVideoID(from: ingested.text) {
             ToastHUD.shared.show(
                 title: "Fetching YouTube Transcript…",
@@ -598,14 +713,16 @@ public final class PrismMiniApp: MiniApp {
                 guard let self else { return }
                 do {
                     let transcript = try await PrismYouTubeTranscriptFetcher.fetchTranscript(for: videoID)
+                    guard self.launchToken == requestToken else { return }
                     let sourceLabel = transcript.author.map { "YouTube · \($0)" } ?? "YouTube"
                     let resolved = IngestedText(
                         text: transcript.formattedForPrism,
                         sourceAppName: sourceLabel,
                         method: "YouTube Transcript"
                     )
-                    self.cardController.present(ingested: resolved, initialInstruction: initialInstruction)
+                    self.deliver(resolved, initialInstruction: initialInstruction, target: target)
                 } catch {
+                    guard self.launchToken == requestToken else { return }
                     ToastHUD.shared.show(
                         title: "Transcript Unavailable",
                         subtitle: error.localizedDescription,
@@ -613,20 +730,120 @@ public final class PrismMiniApp: MiniApp {
                         accent: MiniBoxTheme.signalAmber,
                         duration: 4.5
                     )
-                    self.cardController.present(ingested: ingested, initialInstruction: initialInstruction)
+                    self.deliver(ingested, initialInstruction: initialInstruction, target: target)
                 }
             }
             return
         }
-        cardController.present(ingested: ingested, initialInstruction: initialInstruction)
+        deliver(ingested, initialInstruction: initialInstruction, target: target)
+    }
+
+    private func deliver(_ ingested: IngestedText, initialInstruction: String?, target: PrismPresentationTarget) {
+        switch target {
+        case .card:
+            cardController.present(ingested: ingested, initialInstruction: initialInstruction)
+        case .stage(let layout):
+            stageController.present(ingested: ingested, layout: layout)
+        }
+    }
+
+    // MARK: - Prism Spatial Stage (⌥⇧E)
+
+    /// ⌥⇧E: selected text → open Prism Card session → clipboard / file → YouTube auto-transcript, exploded into 3D.
+    public func analyzeSelectedTextInSpatialStage() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let selected = await SelectedTextIngestor.captureSelectedText() {
+                self.presentSmartIngested(selected, target: .stage(nil))
+            } else if let liveSession = self.cardController.activeSession,
+                      liveSession.hasOriginalSourceText || liveSession.ingested.hasImage || !liveSession.latestMarkdown.isEmpty {
+                self.cardController.handOffToSpatialStage()
+            } else if let clip = self.captureClipboardTextOrFile() {
+                ToastHUD.shared.show(
+                    title: "Using Clipboard",
+                    subtitle: "No text selection detected — grant Accessibility for direct selection",
+                    symbolName: "cube.transparent",
+                    accent: MiniBoxTheme.vermilion
+                )
+                self.presentSmartIngested(clip, target: .stage(nil))
+            } else {
+                ToastHUD.shared.show(
+                    title: "Nothing for the Stage",
+                    subtitle: "Highlight text or copy a YouTube URL / transcript, then press ⌥⇧E",
+                    symbolName: "cube.transparent",
+                    accent: MiniBoxTheme.signalAmber
+                )
+            }
+        }
+    }
+
+    /// Opens Spatial Stage for explicit text (YouTube URLs auto-resolve to transcripts).
+    public func presentSpatialStage(text: String, source: String = "MiniBox", layout: PrismStageLayoutMode? = nil) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        presentSmartIngested(
+            IngestedText(text: trimmed, sourceAppName: source, method: "Direct"),
+            target: .stage(layout)
+        )
+    }
+
+    /// Opens Spatial Stage on a screenshot (SnapShot / Vision handoff).
+    public func presentSpatialStage(image payload: ImageHandoffPayload, layout: PrismStageLayoutMode? = nil) {
+        launchToken &+= 1
+        guard NSApp != nil else { return }
+        stageController.present(ingested: Self.makeIngestedText(from: payload), layout: layout)
+    }
+
+    /// Hub button: clipboard / file / YouTube link first, otherwise the most recent Prism session.
+    /// Preserves single live session ownership across Stage and Full Card.
+    public func openSpatialStageFromHub() {
+        launchToken &+= 1
+        if let clip = captureClipboardTextOrFile() {
+            presentSmartIngested(clip, target: .stage(nil))
+            return
+        }
+        if let latest = PrismSessionStore.shared.sortedIndex.first {
+            if stageController.activeSessionID == latest.id {
+                stageController.focusExisting()
+                return
+            }
+            if let liveCard = cardController.activeSession, liveCard.sessionID == latest.id {
+                cardController.handOffToSpatialStage()
+                return
+            }
+            if let loaded = PrismSessionStore.shared.loadSession(id: latest.id) {
+                let restored = PrismCardSession(record: loaded.record, imagePNGData: loaded.imagePNGData)
+                stageController.present(session: restored)
+                return
+            }
+        }
+        ToastHUD.shared.show(
+            title: "Nothing for the Stage",
+            subtitle: "Copy text or a YouTube link, or select text anywhere and press ⌥⇧E",
+            symbolName: "cube.transparent",
+            accent: MiniBoxTheme.signalAmber
+        )
     }
 
     public func openSavedSession(id: UUID) {
+        launchToken &+= 1
+        // Single live-session owner: if Stage already owns this session, hand it over cleanly instead of creating a duplicate writer.
+        if let liveStageSession = stageController.activeSession, liveStageSession.sessionID == id {
+            stageController.expandToFullCard(showVisual: false, turnID: nil)
+            return
+        }
         cardController.presentSavedSession(id: id)
     }
 
     @discardableResult
     public func reopenLastSession() -> Bool {
+        launchToken &+= 1
+        if let latest = PrismSessionStore.shared.sortedIndex.first,
+           let liveStageSession = stageController.activeSession,
+           liveStageSession.sessionID == latest.id {
+            stageController.expandToFullCard(showVisual: false, turnID: nil)
+            return true
+        }
         if cardController.reopenLastSession() {
             return true
         }
@@ -765,6 +982,9 @@ public final class PrismMiniApp: MiniApp {
                 },
                 onStopAudioPlayback: { [weak self] in
                     self?.stopAudioPlayback()
+                },
+                onLaunchSpatialStage: { [weak self] in
+                    self?.openSpatialStageFromHub()
                 }
             )
         )

@@ -1986,24 +1986,54 @@ public final class TickerStore {
         if let key = cleanedKey, !key.isEmpty,
            let existingIdx = items.firstIndex(where: { $0.dedupeKey == key }) {
             var existing = items[existingIdx]
-            existing.text = cleaned
-            if let details { existing.details = details.trimmingCharacters(in: .whitespacesAndNewlines) }
+            var candidate = existing
+            candidate.text = cleaned
+            if let details { candidate.details = details.trimmingCharacters(in: .whitespacesAndNewlines) }
             let cleanedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanedSource.isEmpty { existing.source = cleanedSource }
-            existing.channel = TickerItem.normalizeChannel(channel)
-            if let category { existing.category = category }
-            existing.priority = priority
-            if let incidentStatus { existing.incidentStatus = incidentStatus }
-            if let visual, !visual.isEmpty { existing.visual = visual }
-            if let streamID { existing.streamID = streamID }
-            if let urlString { existing.urlString = urlString }
-            if let symbolName { existing.symbolName = symbolName }
-            existing.updatedAt = now
-            existing.expiresAt = expiresAt ?? existing.expiresAt
-            if pinned { existing.isPinned = true }
-            existing.isRead = false
-            items[existingIdx] = existing
-            save()
+            if !cleanedSource.isEmpty { candidate.source = cleanedSource }
+            candidate.channel = TickerItem.normalizeChannel(channel)
+            if let category { candidate.category = category }
+            candidate.priority = priority
+            if let incidentStatus { candidate.incidentStatus = incidentStatus }
+            if let visual, !visual.isEmpty { candidate.visual = visual }
+            if let streamID { candidate.streamID = streamID }
+            if let urlString { candidate.urlString = urlString }
+            if let symbolName { candidate.symbolName = symbolName }
+            if pinned { candidate.isPinned = true }
+
+            // Idempotent upsert: only touch `updatedAt`/`isRead` when substantive content actually changed,
+            // so repeated identical RSS polls never resurrect read items or rewrite the board file.
+            let substantiveChanged = candidate.text != existing.text
+                || candidate.details != existing.details
+                || candidate.source != existing.source
+                || candidate.channel != existing.channel
+                || candidate.category != existing.category
+                || candidate.priority != existing.priority
+                || candidate.incidentStatus != existing.incidentStatus
+                || candidate.visual != existing.visual
+                || candidate.urlString != existing.urlString
+                || candidate.symbolName != existing.symbolName
+                || candidate.isPinned != existing.isPinned
+
+            if substantiveChanged {
+                existing = candidate
+                existing.updatedAt = now
+                existing.isRead = false
+                existing.expiresAt = expiresAt ?? existing.expiresAt
+                items[existingIdx] = existing
+                save()
+                return TickerPostOutcome(item: existing, wasUpdated: true)
+            }
+
+            // Content identical: preserve `isRead` and `updatedAt`; refresh the TTL expiry only when it moved.
+            if let ttl = ttlMinutes, ttl > 0, !existing.isPinned {
+                let refreshedExpiry = now.addingTimeInterval(TimeInterval(ttl * 60))
+                if existing.expiresAt != refreshedExpiry {
+                    existing.expiresAt = refreshedExpiry
+                    items[existingIdx] = existing
+                    save()
+                }
+            }
             return TickerPostOutcome(item: existing, wasUpdated: true)
         }
 
@@ -2158,6 +2188,22 @@ public final class TickerStore {
         let normalizedChannel = channel.map { TickerItem.normalizeChannel($0) }
         items.removeAll { item in
             if keepPinned && item.isPinned { return false }
+            if let targetChannel = normalizedChannel, item.channel != targetChannel { return false }
+            return true
+        }
+        let removed = before - items.count
+        if removed > 0 { save() }
+        return removed
+    }
+
+    /// Removes read items in a single pass (optionally scoped to one channel), saving once.
+    /// Returns the exact number of items removed.
+    @discardableResult
+    public func clearRead(channel: String? = nil) -> Int {
+        let before = items.count
+        let normalizedChannel = channel.map { TickerItem.normalizeChannel($0) }
+        items.removeAll { item in
+            guard item.isRead else { return false }
             if let targetChannel = normalizedChannel, item.channel != targetChannel { return false }
             return true
         }

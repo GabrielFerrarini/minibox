@@ -13,6 +13,24 @@ public struct SavedScreenshot: Identifiable, Equatable, Sendable {
     public let pixelHeight: Int
     public let fileSizeBytes: Int64
 
+    public init(
+        id: String,
+        url: URL,
+        filename: String,
+        createdAt: Date,
+        pixelWidth: Int,
+        pixelHeight: Int,
+        fileSizeBytes: Int64
+    ) {
+        self.id = id
+        self.url = url
+        self.filename = filename
+        self.createdAt = createdAt
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.fileSizeBytes = fileSizeBytes
+    }
+
     public var dimensionsLabel: String {
         if pixelWidth > 0 && pixelHeight > 0 {
             return "\(pixelWidth) × \(pixelHeight)"
@@ -46,6 +64,27 @@ public final class SnapShotStorage {
         }
         ensureFolderExists()
         reload()
+    }
+
+    /// Pure filter helper: trims the query and matches `filename` or `dimensionsLabel` case-insensitively.
+    /// An empty or whitespace-only query returns the items unchanged.
+    nonisolated public static func filterItems(_ items: [SavedScreenshot], query: String) -> [SavedScreenshot] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return items }
+        let needle = trimmed.lowercased()
+        return items.filter {
+            $0.filename.lowercased().contains(needle) || $0.dimensionsLabel.lowercased().contains(needle)
+        }
+    }
+
+    /// Pure selection resolver: keeps `current` when it is still visible (matched by `id` or `url`),
+    /// otherwise falls back to the first visible item, or nil when nothing is visible.
+    nonisolated public static func resolvedSelection(
+        current: SavedScreenshot?,
+        in visibleItems: [SavedScreenshot]
+    ) -> SavedScreenshot? {
+        guard let current else { return visibleItems.first }
+        return visibleItems.first(where: { $0.id == current.id || $0.url == current.url }) ?? visibleItems.first
     }
 
     public static func defaultLibraryFolder(fileManager: FileManager = .default) -> URL {

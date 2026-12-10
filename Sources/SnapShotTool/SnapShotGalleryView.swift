@@ -12,11 +12,15 @@ public struct SnapShotGalleryView: View {
     @State private var selectedItem: SavedScreenshot?
     @State private var hoveredItemID: String?
     @State private var thumbnails: [String: NSImage] = [:]
+    @State private var inspectorPreviews: [String: NSImage] = [:]
+    @FocusState private var isSearchFocused: Bool
 
     private var filteredItems: [SavedScreenshot] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return storage.items }
-        return storage.items.filter { $0.filename.lowercased().contains(query) }
+        SnapShotStorage.filterItems(storage.items, query: searchText)
+    }
+
+    private var activeItem: SavedScreenshot? {
+        SnapShotStorage.resolvedSelection(current: selectedItem, in: filteredItems)
     }
 
     private let columns = [
@@ -55,7 +59,7 @@ public struct SnapShotGalleryView: View {
                     gridPane
                         .frame(minWidth: 320, idealWidth: 440)
 
-                    if let selected = selectedItem ?? filteredItems.first {
+                    if let selected = activeItem {
                         inspectorPane(for: selected)
                             .frame(minWidth: 260, idealWidth: 300, maxWidth: 380)
                     }
@@ -72,11 +76,19 @@ public struct SnapShotGalleryView: View {
             }
         }
         .onChange(of: storage.items) { _, newItems in
-            if let current = selectedItem, !newItems.contains(where: { $0.id == current.id }) {
-                selectedItem = newItems.first
-            } else if selectedItem == nil {
-                selectedItem = newItems.first
+            inspectorPreviews = inspectorPreviews.filter { key, _ in
+                newItems.contains(where: { $0.id == key })
             }
+            selectedItem = SnapShotStorage.resolvedSelection(
+                current: selectedItem,
+                in: SnapShotStorage.filterItems(newItems, query: searchText)
+            )
+        }
+        .onChange(of: searchText) { _, newValue in
+            selectedItem = SnapShotStorage.resolvedSelection(
+                current: selectedItem,
+                in: SnapShotStorage.filterItems(storage.items, query: newValue)
+            )
         }
     }
 
@@ -92,6 +104,11 @@ public struct SnapShotGalleryView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .frame(width: 132)
+                    .focused($isSearchFocused)
+                    .onExitCommand {
+                        searchText = ""
+                        isSearchFocused = false
+                    }
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -122,7 +139,10 @@ public struct SnapShotGalleryView: View {
             ) {
                 storage.reload()
                 thumbnails.removeAll()
+                inspectorPreviews.removeAll()
             }
+
+            hiddenShortcutButtons
 
             MiniAppActionButton(
                 "Capture",
@@ -133,6 +153,23 @@ public struct SnapShotGalleryView: View {
                 onNewCapture()
             }
         }
+    }
+
+    // MARK: - Hidden Keyboard Shortcuts
+
+    /// Zero-size buttons that register ⌘F (focus filter) and ⌘C (copy active screenshot).
+    /// ⌘C is only registered while the filter field is unfocused so normal text copy keeps working.
+    private var hiddenShortcutButtons: some View {
+        Group {
+            Button("Focus Filter") { isSearchFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
+            if !isSearchFocused {
+                Button("Copy Screenshot") { copyActiveItem() }
+                    .keyboardShortcut("c", modifiers: .command)
+            }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
     }
 
     // MARK: - Empty States
@@ -200,7 +237,7 @@ public struct SnapShotGalleryView: View {
     }
 
     private func thumbnailCard(_ item: SavedScreenshot) -> some View {
-        let isSelected = (selectedItem?.id == item.id) || (selectedItem == nil && filteredItems.first?.id == item.id)
+        let isSelected = activeItem?.id == item.id
         let isHovering = hoveredItemID == item.id
 
         return MiniAppSurface(
@@ -281,8 +318,8 @@ public struct SnapShotGalleryView: View {
                             .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
                     )
 
-                if let full = NSImage(contentsOf: item.url) {
-                    Image(nsImage: full)
+                if let preview = inspectorPreviews[item.id] ?? thumbnails[item.id] {
+                    Image(nsImage: preview)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous))
@@ -290,6 +327,12 @@ public struct SnapShotGalleryView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: 260)
+            .task(id: item.id) {
+                guard inspectorPreviews[item.id] == nil else { return }
+                if let preview = storage.loadThumbnail(for: item, maxPixelSize: 1200) {
+                    inspectorPreviews[item.id] = preview
+                }
+            }
 
             MiniAppSurface(cornerRadius: MiniBoxTheme.radiusSM + 1, padding: 11) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -455,6 +498,11 @@ public struct SnapShotGalleryView: View {
         return nil
     }
 
+    private func copyActiveItem() {
+        guard let item = activeItem else { return }
+        copyItem(item)
+    }
+
     private func copyItem(_ item: SavedScreenshot) {
         guard let cg = storage.loadCGImage(for: item) else { return }
         ScreenCaptureService.copyToClipboard(cg)
@@ -517,6 +565,7 @@ public struct SnapShotGalleryView: View {
         if panel.runModal() == .OK, let url = panel.url {
             storage.setFolder(url)
             thumbnails.removeAll()
+            inspectorPreviews.removeAll()
         }
     }
 }

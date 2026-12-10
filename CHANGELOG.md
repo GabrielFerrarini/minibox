@@ -1,0 +1,32 @@
+# MiniBox Changelog
+
+All notable user-facing improvements, polish passes, and fixes to MiniBox are recorded here.
+Format follows a clean, anti-bloat release log (newest first).
+
+## [2.2.0] — 2026-12-10
+
+### Added
+- **Prism Spatial Stage (`⌥⇧E`)**: Multi-window 3D animated evolution of Prism over your live desktop with 4 morphable spatial formations (`Orbit`, `3D Deck`, `Focus Rail`, `Theater`), click-through luminous Bezier connector tethers (0% CPU at rest, live multi-monitor & drag tracking), procedural `AVAudioEngine` micro-sounds with route-change recovery, integrated neural voice narration (`SpeechEngine` PT-BR / EN-US), 1-click tailored contextual options, a flat razor-sharp live Assistant Dock, MCP tool `prism_stage_open`, and single-owner lossless handoff with Full Prism Card (`⌘⇧E`).
+- **Digest Queue Search & Sort (`DigestTool`)**: Instant capsule search bar (title, TL;DR, action required, source, key points), 1-click `Priority` / `Newest First` toggle persisted under `minibox.digest.sortOrder`, 1-click Copy Action / Copy TL;DR micro-button on ready cards, and a clean empty-search state.
+
+### Fixed
+- **Ticker Idempotent Dedupe & Atomic Clear Read (`TickerTool`)**: Preserve read state and timestamps on unchanged RSS/dedupe re-polls (avoiding unnecessary disk writes and resurrected read items), and batch `Clear Read` into a single atomic save.
+- **SnapShot Gallery Preview Cache & Keyboard Ergonomics (`SnapShotTool`)**: Cache 1200px Inspector previews to eliminate main-thread Retina PNG decode jank on mouse hover, keep Inspector selection synced with filter queries (`filename` + `dimensionsLabel`), and add `⌘F` (focus filter), `Esc` (clear), and `⌘C` (copy active screenshot).
+- **Prism Reliability & Sandboxing (`PrismTool`)**: Prevent CLI stdin pipe deadlocks and `SIGPIPE` on long transcripts with `F_SETNOSIGPIPE` + async writes + real subprocess cancellation; render generated HTML/SVG visually sandboxed without JS or external navigation; guard Mermaid repair to the exact source/turn that failed; isolate `SpeechEngine` playback & MP3 attachments by owner.
+
+## [2.1.7] — 2026-12-10
+
+### Added
+- **1-Click Prism History Filters**: Compact single-click `All` · `YouTube` · `Transcript` · `Snap` filter pills in both the Prism floating card history rail and the Prism Hub Sessions tab, with live counts and kind icons.
+
+### Fixed
+- **Prism Video Persistence**: `⌃⇧T` (Prism → Ticker Stream) now saves distilled videos and transcripts into Prism history; YouTube sessions preserve their real video title instead of being overwritten by AI meta-text; pasting a YouTube URL into the Scratchpad auto-fetches its transcript; cancelling mid-stream saves partial progress.
+- **Zero Test Pollution**: `PrismSessionStore` isolates its root directory automatically during unit test runs so `swift test` never writes fixture sessions into the user's real history.
+
+## [2.1.6] — 2026-12-10
+
+### Added
+- **Prism → Ticker Stream (`⌃⇧T`)**: Silently distills selected text, clipboard content, or YouTube URLs into a crisp 1-line headline + bullet details and broadcasts them to the live Ticker HUD with a configurable TTL (`15m`–`2h`, default `45m`).
+
+### Fixed
+- **Prism & SnapShot Floating Panel Disappearing Bug**: Fixed `NSPanel.hidesOnDeactivate` defaulting to `true` so pinned Prism cards and SnapShot pins stay reliably visible when switching apps; added persistent pin state, `Esc` protection when pinned, frame memory, and smooth fade-in/fade-out animations.

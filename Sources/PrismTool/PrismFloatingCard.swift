@@ -151,6 +151,7 @@ public final class PrismCardSession {
     public var commandText: String = ""
     public var turns: [PrismConversationTurn] = []
     public var activeVisualArtifact: PrismVisualArtifact?
+    public var activeVisualTurnID: UUID?
     public var showVisualTab: Bool = false
     public var isPinned: Bool {
         didSet {
@@ -259,7 +260,9 @@ public final class PrismCardSession {
         self.selectedTier = record.selectedTier
         self.isSessionPinned = record.isPinned
         self.hasDerivedAnswerTitle = record.turns.contains(where: { !$0.markdown.isEmpty })
-        self.activeVisualArtifact = restoredTurns.last(where: { $0.visualArtifact != nil })?.visualArtifact
+        let lastVisualTurn = restoredTurns.last(where: { $0.visualArtifact != nil })
+        self.activeVisualArtifact = lastVisualTurn?.visualArtifact
+        self.activeVisualTurnID = lastVisualTurn?.id
         self.showSourcePreview = restoredIngested.hasImage
         if UserDefaults.standard.object(forKey: Self.glassModeDefaultsKey) == nil {
             self.isTranslucent = true
@@ -423,6 +426,7 @@ public final class PrismCardSession {
                 }
                 if let artifact = result.visualArtifact {
                     strongSelf.activeVisualArtifact = artifact
+                    strongSelf.activeVisualTurnID = turnID
                     strongSelf.showVisualTab = true
                 }
                 strongSelf.persistToStore()
@@ -439,7 +443,9 @@ public final class PrismCardSession {
     }
 
     /// Automatically repairs a broken Mermaid diagram at most once using the exact parser error from WKWebView.
-    public func healMermaidIfNeeded(brokenSource: String, errorMessage: String) {
+    /// When `turnID` is supplied, updates only that specific turn (and only if it still holds the broken source)
+    /// so repairing an older diagram never overwrites a newer visual on disk.
+    public func healMermaidIfNeeded(turnID: UUID? = nil, brokenSource: String, errorMessage: String) {
         let normalized = brokenSource.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty,
               !isHealingMermaid,
@@ -478,9 +484,27 @@ public final class PrismCardSession {
                 )
                 guard !Task.isCancelled, let repaired = result.visualArtifact else { return }
                 strongSelf.healedMermaidSources.insert(repaired.rawSource.trimmingCharacters(in: .whitespacesAndNewlines))
-                strongSelf.activeVisualArtifact = repaired
-                if let lastIdx = strongSelf.turns.lastIndex(where: { $0.visualArtifact != nil }) {
-                    strongSelf.turns[lastIdx].visualArtifact = repaired
+                if let turnID {
+                    guard let idx = strongSelf.turns.firstIndex(where: { $0.id == turnID }),
+                          let existing = strongSelf.turns[idx].visualArtifact,
+                          existing.rawSource.trimmingCharacters(in: .whitespacesAndNewlines) == normalized else {
+                        return
+                    }
+                    strongSelf.turns[idx].visualArtifact = repaired
+                    if strongSelf.activeVisualArtifact?.rawSource.trimmingCharacters(in: .whitespacesAndNewlines) == normalized {
+                        strongSelf.activeVisualArtifact = repaired
+                    }
+                } else {
+                    if let matchIdx = strongSelf.turns.lastIndex(where: {
+                        $0.visualArtifact?.rawSource.trimmingCharacters(in: .whitespacesAndNewlines) == normalized
+                    }) {
+                        strongSelf.turns[matchIdx].visualArtifact = repaired
+                        if strongSelf.activeVisualArtifact?.rawSource.trimmingCharacters(in: .whitespacesAndNewlines) == normalized {
+                            strongSelf.activeVisualArtifact = repaired
+                        }
+                    } else {
+                        return
+                    }
                 }
                 strongSelf.persistToStore()
             } catch {
@@ -737,6 +761,10 @@ final class PrismCardHostState {
 @MainActor
 public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
     public var onTriggerAudioBrief: (@MainActor (_ text: String, _ source: String, _ sessionID: UUID?) -> Void)?
+    /// Explodes the live card session into Prism Spatial Stage (⌥⇧E) with zero context loss.
+    public var onRequestSpatialStage: (@MainActor (_ session: PrismCardSession) -> Void)?
+    /// Resolves a session ID if another Prism surface (e.g. Spatial Stage) currently owns the live instance.
+    public var onResolveLiveSession: (@MainActor (_ sessionID: UUID) -> PrismCardSession?)?
 
     private var panel: PrismCardPanel?
     private var hostState: PrismCardHostState?
@@ -751,6 +779,10 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
     }
 
     public func presentSavedSession(id: UUID) {
+        if let adopted = onResolveLiveSession?(id) {
+            presentSession(adopted, autoRunInstruction: nil, shouldAutoRun: false)
+            return
+        }
         guard let loaded = PrismSessionStore.shared.loadSession(id: id) else {
             ToastHUD.shared.show(
                 title: "Session Not Found",
@@ -776,12 +808,22 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
     }
 
     public func dismiss() {
-        hostState?.activeSession.cancel()
+        dismiss(cancelActiveSession: true)
+    }
+
+    /// Closes the card. Pass `cancelActiveSession: false` when handing the live session to another surface
+    /// (e.g. Spatial Stage) so an in-flight turn keeps streaming and persisting.
+    public func dismiss(cancelActiveSession: Bool) {
+        if cancelActiveSession {
+            hostState?.activeSession.cancel()
+        }
         guard let currentPanel = panel else {
             hostState = nil
             return
         }
         savePanelFrame(currentPanel)
+        // Detach before the delayed close so `windowWillClose` can never clobber a card reopened meanwhile.
+        currentPanel.delegate = nil
         self.panel = nil
         self.hostState = nil
 
@@ -795,6 +837,29 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
                 currentPanel.close()
             }
         })
+    }
+
+    /// Presents an existing live session (handed back from Spatial Stage) without duplicating completed runs.
+    /// If Stage was still composing the very first brief (zero turns yet), Full Card seamlessly starts it.
+    public func presentAdopted(session: PrismCardSession, showVisual: Bool = false) {
+        if showVisual, session.activeVisualArtifact != nil {
+            session.showVisualTab = true
+        }
+        let needsInitialRun = session.turns.isEmpty && !session.isRunning
+            && (session.hasOriginalSourceText || session.ingested.hasImage)
+        presentSession(session, autoRunInstruction: nil, shouldAutoRun: needsInitialRun)
+    }
+
+    /// The live session currently shown in the card, if any.
+    public var activeSession: PrismCardSession? {
+        hostState?.activeSession
+    }
+
+    func handOffToSpatialStage() {
+        guard let host = hostState, let handler = onRequestSpatialStage else { return }
+        let session = host.activeSession
+        dismiss(cancelActiveSession: false)
+        handler(session)
     }
 
     public func windowDidMove(_ notification: Notification) {
@@ -864,6 +929,10 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         var targetCursor = host.historyCursor - 1
         while targetCursor >= 0 {
             let targetID = host.historyStack[targetCursor]
+            if let adopted = onResolveLiveSession?(targetID) {
+                host.setActiveWithoutPushing(adopted, cursor: targetCursor)
+                return
+            }
             if let loaded = PrismSessionStore.shared.loadSession(id: targetID) {
                 let restored = PrismCardSession(record: loaded.record, imagePNGData: loaded.imagePNGData)
                 host.setActiveWithoutPushing(restored, cursor: targetCursor)
@@ -880,6 +949,10 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         let targetCursor = host.historyCursor + 1
         while targetCursor < host.historyStack.count {
             let targetID = host.historyStack[targetCursor]
+            if let adopted = onResolveLiveSession?(targetID) {
+                host.setActiveWithoutPushing(adopted, cursor: targetCursor)
+                return
+            }
             if let loaded = PrismSessionStore.shared.loadSession(id: targetID) {
                 let restored = PrismCardSession(record: loaded.record, imagePNGData: loaded.imagePNGData)
                 host.setActiveWithoutPushing(restored, cursor: targetCursor)
@@ -895,6 +968,10 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
             return
         }
         guard host.activeSession.sessionID != id else { return }
+        if let adopted = onResolveLiveSession?(id) {
+            host.pushSession(adopted)
+            return
+        }
         guard let loaded = PrismSessionStore.shared.loadSession(id: id) else { return }
         let restored = PrismCardSession(record: loaded.record, imagePNGData: loaded.imagePNGData)
         host.pushSession(restored)
@@ -913,10 +990,15 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         let deletingActive = (host.activeSession.sessionID == id)
         host.removeSessionIDFromStack(id)
         if deletingActive {
-            if let next = PrismSessionStore.shared.sortedIndex.first,
-               let loaded = PrismSessionStore.shared.loadSession(id: next.id) {
-                let restored = PrismCardSession(record: loaded.record, imagePNGData: loaded.imagePNGData)
-                host.pushSession(restored)
+            if let next = PrismSessionStore.shared.sortedIndex.first {
+                if let adopted = onResolveLiveSession?(next.id) {
+                    host.pushSession(adopted)
+                } else if let loaded = PrismSessionStore.shared.loadSession(id: next.id) {
+                    let restored = PrismCardSession(record: loaded.record, imagePNGData: loaded.imagePNGData)
+                    host.pushSession(restored)
+                } else {
+                    startNewScratchSession()
+                }
             } else {
                 startNewScratchSession()
             }
@@ -1035,6 +1117,12 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
             },
             onLoadNewIngested: { [weak self] ingested in
                 self?.present(ingested: ingested)
+            },
+            onOpenSpatialStage: { [weak self] in
+                self?.handOffToSpatialStage()
+            },
+            canOpenSpatialStage: { [weak self] in
+                self?.onRequestSpatialStage != nil
             }
         )
 
@@ -1111,6 +1199,8 @@ private struct PrismFloatingCardView: View {
     let onTriggerAudioBrief: (_ text: String, _ source: String, _ sessionID: UUID?) -> Void
     let canTriggerAudioBrief: () -> Bool
     let onLoadNewIngested: (IngestedText) -> Void
+    let onOpenSpatialStage: () -> Void
+    let canOpenSpatialStage: () -> Bool
 
     @AppStorage(PrismCardSession.autoScrollDefaultsKey) private var autoScrollOnFinish: Bool = true
     @AppStorage(PrismReadingMode.defaultsKey) private var readingModeRaw: String = PrismReadingMode.relief.rawValue
@@ -1635,8 +1725,21 @@ private struct PrismFloatingCardView: View {
                 PrismItemMemoryPopover(session: session)
             }
 
-            // Entity Actions Group: Open File, Capture, Audio Brief, Digest, Ticker Broadcast
+            // Entity Actions Group: Spatial Stage, Open File, Capture, Audio Brief, Digest, Ticker Broadcast
             HStack(spacing: 3) {
+                if canOpenSpatialStage() {
+                    headerIconButton(
+                        id: "header.stage",
+                        symbol: "cube.transparent",
+                        label: "Spatial Stage",
+                        detail: "Explode this session into 3D floating cards (⌥⇧E)",
+                        accent: prismAccent,
+                        disabled: !session.hasOriginalSourceText && !session.ingested.hasImage && session.latestMarkdown.isEmpty
+                    ) {
+                        onOpenSpatialStage()
+                    }
+                }
+
                 headerIconButton(
                     id: "header.openfile",
                     symbol: "folder.badge.plus",
@@ -2167,12 +2270,13 @@ private struct PrismFloatingCardView: View {
     @ViewBuilder
     private var contentArea: some View {
         if session.showVisualTab, let artifact = session.activeVisualArtifact {
+            let ownerTurnID = session.activeVisualTurnID
             PrismVisualCanvasView(
                 artifact: artifact,
                 isHealing: session.isHealingMermaid,
                 onMermaidError: { errorMsg in
                     if case .mermaid(let brokenCode) = artifact {
-                        session.healMermaidIfNeeded(brokenSource: brokenCode, errorMessage: errorMsg)
+                        session.healMermaidIfNeeded(turnID: ownerTurnID, brokenSource: brokenCode, errorMessage: errorMsg)
                     }
                 }
             )
@@ -2561,6 +2665,7 @@ private struct PrismFloatingCardView: View {
                             if let artifact = turn.visualArtifact {
                                 turnActionPill("Visual", symbol: "sparkles.rectangle.stack") {
                                     session.activeVisualArtifact = artifact
+                                    session.activeVisualTurnID = turn.id
                                     session.showVisualTab = true
                                 }
                             }

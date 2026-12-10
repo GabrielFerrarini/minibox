@@ -89,6 +89,65 @@ public final class DigestStore {
         }
     }
 
+    /// Instance convenience around the pure `filteredItems(items:filter:query:sortOrder:)` helper.
+    public func filteredItems(
+        filter: DigestQueueFilter,
+        query: String = "",
+        sortOrder: DigestSortOrder = .priority
+    ) -> [DigestItem] {
+        Self.filteredItems(items: items, filter: filter, query: query, sortOrder: sortOrder)
+    }
+
+    /// Pure queue query: applies the priority filter, then a case-insensitive search across
+    /// title, tldr, actionRequired, sourceName, and keyPoints, then sorts by priority
+    /// (tie-broken by newest) or newest-first.
+    public static func filteredItems(
+        items: [DigestItem],
+        filter: DigestQueueFilter,
+        query: String,
+        sortOrder: DigestSortOrder
+    ) -> [DigestItem] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let filtered = items.filter { item in
+            switch filter {
+            case .all:
+                if item.isArchived { return false }
+            case .actToday:
+                if item.isArchived || item.priority != .actToday { return false }
+            case .decide:
+                if item.isArchived || item.priority != .decide { return false }
+            case .fyi:
+                if item.isArchived || item.priority != .fyi { return false }
+            case .archived:
+                if !item.isArchived { return false }
+            }
+
+            guard !needle.isEmpty else { return true }
+            return matchesQuery(item, needle: needle)
+        }
+
+        switch sortOrder {
+        case .priority:
+            return filtered.sorted { lhs, rhs in
+                if lhs.priority.sortOrder != rhs.priority.sortOrder {
+                    return lhs.priority.sortOrder < rhs.priority.sortOrder
+                }
+                return lhs.createdAt > rhs.createdAt
+            }
+        case .newest:
+            return filtered.sorted { $0.createdAt > $1.createdAt }
+        }
+    }
+
+    private static func matchesQuery(_ item: DigestItem, needle: String) -> Bool {
+        item.title.lowercased().contains(needle)
+            || item.tldr.lowercased().contains(needle)
+            || item.sourceName.lowercased().contains(needle)
+            || (item.actionRequired?.lowercased().contains(needle) ?? false)
+            || item.keyPoints.contains { $0.lowercased().contains(needle) }
+    }
+
     // MARK: - Mutations
 
     @discardableResult

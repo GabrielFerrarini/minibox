@@ -52,7 +52,10 @@ public final class SpeechEngine {
     public private(set) var activeCharacterRange: NSRange? = nil
     public private(set) var lastFallbackNotice: String? = nil
     public private(set) var lastAudioFileURL: URL? = nil
+    /// Explicit surface/session owner tag for the active playback request (e.g. `"audiobrief"` vs `"prism.stage.<uuid>"`).
+    public private(set) var activeOwnerID: String? = nil
     public var onAudioFileSaved: (@MainActor (URL) -> Void)?
+    public var onPlaybackDidIdle: (@MainActor (String?) -> Void)?
     public var rate: Float = AudioBriefConfigStore.defaultRate
 
     private let synthesizer = AVSpeechSynthesizer()
@@ -101,7 +104,9 @@ public final class SpeechEngine {
     public func speak(
         text: String,
         language: String,
-        config: AudioBriefConfigStore
+        config: AudioBriefConfigStore,
+        ownerID: String? = nil,
+        onSaved: (@MainActor (URL) -> Void)? = nil
     ) {
         let provider = config.voiceProvider
         let voiceID = config.resolvedVoiceID(for: language, provider: provider)
@@ -112,7 +117,9 @@ public final class SpeechEngine {
             voiceID: voiceID,
             rate: config.rate,
             openAIModel: config.openAIModel,
-            openAIAPIKey: config.effectiveOpenAIAPIKey()
+            openAIAPIKey: config.effectiveOpenAIAPIKey(),
+            ownerID: ownerID,
+            onSaved: onSaved
         )
     }
 
@@ -140,7 +147,9 @@ public final class SpeechEngine {
         voiceID: String,
         rate: Float? = nil,
         openAIModel: String = AudioBriefConfigStore.defaultOpenAIModel,
-        openAIAPIKey: String? = nil
+        openAIAPIKey: String? = nil,
+        ownerID: String? = nil,
+        onSaved: (@MainActor (URL) -> Void)? = nil
     ) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else {
@@ -156,8 +165,7 @@ public final class SpeechEngine {
 
         generation &+= 1
         let activeGen = generation
-        delegateBridge.setCurrentGeneration(activeGen)
-        audioPlayerDelegate.setCurrentGeneration(activeGen)
+        activeOwnerID = ownerID
 
         currentText = cleaned
         currentLanguage = language
@@ -172,7 +180,7 @@ public final class SpeechEngine {
 
         switch provider {
         case .macOSNative:
-            speakWithMacOSNative(text: cleaned, language: language, preferredIdentifier: voiceID)
+            speakWithMacOSNative(text: cleaned, language: language, preferredIdentifier: voiceID, generation: activeGen)
 
         case .edgeNeural, .openAI:
             let friendlyName = AudioBriefVoiceCatalog.displayName(forVoiceID: voiceID, provider: provider)
@@ -212,7 +220,11 @@ public final class SpeechEngine {
                     self.cachedAudioData = mp3Data
                     if let savedURL = AudioBriefStorage.saveAudioData(mp3Data, languageCode: language, ext: "mp3") {
                         self.lastAudioFileURL = savedURL
-                        self.onAudioFileSaved?(savedURL)
+                        if let onSaved {
+                            onSaved(savedURL)
+                        } else if ownerID == nil {
+                            self.onAudioFileSaved?(savedURL)
+                        }
                     }
                     self.playMP3Data(mp3Data, generation: activeGen)
                 } catch is CancellationError {
@@ -222,7 +234,7 @@ public final class SpeechEngine {
                     // Graceful offline/error fallback to best macOS voice so audio still plays
                     self.lastFallbackNotice = "\(provider.displayName) unavailable — using macOS voice"
                     self.activeProvider = .macOSNative
-                    self.speakWithMacOSNative(text: cleaned, language: language, preferredIdentifier: nil)
+                    self.speakWithMacOSNative(text: cleaned, language: language, preferredIdentifier: nil, generation: activeGen)
                 }
             }
         }
@@ -274,6 +286,10 @@ public final class SpeechEngine {
     public func restart() {
         guard !currentText.isEmpty else { return }
         if let player = audioPlayer {
+            generation &+= 1
+            let activeGen = generation
+            audioPlayerDelegate.register(player: player, generation: activeGen)
+            player.delegate = audioPlayerDelegate
             player.currentTime = 0
             player.rate = playbackRateMultiplier(for: rate)
             progress = 0.0
@@ -282,6 +298,7 @@ public final class SpeechEngine {
                 state = .speaking
                 return
             }
+            audioPlayerDelegate.unregister(player: player)
         }
         speak(
             text: currentText,
@@ -290,18 +307,20 @@ public final class SpeechEngine {
             voiceID: activeVoiceID,
             rate: rate,
             openAIModel: activeOpenAIModel,
-            openAIAPIKey: activeOpenAIKey
+            openAIAPIKey: activeOpenAIKey,
+            ownerID: activeOwnerID
         )
     }
 
     public func stop() {
+        let priorOwner = activeOwnerID
         generation &+= 1
-        delegateBridge.setCurrentGeneration(generation)
-        audioPlayerDelegate.setCurrentGeneration(generation)
+        activeOwnerID = nil
         cancelActivePlaybackOnly()
         state = .idle
         progress = 0.0
         activeCharacterRange = nil
+        onPlaybackDidIdle?(priorOwner)
     }
 
     public func updateRate(_ newRate: Float, restartIfSpeaking: Bool = true) {
@@ -385,6 +404,7 @@ public final class SpeechEngine {
         guard generation == activeGen else { return }
         do {
             let player = try AVAudioPlayer(data: data)
+            audioPlayerDelegate.register(player: player, generation: activeGen)
             player.delegate = audioPlayerDelegate
             player.enableRate = true
             player.rate = playbackRateMultiplier(for: rate)
@@ -395,19 +415,21 @@ public final class SpeechEngine {
                 state = .speaking
                 startProgressTimer()
             } else {
+                audioPlayerDelegate.unregister(player: player)
                 lastFallbackNotice = "Audio player could not start — using macOS voice"
-                speakWithMacOSNative(text: currentText, language: currentLanguage, preferredIdentifier: nil)
+                speakWithMacOSNative(text: currentText, language: currentLanguage, preferredIdentifier: nil, generation: activeGen)
             }
         } catch {
             lastFallbackNotice = "Could not decode neural audio — using macOS voice"
-            speakWithMacOSNative(text: currentText, language: currentLanguage, preferredIdentifier: nil)
+            speakWithMacOSNative(text: currentText, language: currentLanguage, preferredIdentifier: nil, generation: activeGen)
         }
     }
 
     private func speakWithMacOSNative(
         text: String,
         language: String,
-        preferredIdentifier: String?
+        preferredIdentifier: String?,
+        generation activeGen: UInt64
     ) {
         let voice = Self.bestVoice(
             forLanguage: language,
@@ -418,6 +440,7 @@ public final class SpeechEngine {
 
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
+        delegateBridge.register(utterance: utterance, generation: activeGen)
         utterance.rate = self.rate
         utterance.pitchMultiplier = 1.0
         utterance.preUtteranceDelay = 0.05
@@ -448,9 +471,12 @@ public final class SpeechEngine {
 
     private func handleAudioPlayerFinished(generation eventGen: UInt64) {
         guard eventGen == generation else { return }
+        let priorOwner = activeOwnerID
         stopProgressTimer()
         progress = 1.0
         state = .idle
+        activeOwnerID = nil
+        onPlaybackDidIdle?(priorOwner)
     }
 
     private func playbackRateMultiplier(for speechRate: Float) -> Float {
@@ -581,12 +607,18 @@ public final class SpeechEngine {
             let endPos = min(activeTotalUTF16Length, location + length)
             progress = min(1.0, max(0.0, Double(endPos) / Double(max(1, activeTotalUTF16Length))))
         case .finished:
+            let priorOwner = activeOwnerID
             progress = 1.0
             activeCharacterRange = nil
             state = .idle
+            activeOwnerID = nil
+            onPlaybackDidIdle?(priorOwner)
         case .cancelled:
+            let priorOwner = activeOwnerID
             activeCharacterRange = nil
             state = .idle
+            activeOwnerID = nil
+            onPlaybackDidIdle?(priorOwner)
         }
     }
 }
@@ -609,40 +641,50 @@ private struct SpeechDelegateEvent: Sendable {
 
 private final class SpeechDelegateBridge: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     private let lock = NSLock()
-    private var currentGeneration: UInt64 = 0
+    private var utteranceGenerations: [ObjectIdentifier: UInt64] = [:]
     var onEvent: (@Sendable (SpeechDelegateEvent) -> Void)?
 
-    func setCurrentGeneration(_ generation: UInt64) {
+    func register(utterance: AVSpeechUtterance, generation: UInt64) {
         lock.lock()
-        currentGeneration = generation
+        utteranceGenerations[ObjectIdentifier(utterance)] = generation
+        if utteranceGenerations.count > 16 {
+            let keep = ObjectIdentifier(utterance)
+            utteranceGenerations = utteranceGenerations.filter { $0.key == keep }
+        }
         lock.unlock()
     }
 
-    private func activeGeneration() -> UInt64 {
+    private func generation(for utterance: AVSpeechUtterance, remove: Bool = false) -> UInt64? {
+        let key = ObjectIdentifier(utterance)
         lock.lock()
-        let gen = currentGeneration
+        let gen = remove ? utteranceGenerations.removeValue(forKey: key) : utteranceGenerations[key]
         lock.unlock()
         return gen
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        onEvent?(SpeechDelegateEvent(generation: activeGeneration(), kind: .started))
+        guard let gen = generation(for: utterance) else { return }
+        onEvent?(SpeechDelegateEvent(generation: gen, kind: .started))
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didPause utterance: AVSpeechUtterance) {
-        onEvent?(SpeechDelegateEvent(generation: activeGeneration(), kind: .paused))
+        guard let gen = generation(for: utterance) else { return }
+        onEvent?(SpeechDelegateEvent(generation: gen, kind: .paused))
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didContinue utterance: AVSpeechUtterance) {
-        onEvent?(SpeechDelegateEvent(generation: activeGeneration(), kind: .continued))
+        guard let gen = generation(for: utterance) else { return }
+        onEvent?(SpeechDelegateEvent(generation: gen, kind: .continued))
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        onEvent?(SpeechDelegateEvent(generation: activeGeneration(), kind: .finished))
+        guard let gen = generation(for: utterance, remove: true) else { return }
+        onEvent?(SpeechDelegateEvent(generation: gen, kind: .finished))
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        onEvent?(SpeechDelegateEvent(generation: activeGeneration(), kind: .cancelled))
+        guard let gen = generation(for: utterance, remove: true) else { return }
+        onEvent?(SpeechDelegateEvent(generation: gen, kind: .cancelled))
     }
 
     func speechSynthesizer(
@@ -650,8 +692,9 @@ private final class SpeechDelegateBridge: NSObject, AVSpeechSynthesizerDelegate,
         willSpeakRangeOfSpeechString characterRange: NSRange,
         utterance: AVSpeechUtterance
     ) {
+        guard let gen = generation(for: utterance) else { return }
         onEvent?(SpeechDelegateEvent(
-            generation: activeGeneration(),
+            generation: gen,
             kind: .progress(location: characterRange.location, length: characterRange.length)
         ))
     }
@@ -659,23 +702,32 @@ private final class SpeechDelegateBridge: NSObject, AVSpeechSynthesizerDelegate,
 
 private final class AudioPlayerDelegateBridge: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
     private let lock = NSLock()
-    private var currentGeneration: UInt64 = 0
+    private var playerGenerations: [ObjectIdentifier: UInt64] = [:]
     var onFinish: (@Sendable (UInt64) -> Void)?
 
-    func setCurrentGeneration(_ generation: UInt64) {
+    func register(player: AVAudioPlayer, generation: UInt64) {
         lock.lock()
-        currentGeneration = generation
+        playerGenerations[ObjectIdentifier(player)] = generation
+        if playerGenerations.count > 16 {
+            let keep = ObjectIdentifier(player)
+            playerGenerations = playerGenerations.filter { $0.key == keep }
+        }
         lock.unlock()
     }
 
-    private func activeGeneration() -> UInt64 {
+    func unregister(player: AVAudioPlayer) {
         lock.lock()
-        let gen = currentGeneration
+        playerGenerations.removeValue(forKey: ObjectIdentifier(player))
         lock.unlock()
-        return gen
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        onFinish?(activeGeneration())
+        let key = ObjectIdentifier(player)
+        lock.lock()
+        let gen = playerGenerations.removeValue(forKey: key)
+        lock.unlock()
+        if let gen {
+            onFinish?(gen)
+        }
     }
 }

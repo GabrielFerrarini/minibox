@@ -251,6 +251,138 @@ struct DigestTests {
         #expect(DigestPreferences.endpointURL(in: defaults) == "http://127.0.0.1:9000/v1")
     }
 
+    @Test("DigestSortOrder persists under minibox.digest.sortOrder via DigestPreferences & DigestConfigStore")
+    @MainActor
+    func sortOrderPreferencePersistence() throws {
+        #expect(DigestPreferences.sortOrderKey.hasPrefix("minibox.digest."))
+        #expect(DigestSortOrder.priority.rawValue == "Priority")
+        #expect(DigestSortOrder.newest.rawValue == "Newest")
+        #expect(DigestSortOrder.allCases.count == 2)
+
+        let suiteName = "com.tiago.minibox.digest.sort.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Default is .priority when nothing is stored
+        #expect(DigestPreferences.sortOrder(in: defaults) == .priority)
+
+        // Explicit persistence round-trip
+        DigestPreferences.setSortOrder(.newest, in: defaults)
+        #expect(DigestPreferences.sortOrder(in: defaults) == .newest)
+
+        // DigestConfigStore loads the persisted order and writes back on mutation
+        let config = DigestConfigStore(defaults: defaults)
+        #expect(config.sortOrder == .newest)
+        config.sortOrder = .priority
+
+        let reloaded = DigestConfigStore(defaults: defaults)
+        #expect(reloaded.sortOrder == .priority)
+    }
+
+    @Test("DigestStore.filteredItems matches queries across fields and sorts by priority or newest")
+    @MainActor
+    func filteredItemsQueryMatchingAndSorting() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-digest-filter-\(UUID().uuidString)", isDirectory: true)
+        let storageURL = tempDir.appendingPathComponent("digest-queue.json", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let older = Date(timeIntervalSince1970: 1_700_000_000)
+        let middle = Date(timeIntervalSince1970: 1_730_000_000)
+        let newest = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let redis = DigestItem(
+            createdAt: older,
+            sourceName: "Slack",
+            rawText: "Redis failover alert",
+            title: "Verify Redis Failover",
+            tldr: "Redis failed over in eu-west-1 and needs verification.",
+            keyPoints: ["Replica lag must be zero"],
+            actionRequired: "Verify replica health before 5pm",
+            priority: .actToday,
+            status: .ready
+        )
+        let vector = DigestItem(
+            createdAt: newest,
+            sourceName: "Notion",
+            rawText: "Vector DB notes",
+            title: "Vector DB Vendor Notes",
+            tldr: "Comparing pgvector and Qdrant for 10M vectors.",
+            keyPoints: ["pgvector keeps infra simpler"],
+            priority: .fyi,
+            status: .ready
+        )
+        let decide = DigestItem(
+            createdAt: middle,
+            sourceName: "Qdrant RFC",
+            rawText: "Choose a vector DB vendor",
+            title: "Choose Vector DB Vendor",
+            tldr: "Pick between pgvector and Qdrant by Friday.",
+            keyPoints: [],
+            actionRequired: "Approve preferred vendor",
+            priority: .decide,
+            status: .ready
+        )
+        let archived = DigestItem(
+            createdAt: newest,
+            sourceName: "Email",
+            rawText: "Quarterly review complete",
+            title: "Quarterly Review",
+            tldr: "Finished reading the quarterly review.",
+            priority: .fyi,
+            status: .ready,
+            isArchived: true
+        )
+        let all = [redis, vector, decide, archived]
+
+        // Title match (case-insensitive)
+        let titleMatches = DigestStore.filteredItems(items: all, filter: .all, query: "REDIS failover", sortOrder: .priority)
+        #expect(titleMatches.map(\.id) == [redis.id])
+
+        // keyPoints match (phrase unique to keyPoints)
+        let keyPointMatches = DigestStore.filteredItems(items: all, filter: .all, query: "infra simpler", sortOrder: .priority)
+        #expect(keyPointMatches.map(\.id) == [vector.id])
+
+        // sourceName match
+        let sourceMatches = DigestStore.filteredItems(items: all, filter: .all, query: "qdrant rfc", sortOrder: .priority)
+        #expect(sourceMatches.map(\.id) == [decide.id])
+
+        // actionRequired match
+        let actionMatches = DigestStore.filteredItems(items: all, filter: .all, query: "approve preferred vendor", sortOrder: .priority)
+        #expect(actionMatches.map(\.id) == [decide.id])
+
+        // tldr match
+        let tldrMatches = DigestStore.filteredItems(items: all, filter: .all, query: "10m vectors", sortOrder: .priority)
+        #expect(tldrMatches.map(\.id) == [vector.id])
+
+        // Whitespace-only query behaves like an empty query
+        let whitespaceMatches = DigestStore.filteredItems(items: all, filter: .all, query: "   ", sortOrder: .priority)
+        #expect(whitespaceMatches.count == 3)
+
+        // .all excludes archived and sorts Act Today → Decide → FYI
+        let prioritySorted = DigestStore.filteredItems(items: all, filter: .all, query: "", sortOrder: .priority)
+        #expect(prioritySorted.map(\.id) == [redis.id, decide.id, vector.id])
+
+        // .newest sorts newest-first
+        let newestSorted = DigestStore.filteredItems(items: all, filter: .all, query: "", sortOrder: .newest)
+        #expect(newestSorted.map(\.id) == [vector.id, decide.id, redis.id])
+
+        // Archived filter only surfaces archived items
+        let archivedOnly = DigestStore.filteredItems(items: all, filter: .archived, query: "", sortOrder: .priority)
+        #expect(archivedOnly.map(\.id) == [archived.id])
+
+        // Priority filter combines with the archived exclusion (FYI filter never shows archived)
+        let fyiWithArchivedQuery = DigestStore.filteredItems(items: all, filter: .fyi, query: "quarterly", sortOrder: .newest)
+        #expect(fyiWithArchivedQuery.isEmpty)
+
+        // Instance convenience method delegates to the same pure helper
+        let store = DigestStore(storageURL: storageURL)
+        store.enqueue(rawText: "Quarterly review complete", sourceName: "Email")
+        let instanceMatches = store.filteredItems(filter: .all, query: "quarterly", sortOrder: .newest)
+        #expect(instanceMatches.count == 1)
+        #expect(instanceMatches.first?.sourceName == "Email")
+    }
+
     @Test("DigestMiniApp registers digest_enqueue & digest_list MCP tools and Command Palette provider")
     @MainActor
     func mcpToolsAndCommandSearchRegistration() async throws {

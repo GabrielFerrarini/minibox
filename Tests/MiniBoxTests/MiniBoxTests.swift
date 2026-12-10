@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 import MiniBoxCore
 import SnapShotTool
 import SwiftUI
@@ -260,6 +261,110 @@ struct MiniBoxTests {
         #expect(reloaded.width == 120)
         #expect(reloaded.height == 80)
         #expect(storage.loadThumbnail(for: first) != nil)
+    }
+
+    @Test("SnapShotStorage.filterItems handles empty queries and matches filename or dimensions case-insensitively")
+    func storageFilterItemsPureHelper() throws {
+        let items = [
+            Self.makeScreenshot(url: URL(fileURLWithPath: "/tmp/Screenshot 2026-12-08 at 10.15.30.png"), filename: "Screenshot 2026-12-08 at 10.15.30.png", width: 1920, height: 1080),
+            Self.makeScreenshot(url: URL(fileURLWithPath: "/tmp/capture_final_v2.png"), filename: "capture_final_v2.png", width: 800, height: 600)
+        ]
+
+        // Empty and whitespace-only queries return everything unchanged
+        #expect(SnapShotStorage.filterItems(items, query: "").count == 2)
+        #expect(SnapShotStorage.filterItems(items, query: "   \n\t ").count == 2)
+
+        // Case-insensitive filename match
+        #expect(SnapShotStorage.filterItems(items, query: "SCREENSHOT").map(\.id) == [items[0].id])
+        #expect(SnapShotStorage.filterItems(items, query: "capture_final").map(\.id) == [items[1].id])
+
+        // Dimensions label match (e.g. "1920")
+        #expect(SnapShotStorage.filterItems(items, query: "1920").map(\.id) == [items[0].id])
+        #expect(SnapShotStorage.filterItems(items, query: "800 × 600").map(\.id) == [items[1].id])
+
+        // Non-matching query filters everything out
+        #expect(SnapShotStorage.filterItems(items, query: "no-such-match").isEmpty)
+    }
+
+    @Test("SnapShotStorage.resolvedSelection retains visible selection, falls back, and returns nil when empty")
+    func storageResolvedSelectionPureHelper() throws {
+        let a = Self.makeScreenshot(url: URL(fileURLWithPath: "/tmp/a.png"), filename: "a.png", width: 100, height: 100)
+        let b = Self.makeScreenshot(url: URL(fileURLWithPath: "/tmp/b.png"), filename: "b.png", width: 200, height: 200)
+
+        // No current selection falls back to the first visible item
+        #expect(SnapShotStorage.resolvedSelection(current: nil, in: [a, b])?.id == a.id)
+
+        // A still-visible selection is retained even when it is not first
+        #expect(SnapShotStorage.resolvedSelection(current: b, in: [a, b])?.id == b.id)
+
+        // Filtered-out selection falls back to the first visible item
+        #expect(SnapShotStorage.resolvedSelection(current: b, in: [a])?.id == a.id)
+
+        // Deleted / empty visible list resolves to nil
+        #expect(SnapShotStorage.resolvedSelection(current: b, in: []) == nil)
+        #expect(SnapShotStorage.resolvedSelection(current: nil, in: []) == nil)
+    }
+
+    @Test("SnapShotStorage.loadThumbnail decodes a synthetic PNG at inspector resolution")
+    @MainActor
+    func storageLoadThumbnailAtInspectorResolution() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-thumb-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "com.tiago.minibox.thumb.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let storage = SnapShotStorage(defaults: defaults, customFolder: tempDir)
+
+        // Write a synthetic 2400x1600 PNG to disk
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: 2400,
+            height: 1600,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.6, blue: 0.9, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 2400, height: 1600))
+        let img = try #require(ctx.makeImage())
+
+        let pngURL = tempDir.appendingPathComponent("synthetic.png")
+        let dest = try #require(CGImageDestinationCreateWithURL(pngURL as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, img, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let item = SavedScreenshot(
+            id: pngURL.path,
+            url: pngURL,
+            filename: "synthetic.png",
+            createdAt: Date(),
+            pixelWidth: 2400,
+            pixelHeight: 1600,
+            fileSizeBytes: 0
+        )
+
+        let thumb = try #require(storage.loadThumbnail(for: item, maxPixelSize: 1200))
+        let cgThumb = try #require(thumb.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        #expect(cgThumb.width > 0 && cgThumb.width <= 1200)
+        #expect(cgThumb.height > 0 && cgThumb.height <= 1200)
+    }
+
+    private static func makeScreenshot(url: URL, filename: String, width: Int, height: Int) -> SavedScreenshot {
+        SavedScreenshot(
+            id: url.path,
+            url: url,
+            filename: filename,
+            createdAt: Date(),
+            pixelWidth: width,
+            pixelHeight: height,
+            fileSizeBytes: 0
+        )
     }
 
     @MainActor

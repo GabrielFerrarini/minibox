@@ -237,12 +237,36 @@ public enum DigestQueueFilter: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+/// How the Digest queue is ordered: by priority (Act Today → Decide → FYI, tie-broken by newest)
+/// or purely newest-first.
+public enum DigestSortOrder: String, CaseIterable, Identifiable, Sendable {
+    case priority = "Priority"
+    case newest = "Newest"
+
+    public var id: String { rawValue }
+
+    public var symbolName: String {
+        switch self {
+        case .priority: return "line.3.horizontal.decrease"
+        case .newest: return "clock.fill"
+        }
+    }
+
+    public var helpText: String {
+        switch self {
+        case .priority: return "Sorted by priority — click to sort newest first"
+        case .newest: return "Sorted newest first — click to sort by priority"
+        }
+    }
+}
+
 // MARK: - Scoped Preferences (Rule R06: minibox.digest.*)
 
 public enum DigestPreferences {
     public static let aiProfileKey = "minibox.digest.aiProfile"
     public static let endpointURLKey = "minibox.digest.endpointURL"
     public static let autoProcessKey = "minibox.digest.autoProcess"
+    public static let sortOrderKey = "minibox.digest.sortOrder"
 
     public static let defaultEndpointURL = "http://127.0.0.1:8000/v1"
     public static let defaultAIProfile = MiniBoxAIProfile(
@@ -279,6 +303,17 @@ public enum DigestPreferences {
 
     public static func setAutoProcess(_ enabled: Bool, in defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: autoProcessKey)
+    }
+
+    public static func sortOrder(in defaults: UserDefaults = .standard) -> DigestSortOrder {
+        guard let raw = defaults.string(forKey: sortOrderKey) else {
+            return .priority
+        }
+        return DigestSortOrder(rawValue: raw) ?? .priority
+    }
+
+    public static func setSortOrder(_ order: DigestSortOrder, in defaults: UserDefaults = .standard) {
+        defaults.set(order.rawValue, forKey: sortOrderKey)
     }
 
     public static func aiProfile(in defaults: UserDefaults = .standard) -> MiniBoxAIProfile {
@@ -323,6 +358,12 @@ public final class DigestConfigStore {
         }
     }
 
+    public var sortOrder: DigestSortOrder {
+        didSet {
+            DigestPreferences.setSortOrder(sortOrder, in: defaults)
+        }
+    }
+
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
@@ -330,6 +371,7 @@ public final class DigestConfigStore {
         DigestPreferences.registerDefaults(in: defaults)
         self.aiProfile = DigestPreferences.aiProfile(in: defaults)
         self.autoProcess = DigestPreferences.autoProcess(in: defaults)
+        self.sortOrder = DigestPreferences.sortOrder(in: defaults)
     }
 
     public func resetToDefaultProfile() {

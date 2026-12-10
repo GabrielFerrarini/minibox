@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import MiniBoxCore
@@ -1374,100 +1375,162 @@ public actor PrismHarnessRunner {
         startTime: ContinuousClock.Instant,
         onStdoutChunk: (@Sendable (String) -> Void)?
     ) async throws -> (stdout: String, stderr: String, exitCode: Int32, firstByteMs: Int?) {
-        try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executablePath)
-            process.arguments = arguments
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
 
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            var env = ProcessInfo.processInfo.environment
-            let existingPath = env["PATH"] ?? "/usr/bin:/bin"
-            env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
-            for (k, v) in extraEnv { env[k] = v }
-            process.environment = env
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var env = ProcessInfo.processInfo.environment
+        let existingPath = env["PATH"] ?? "/usr/bin:/bin"
+        env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
+        for (k, v) in extraEnv { env[k] = v }
+        process.environment = env
 
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = errPipe
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
 
-            if let stdinText {
-                let inPipe = Pipe()
-                process.standardInput = inPipe
-                if let data = stdinText.data(using: .utf8) {
-                    inPipe.fileHandleForWriting.write(data)
+        let inPipe: Pipe? = stdinText != nil ? Pipe() : nil
+        if let inPipe {
+            process.standardInput = inPipe
+        }
+
+        final class CancellationBox: @unchecked Sendable {
+            let lock = NSLock()
+            var cancelled = false
+            var processRef: Process?
+            var stdinWriteHandle: FileHandle?
+
+            func cancel() {
+                lock.lock()
+                cancelled = true
+                let proc = processRef
+                let handle = stdinWriteHandle
+                lock.unlock()
+                if let handle { try? handle.close() }
+                if let proc, proc.isRunning { proc.terminate() }
+            }
+        }
+        let cancelBox = CancellationBox()
+        cancelBox.processRef = process
+        cancelBox.stdinWriteHandle = inPipe?.fileHandleForWriting
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                final class BufferBox: @unchecked Sendable {
+                    let lock = NSLock()
+                    var outData = Data()
+                    var errData = Data()
+                    var firstByteMs: Int?
+                    var finished = false
                 }
-                try? inPipe.fileHandleForWriting.close()
-            }
+                let box = BufferBox()
 
-            final class BufferBox: @unchecked Sendable {
-                let lock = NSLock()
-                var outData = Data()
-                var errData = Data()
-                var firstByteMs: Int?
-                var finished = false
-            }
-            let box = BufferBox()
-
-            outPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                guard !chunk.isEmpty else { return }
-                box.lock.lock()
-                if box.firstByteMs == nil {
-                    box.firstByteMs = PrismHarnessRunner.elapsedMs(since: startTime)
+                outPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    guard !chunk.isEmpty else { return }
+                    box.lock.lock()
+                    if box.firstByteMs == nil {
+                        box.firstByteMs = PrismHarnessRunner.elapsedMs(since: startTime)
+                    }
+                    box.outData.append(chunk)
+                    let snapshot = String(data: box.outData, encoding: .utf8)
+                    box.lock.unlock()
+                    if let snapshot {
+                        onStdoutChunk?(PrismOutputParser.stripThinkBlocks(snapshot))
+                    }
                 }
-                box.outData.append(chunk)
-                let snapshot = String(data: box.outData, encoding: .utf8)
-                box.lock.unlock()
-                if let snapshot {
-                    onStdoutChunk?(PrismOutputParser.stripThinkBlocks(snapshot))
+
+                errPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    guard !chunk.isEmpty else { return }
+                    box.lock.lock()
+                    box.errData.append(chunk)
+                    box.lock.unlock()
+                }
+
+                let timeoutTask = Task.detached {
+                    try? await Task.sleep(for: .seconds(max(10, timeoutSeconds)))
+                    if !Task.isCancelled, process.isRunning {
+                        process.terminate()
+                    }
+                }
+
+                process.terminationHandler = { proc in
+                    timeoutTask.cancel()
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    if let inPipe {
+                        try? inPipe.fileHandleForWriting.close()
+                    }
+
+                    let tailOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    let tailErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+
+                    box.lock.lock()
+                    if !tailOut.isEmpty { box.outData.append(tailOut) }
+                    if !tailErr.isEmpty { box.errData.append(tailErr) }
+                    let outStr = String(data: box.outData, encoding: .utf8) ?? ""
+                    let errStr = String(data: box.errData, encoding: .utf8) ?? ""
+                    let ttft = box.firstByteMs
+                    let alreadyFinished = box.finished
+                    box.finished = true
+                    box.lock.unlock()
+
+                    if !alreadyFinished {
+                        continuation.resume(returning: (outStr, errStr, proc.terminationStatus, ttft))
+                    }
+                }
+
+                // Atomically check cancellation and launch under `cancelBox.lock` so a concurrent
+                // cancellation can never slip between the check and `process.run()`.
+                cancelBox.lock.lock()
+                if cancelBox.cancelled || Task.isCancelled {
+                    cancelBox.lock.unlock()
+                    timeoutTask.cancel()
+                    if let inPipe { try? inPipe.fileHandleForWriting.close() }
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let runError: Error?
+                do {
+                    try process.run()
+                    runError = nil
+                } catch {
+                    runError = error
+                }
+                let cancelledDuringLaunch = cancelBox.cancelled
+                cancelBox.lock.unlock()
+
+                if let runError {
+                    timeoutTask.cancel()
+                    if let inPipe { try? inPipe.fileHandleForWriting.close() }
+                    continuation.resume(throwing: runError)
+                    return
+                }
+                if cancelledDuringLaunch {
+                    if let inPipe { try? inPipe.fileHandleForWriting.close() }
+                    if process.isRunning { process.terminate() }
+                    return
+                }
+
+                // Feed stdin asynchronously AFTER `process.run()` with `F_SETNOSIGPIPE` set on the write fd
+                // so a child exiting early produces a clean `EPIPE` error instead of terminating MiniBox with `SIGPIPE`.
+                if let inPipe, let stdinText {
+                    let data = Data(stdinText.utf8)
+                    let writeHandle = inPipe.fileHandleForWriting
+                    _ = Darwin.fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        if !data.isEmpty {
+                            try? writeHandle.write(contentsOf: data)
+                        }
+                        try? writeHandle.close()
+                    }
                 }
             }
-
-            errPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                guard !chunk.isEmpty else { return }
-                box.lock.lock()
-                box.errData.append(chunk)
-                box.lock.unlock()
-            }
-
-            let timeoutTask = Task.detached {
-                try? await Task.sleep(for: .seconds(max(10, timeoutSeconds)))
-                if !Task.isCancelled, process.isRunning {
-                    process.terminate()
-                }
-            }
-
-            process.terminationHandler = { proc in
-                timeoutTask.cancel()
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
-
-                let tailOut = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let tailErr = errPipe.fileHandleForReading.readDataToEndOfFile()
-
-                box.lock.lock()
-                if !tailOut.isEmpty { box.outData.append(tailOut) }
-                if !tailErr.isEmpty { box.errData.append(tailErr) }
-                let outStr = String(data: box.outData, encoding: .utf8) ?? ""
-                let errStr = String(data: box.errData, encoding: .utf8) ?? ""
-                let ttft = box.firstByteMs
-                let alreadyFinished = box.finished
-                box.finished = true
-                box.lock.unlock()
-
-                if !alreadyFinished {
-                    continuation.resume(returning: (outStr, errStr, proc.terminationStatus, ttft))
-                }
-            }
-
-            do {
-                try process.run()
-            } catch {
-                timeoutTask.cancel()
-                continuation.resume(throwing: error)
-            }
+        } onCancel: {
+            cancelBox.cancel()
         }
     }
 

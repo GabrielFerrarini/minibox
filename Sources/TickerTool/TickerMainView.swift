@@ -2250,10 +2250,7 @@ public struct TickerMainView: View {
     }
 
     private func clearReadItems() {
-        let readIDs = store.activeItems.filter(\.isRead).map(\.id)
-        for id in readIDs {
-            store.dismiss(id: id)
-        }
+        _ = store.clearRead()
     }
 
     private func sendItemToDigest(_ item: TickerItem) {

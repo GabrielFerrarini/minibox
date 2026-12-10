@@ -390,6 +390,124 @@ struct TickerTests {
         #expect(restFeedsJSON["count"] as? Int == 1)
     }
 
+    @Test("TickerStore dedupeKey upsert is idempotent for identical content and only resets read state on substantive change")
+    @MainActor
+    func dedupeUpsertIdempotency() throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-idempotent-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = TickerStore(storageURL: tempURL)
+        let posted = try #require(store.postWithOutcome(
+            text: "RSS: Swift 6.1 released",
+            details: "Compiler and toolchain improvements",
+            source: "Hacker News",
+            channel: "tech-news",
+            priority: .normal,
+            dedupeKey: "rss-swift-6-1",
+            ttlMinutes: 60
+        ))
+        #expect(posted.wasUpdated == false)
+        store.markRead(id: posted.item.id, isRead: true)
+        let originalUpdatedAt = try #require(store.items.first(where: { $0.id == posted.item.id })?.updatedAt)
+        let originalExpiresAt = try #require(store.items.first(where: { $0.id == posted.item.id })?.expiresAt)
+
+        // Identical re-post (e.g. an RSS poll re-delivering the same item): keeps read state and age.
+        let identical = try #require(store.postWithOutcome(
+            text: "RSS: Swift 6.1 released",
+            details: "Compiler and toolchain improvements",
+            source: "Hacker News",
+            channel: "tech-news",
+            priority: .normal,
+            dedupeKey: "rss-swift-6-1",
+            ttlMinutes: 60
+        ))
+        #expect(identical.wasUpdated == true)
+        #expect(identical.item.isRead == true)
+        #expect(identical.item.updatedAt == originalUpdatedAt)
+        // TTL refresh only moves the expiry forward; it never resurrects the item.
+        #expect(identical.item.expiresAt != nil)
+        #expect(identical.item.expiresAt! >= originalExpiresAt)
+
+        // Changed text with the same dedupeKey: substantive update flips it back to unread.
+        let changedText = try #require(store.postWithOutcome(
+            text: "RSS: Swift 6.1.1 released",
+            details: "Compiler and toolchain improvements",
+            source: "Hacker News",
+            channel: "tech-news",
+            priority: .normal,
+            dedupeKey: "rss-swift-6-1"
+        ))
+        #expect(changedText.wasUpdated == true)
+        #expect(changedText.item.isRead == false)
+        #expect(changedText.item.updatedAt >= originalUpdatedAt)
+
+        // Changed priority also counts as a substantive update.
+        store.markRead(id: changedText.item.id, isRead: true)
+        let changedPriority = try #require(store.postWithOutcome(
+            text: "RSS: Swift 6.1.1 released",
+            details: "Compiler and toolchain improvements",
+            source: "Hacker News",
+            channel: "tech-news",
+            priority: .urgent,
+            dedupeKey: "rss-swift-6-1"
+        ))
+        #expect(changedPriority.wasUpdated == true)
+        #expect(changedPriority.item.priority == .urgent)
+        #expect(changedPriority.item.isRead == false)
+
+        // Identical re-post after the change is again a no-op for read state.
+        let identicalAgain = try #require(store.postWithOutcome(
+            text: "RSS: Swift 6.1.1 released",
+            details: "Compiler and toolchain improvements",
+            source: "Hacker News",
+            channel: "tech-news",
+            priority: .urgent,
+            dedupeKey: "rss-swift-6-1"
+        ))
+        #expect(identicalAgain.wasUpdated == true)
+        #expect(identicalAgain.item.isRead == false)
+        #expect(identicalAgain.item.updatedAt == changedPriority.item.updatedAt)
+    }
+
+    @Test("TickerStore.clearRead removes only read items, honors channel scope, and persists")
+    @MainActor
+    func clearReadScopedAndPersisted() throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minibox-ticker-clearread-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = TickerStore(storageURL: tempURL)
+        let newsA = try #require(store.post(text: "Read news A", channel: "tech-news"))
+        let newsB = try #require(store.post(text: "Read news B", channel: "tech-news"))
+        let swiftNews = try #require(store.post(text: "Read Swift news", channel: "swift"))
+        let unreadAlert = try #require(store.post(text: "Unread alert", channel: "alerts"))
+        store.markRead(id: newsA.id, isRead: true)
+        store.markRead(id: newsB.id, isRead: true)
+        store.markRead(id: swiftNews.id, isRead: true)
+
+        // Channel-scoped clear removes only read items in that channel.
+        let removedScoped = store.clearRead(channel: "tech-news")
+        #expect(removedScoped == 2)
+        #expect(store.items.count == 2)
+        #expect(store.items.contains(where: { $0.id == swiftNews.id }))
+        #expect(store.items.contains(where: { $0.id == unreadAlert.id }))
+
+        // Unscoped clear removes the remaining read item and preserves unread ones.
+        let removedAll = store.clearRead()
+        #expect(removedAll == 1)
+        #expect(store.items.count == 1)
+        #expect(store.items.first?.id == unreadAlert.id)
+
+        // Nothing left to clear: returns 0 and does not rewrite the board.
+        #expect(store.clearRead() == 0)
+
+        // Removals persisted across reload.
+        let reloaded = TickerStore(storageURL: tempURL)
+        #expect(reloaded.items.count == 1)
+        #expect(reloaded.items.first?.id == unreadAlert.id)
+    }
+
     @Test("TickerFeedXMLParser parses RSS 2.0 and Atom feeds, strips HTML tags, decodes entities, and deduplicates")
     func feedXMLParsingRSSAndAtom() throws {
         let rssXML = """

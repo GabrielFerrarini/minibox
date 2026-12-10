@@ -16,6 +16,7 @@ public struct DigestMainView: View {
     private let onListenText: (@MainActor (String, String) -> Void)?
 
     @State private var selectedFilter: DigestQueueFilter = .all
+    @State private var searchQuery = ""
     @State private var localModelDetected: String?
     @State private var expandedRawItemIDs: Set<UUID> = []
     @State private var showQuickDropBox = false
@@ -199,21 +200,39 @@ public struct DigestMainView: View {
                 .fill(MiniBoxTheme.hairline)
                 .frame(height: 1)
 
-            let visibleItems = store.filteredItems(for: selectedFilter)
+            let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let visibleItems = store.filteredItems(
+                filter: selectedFilter,
+                query: searchQuery,
+                sortOrder: config.sortOrder
+            )
             if visibleItems.isEmpty {
-                emptyQueueState
+                if trimmedQuery.isEmpty {
+                    emptyQueueState
+                } else {
+                    emptySearchState
+                }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        if selectedFilter == .all {
-                            groupedQueueSections
+                        if selectedFilter == .all && trimmedQuery.isEmpty && config.sortOrder == .priority {
+                            groupedQueueSections(for: visibleItems)
                         } else {
+                            let sectionTitle: String = {
+                                if !trimmedQuery.isEmpty {
+                                    return "Search · \(trimmedQuery)"
+                                }
+                                if selectedFilter == .all && config.sortOrder == .newest {
+                                    return "Newest First"
+                                }
+                                return selectedFilter.rawValue
+                            }()
                             VStack(alignment: .leading, spacing: 10) {
                                 MiniAppSectionHeader(
-                                    selectedFilter.rawValue,
+                                    sectionTitle,
                                     count: visibleItems.count
                                 ) {
-                                    if selectedFilter == .archived {
+                                    if selectedFilter == .archived && trimmedQuery.isEmpty {
                                         MiniAppActionButton(
                                             "Clear Archived",
                                             symbolName: "trash",
@@ -249,6 +268,9 @@ public struct DigestMainView: View {
             }
 
             Spacer(minLength: 8)
+
+            queueSearchField
+            sortTogglePill
 
             if onDropText != nil {
                 MiniAppActionButton(
@@ -330,6 +352,72 @@ public struct DigestMainView: View {
         }
     }
 
+    private var queueSearchField: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.tertiary)
+
+            TextField("Search queue", text: $searchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .frame(width: 130)
+
+            if !searchQuery.isEmpty {
+                Button {
+                    withAnimation(MiniBoxTheme.hoverAnimation) {
+                        searchQuery = ""
+                    }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear search")
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(MiniBoxTheme.subtleFill)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+        )
+    }
+
+    private var sortTogglePill: some View {
+        Button {
+            withAnimation(MiniBoxTheme.hoverAnimation) {
+                config.sortOrder = config.sortOrder == .priority ? .newest : .priority
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: config.sortOrder.symbolName)
+                    .font(.system(size: 9.5, weight: .semibold))
+
+                Text(config.sortOrder.rawValue)
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 4.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(MiniBoxTheme.subtleFill)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(config.sortOrder.helpText)
+    }
+
     private func filterPill(_ filter: DigestQueueFilter) -> some View {
         let isSelected = selectedFilter == filter
         let count = store.count(for: filter)
@@ -383,9 +471,9 @@ public struct DigestMainView: View {
     }
 
     @ViewBuilder
-    private var groupedQueueSections: some View {
+    private func groupedQueueSections(for items: [DigestItem]) -> some View {
         ForEach(DigestPriority.allCases) { priority in
-            let sectionItems = store.activeItems.filter { $0.priority == priority }
+            let sectionItems = items.filter { $0.priority == priority }
             if !sectionItems.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     MiniAppSectionHeader(priority.displayName, count: sectionItems.count)
@@ -505,6 +593,17 @@ public struct DigestMainView: View {
                             compact: true
                         ) {
                             makeEntity(for: item)
+                        }
+
+                        if item.status == .ready {
+                            MiniAppIconButton(
+                                symbolName: "checkmark.bubble.fill",
+                                help: quickCopyHelp(for: item),
+                                size: 26,
+                                tint: DigestAccent.emeraldTeal
+                            ) {
+                                copyQuickAction(for: item)
+                            }
                         }
 
                         MiniAppIconButton(
@@ -740,6 +839,49 @@ public struct DigestMainView: View {
                         }
                         .padding(.top, 4)
                     }
+                }
+                .frame(maxWidth: 440)
+            }
+            Spacer()
+        }
+        .padding(24)
+    }
+
+    private var emptySearchState: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            MiniAppSurface(cornerRadius: MiniBoxTheme.radiusLG, padding: 24, elevated: true) {
+                VStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusMD, style: .continuous)
+                            .fill(DigestAccent.emeraldTeal.opacity(0.12))
+                            .frame(width: 48, height: 48)
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(DigestAccent.emeraldTeal)
+                    }
+
+                    Text("No matches for \"\(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))\"")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+
+                    Text("Try a shorter query, or clear the search to see the full queue.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+
+                    MiniAppActionButton(
+                        "Clear Search",
+                        symbolName: "xmark.circle.fill",
+                        variant: .primary,
+                        size: .compact
+                    ) {
+                        withAnimation(MiniBoxTheme.hoverAnimation) {
+                            searchQuery = ""
+                        }
+                    }
+                    .padding(.top, 4)
                 }
                 .frame(maxWidth: 440)
             }
@@ -987,6 +1129,22 @@ public struct DigestMainView: View {
             return
         }
         localModelDetected = await engine.probeSplashModel(endpointURL: config.aiProfile.resolvedEndpointURL)
+    }
+
+    private func quickCopyHelp(for item: DigestItem) -> String {
+        if let action = item.actionRequired?.trimmingCharacters(in: .whitespacesAndNewlines), !action.isEmpty {
+            return "Copy Action"
+        }
+        return "Copy TL;DR"
+    }
+
+    private func copyQuickAction(for item: DigestItem) {
+        if let action = item.actionRequired?.trimmingCharacters(in: .whitespacesAndNewlines), !action.isEmpty {
+            copyToClipboard(action, label: "Action · \(item.displayTitle)")
+        } else {
+            let trimmedTLDR = item.tldr.trimmingCharacters(in: .whitespacesAndNewlines)
+            copyToClipboard(trimmedTLDR.isEmpty ? item.formattedMarkdown : trimmedTLDR, label: "TL;DR · \(item.displayTitle)")
+        }
     }
 
     private func copyToClipboard(_ text: String, label: String) {
