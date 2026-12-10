@@ -55,7 +55,14 @@ DEVELOPER_DIR_ACTIVE="$(xcode-select -p 2>/dev/null || true)"
 if [[ "$DEVELOPER_DIR_ACTIVE" == "/Library/Developer/CommandLineTools"* && -z "${SDKROOT:-}" && -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" ]]; then
   export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
 fi
-swift build -c release
+# Filter Apple CommandLineTools' benign missing-Developer-dir linker notice (real compiler/linker warnings still print).
+set +e
+swift build -c release 2>&1 | grep -v "ld: warning: search path '/Library/Developer/CommandLineTools/Developer/"
+BUILD_STATUS="${PIPESTATUS[0]}"
+set -e
+if [[ "$BUILD_STATUS" -ne 0 ]]; then
+  exit "$BUILD_STATUS"
+fi
 
 BIN_PATH="$(swift build -c release --show-bin-path)/${APP_NAME}"
 if [[ ! -x "$BIN_PATH" ]]; then

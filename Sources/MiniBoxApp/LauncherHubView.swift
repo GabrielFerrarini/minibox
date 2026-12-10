@@ -2,6 +2,7 @@ import AppKit
 import MiniBoxCore
 import SnapShotTool
 import SwiftUI
+import TickerTool
 
 private enum HubDestination: Hashable {
     case tool(String)
@@ -55,11 +56,18 @@ struct LauncherHubView: View {
         .frame(minWidth: 980, minHeight: 640)
         .animation(MiniBoxTheme.stageTransitionAnimation, value: selection)
         .task {
-            if case .tool(let id) = selection, registry.app(withID: id) == nil, let first = registry.apps.first {
+            if TickerRemoteStreamManager.shared.pendingInvite != nil {
+                selection = .tool("ticker")
+            } else if case .tool(let id) = selection, registry.app(withID: id) == nil, let first = registry.apps.first {
                 selection = .tool(first.id)
             }
             hasScreenPermission = await Permissions.checkScreenRecordingAccess()
             snapShotStorage.reload()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: MiniAppRegistry.selectToolNotification)) { note in
+            if let appID = note.object as? String {
+                selection = .tool(appID)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task {

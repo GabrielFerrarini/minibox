@@ -6,6 +6,7 @@ import Observation
 @Observable
 public final class MiniAppRegistry {
     public static let openHubActionID = "minibox.open-hub"
+    public static let selectToolNotification = Notification.Name("minibox.registry.selectTool")
     public static let defaultOpenHubHotkey = HotkeyDescriptor(
         keyCode: UInt32(kVK_ANSI_M),
         carbonModifiers: UInt32(cmdKey | shiftKey)
@@ -24,6 +25,7 @@ public final class MiniAppRegistry {
 
     private let defaults: UserDefaults
     private let hotkeyManager: HotkeyManager?
+    private var urlHandlers: [String: @MainActor (URL) -> Bool] = [:]
 
     private static let disabledKey = "minibox.disabledAppIDs"
     private static let hotkeysKey = "minibox.customHotkeys"
@@ -143,12 +145,20 @@ public final class MiniAppRegistry {
         return false
     }
 
+    /// Registers a host-level URL handler (e.g. `minibox://stream/add?...`).
+    public func registerURLHandler(host: String, handler: @escaping @MainActor (URL) -> Bool) {
+        urlHandlers[host.lowercased()] = handler
+    }
+
     /// Supports URL triggers such as `minibox://run/snapshot`, `minibox://run/snapshot.gallery`,
-    /// and `minibox://run/snapshot.paste-last`.
+    /// `minibox://run/snapshot.paste-last`, and registered host handlers like `minibox://stream/add`.
     @discardableResult
     public func handleURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "minibox" else { return false }
         let host = url.host?.lowercased()
+        if let host, let handler = urlHandlers[host], handler(url) {
+            return true
+        }
         let pathComponent = url.pathComponents.dropFirst().first
         if host == "run", let targetID = pathComponent {
             if app(withID: targetID) != nil {

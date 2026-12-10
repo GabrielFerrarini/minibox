@@ -217,4 +217,33 @@ struct TickerSecureStreamTests {
         #expect(decoded.events.count == 1)
         #expect(decoded.cursor == "42")
     }
+
+    @Test("TickerRemoteStreamInvite parses deep links, JSON, bare URLs, AWS tokens, and strips tokens when sharing")
+    func inviteParsingAndAWSTokenExtraction() throws {
+        let uri = "minibox://stream/add?name=Filterbuy%20Defense&url=https://active-defense.filterbuy.com/minibox-feed&aws_secret=prod/active-defense/minibox-feed-subscriber-tokens&aws_region=us-east-1&channels=waf-attacks,containment"
+        let parsed = try #require(TickerRemoteStreamInvite.parse(uri))
+        #expect(parsed.name == "Filterbuy Defense")
+        #expect(parsed.baseURL == "https://active-defense.filterbuy.com/minibox-feed")
+        #expect(parsed.awsSecretID == "prod/active-defense/minibox-feed-subscriber-tokens")
+        #expect(parsed.awsRegion == "us-east-1")
+        #expect(parsed.channels == ["waf-attacks", "containment"])
+        #expect(parsed.token == nil)
+
+        // Share URI must NEVER include any token
+        let stream = TickerRemoteStream(
+            name: "Filterbuy Defense",
+            baseURL: "https://active-defense.filterbuy.com/minibox-feed",
+            subscribeAllChannels: false,
+            subscribedChannels: ["containment", "waf-attacks"],
+            minPriority: .urgent
+        )
+        let shared = TickerRemoteStreamInvite.shareSetupURI(for: stream)
+        #expect(shared.hasPrefix("minibox://stream/add?"))
+        #expect(!shared.contains("token="))
+
+        // Extract specific engineer token from comma-separated Secrets Manager value
+        let secret = "tiago:tok_tiago_12345678901234567890123456789012,gabriel:tok_gabriel_999999999999999999999999999999"
+        #expect(try TickerRemoteStreamInvite.extractSubscriberToken(from: secret, subscriberName: "gabriel") == "tok_gabriel_999999999999999999999999999999")
+        #expect(try TickerRemoteStreamInvite.extractSubscriberToken(from: "single_raw_token_0123456789abcdef0123456789", subscriberName: nil) == "single_raw_token_0123456789abcdef0123456789")
+    }
 }

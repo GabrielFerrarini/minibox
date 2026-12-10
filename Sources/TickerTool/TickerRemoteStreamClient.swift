@@ -462,6 +462,284 @@ public struct TickerRemoteDismissPayload: Decodable, Sendable {
     }
 }
 
+// MARK: - 1-Click Team Stream Invite & Optional AWS Secrets Manager Helper
+
+public struct TickerRemoteStreamInvite: Equatable, Sendable {
+    public var name: String?
+    public var baseURL: String?
+    public var token: String?
+    public var channels: [String]?
+    public var minPriority: TickerPriority?
+    public var awsSecretID: String?
+    public var awsRegion: String?
+    public var subscriberName: String?
+    public var allowInsecureLocalhost: Bool
+
+    public init(
+        name: String? = nil,
+        baseURL: String? = nil,
+        token: String? = nil,
+        channels: [String]? = nil,
+        minPriority: TickerPriority? = nil,
+        awsSecretID: String? = nil,
+        awsRegion: String? = nil,
+        subscriberName: String? = nil,
+        allowInsecureLocalhost: Bool = false
+    ) {
+        self.name = name
+        self.baseURL = baseURL
+        self.token = token
+        self.channels = channels
+        self.minPriority = minPriority
+        self.awsSecretID = awsSecretID
+        self.awsRegion = awsRegion
+        self.subscriberName = subscriberName
+        self.allowInsecureLocalhost = allowInsecureLocalhost
+    }
+
+    /// Builds a token-free `minibox://stream/add?...` link safe to share with teammates in Slack/chat.
+    public static func shareSetupURI(
+        for stream: TickerRemoteStream,
+        awsSecretID: String? = nil,
+        awsRegion: String? = nil
+    ) -> String {
+        var comps = URLComponents()
+        comps.scheme = "minibox"
+        comps.host = "stream"
+        comps.path = "/add"
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "name", value: stream.name),
+            URLQueryItem(name: "url", value: stream.baseURL),
+            URLQueryItem(name: "min_priority", value: stream.minPriority.rawValue)
+        ]
+        if !stream.subscribeAllChannels, !stream.subscribedChannels.isEmpty {
+            items.append(URLQueryItem(name: "channels", value: stream.subscribedChannels.sorted().joined(separator: ",")))
+        }
+        if let secret = awsSecretID?.trimmingCharacters(in: .whitespacesAndNewlines), !secret.isEmpty {
+            items.append(URLQueryItem(name: "aws_secret", value: secret))
+        }
+        if let region = awsRegion?.trimmingCharacters(in: .whitespacesAndNewlines), !region.isEmpty {
+            items.append(URLQueryItem(name: "aws_region", value: region))
+        }
+        if stream.allowInsecureLocalhost {
+            items.append(URLQueryItem(name: "localhost", value: "1"))
+        }
+        comps.queryItems = items
+        return comps.string ?? "minibox://stream/add"
+    }
+
+    /// Parses a `minibox://stream/add?...` URI, a JSON invite object, a bare stream URL, or a bare token.
+    public static func parse(_ rawInput: String) -> TickerRemoteStreamInvite? {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. Deep link: minibox://stream/add?name=...&url=...&token=...&aws_secret=...
+        if trimmed.lowercased().hasPrefix("minibox://"),
+           let comps = URLComponents(string: trimmed),
+           comps.host?.lowercased() == "stream" {
+            let queryMap = Dictionary(
+                (comps.queryItems ?? []).compactMap { item -> (String, String)? in
+                    guard let val = item.value?.trimmingCharacters(in: .whitespacesAndNewlines), !val.isEmpty else {
+                        return nil
+                    }
+                    return (item.name.lowercased(), val)
+                },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            let urlVal = queryMap["url"] ?? queryMap["base_url"] ?? queryMap["endpoint"]
+            let tokenVal = queryMap["token"] ?? queryMap["bearer"]
+            let secretVal = queryMap["aws_secret"] ?? queryMap["secret_id"]
+            guard urlVal != nil || tokenVal != nil || secretVal != nil else { return nil }
+            let channels = queryMap["channels"]?
+                .split(separator: ",")
+                .map { TickerItem.normalizeChannel(String($0)) }
+                .filter { !$0.isEmpty }
+            let priority = queryMap["min_priority"].flatMap { TickerPriority(rawValue: $0.lowercased()) }
+            let allowLocal = ["1", "true", "yes"].contains((queryMap["localhost"] ?? "").lowercased())
+            return TickerRemoteStreamInvite(
+                name: queryMap["name"],
+                baseURL: urlVal,
+                token: tokenVal,
+                channels: channels,
+                minPriority: priority,
+                awsSecretID: secretVal,
+                awsRegion: queryMap["aws_region"] ?? queryMap["region"],
+                subscriberName: queryMap["subscriber"] ?? queryMap["user"],
+                allowInsecureLocalhost: allowLocal
+            )
+        }
+
+        // 2. JSON invite payload
+        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8) {
+            struct JSONInvite: Decodable {
+                let name: String?
+                let url: String?
+                let base_url: String?
+                let token: String?
+                let channels: [String]?
+                let min_priority: String?
+                let aws_secret: String?
+                let aws_region: String?
+                let subscriber: String?
+                let localhost: Bool?
+            }
+            if let decoded = try? JSONDecoder().decode(JSONInvite.self, from: data) {
+                let urlVal = decoded.url ?? decoded.base_url
+                if urlVal != nil || decoded.token != nil || decoded.aws_secret != nil {
+                    return TickerRemoteStreamInvite(
+                        name: decoded.name,
+                        baseURL: urlVal,
+                        token: decoded.token,
+                        channels: decoded.channels?.map { TickerItem.normalizeChannel($0) },
+                        minPriority: decoded.min_priority.flatMap { TickerPriority(rawValue: $0.lowercased()) },
+                        awsSecretID: decoded.aws_secret,
+                        awsRegion: decoded.aws_region,
+                        subscriberName: decoded.subscriber,
+                        allowInsecureLocalhost: decoded.localhost ?? false
+                    )
+                }
+            }
+        }
+
+        // 3. Bare stream URL (https://... or http://127.0.0.1...)
+        if trimmed.lowercased().hasPrefix("https://") || trimmed.lowercased().hasPrefix("http://") {
+            let isLocal = trimmed.lowercased().hasPrefix("http://127.0.0.1")
+                || trimmed.lowercased().hasPrefix("http://localhost")
+            return TickerRemoteStreamInvite(baseURL: trimmed, allowInsecureLocalhost: isLocal)
+        }
+
+        // 4. Bare Bearer token or single `name:token` entry pasted from clipboard
+        let stripped = trimmed.hasPrefix("Bearer ") ? String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        if !stripped.contains(where: { $0.isWhitespace }) && stripped.count >= 16 {
+            if let colon = stripped.firstIndex(of: ":") {
+                let sub = String(stripped[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let tok = String(stripped[stripped.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tok.isEmpty && !tok.contains(",") {
+                    return TickerRemoteStreamInvite(token: tok, subscriberName: sub.isEmpty ? nil : sub)
+                }
+            }
+            if !stripped.contains(",") {
+                return TickerRemoteStreamInvite(token: stripped)
+            }
+        }
+
+        return nil
+    }
+
+    public enum AWSSecretError: LocalizedError {
+        case invalidInput(String)
+        case cliNotFound
+        case cliFailed(String)
+        case subscriberNotFound(available: [String])
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidInput(let msg): return msg
+            case .cliNotFound: return "AWS CLI (`aws`) not found in PATH (/opt/homebrew/bin or /usr/local/bin)."
+            case .cliFailed(let msg): return "AWS Secrets Manager error: \(msg)"
+            case .subscriberNotFound(let names):
+                if names.isEmpty { return "Secret is empty or did not contain a valid token." }
+                return "Specify your subscriber name (available: \(names.joined(separator: ", ")))."
+            }
+        }
+    }
+
+    /// Parses a raw Secrets Manager string (`tiago:<tok>,gabriel:<tok>` or single raw token).
+    public static func extractSubscriberToken(from rawSecret: String, subscriberName: String?) throws -> String {
+        let trimmed = rawSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AWSSecretError.subscriberNotFound(available: [])
+        }
+        let entries = trimmed
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        if entries.count == 1, !entries[0].contains(":") {
+            return entries[0]
+        }
+
+        var byName: [(name: String, token: String)] = []
+        for entry in entries {
+            if let colon = entry.firstIndex(of: ":") {
+                let name = String(entry[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let tok = String(entry[entry.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty, !tok.isEmpty {
+                    byName.append((name, tok))
+                }
+            }
+        }
+
+        if let wanted = subscriberName?.trimmingCharacters(in: .whitespacesAndNewlines), !wanted.isEmpty {
+            if let match = byName.first(where: { $0.name.caseInsensitiveCompare(wanted) == .orderedSame }) {
+                return match.token
+            }
+            throw AWSSecretError.subscriberNotFound(available: byName.map(\.name))
+        }
+
+        if byName.count == 1 {
+            return byName[0].token
+        }
+        throw AWSSecretError.subscriberNotFound(available: byName.map(\.name))
+    }
+
+    /// Runs the user's local `aws` CLI (no shell interpolation) to fetch their read-only token.
+    public static func fetchTokenFromAWSSecretsManager(
+        secretID: String,
+        region: String,
+        subscriberName: String?
+    ) async throws -> String {
+        let cleanSecret = secretID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRegion = region.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSecret.isEmpty else {
+            throw AWSSecretError.invalidInput("Secret ID is required.")
+        }
+        guard !cleanRegion.isEmpty else {
+            throw AWSSecretError.invalidInput("AWS region is required (e.g. us-east-1).")
+        }
+
+        return try await Task.detached(priority: .userInitiated) {
+            let candidates = [
+                "/opt/homebrew/bin/aws",
+                "/usr/local/bin/aws",
+                "\(NSHomeDirectory())/.local/bin/aws",
+                "/usr/bin/aws"
+            ]
+            guard let awsPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+                throw AWSSecretError.cliNotFound
+            }
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: awsPath)
+            proc.arguments = [
+                "secretsmanager", "get-secret-value",
+                "--secret-id", cleanSecret,
+                "--region", cleanRegion,
+                "--query", "SecretString",
+                "--output", "text"
+            ]
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+
+            try proc.run()
+            proc.waitUntilExit()
+
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            guard proc.terminationStatus == 0 else {
+                let errText = String(decoding: errData, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                throw AWSSecretError.cliFailed(errText.isEmpty ? "exit \(proc.terminationStatus)" : String(errText.prefix(200)))
+            }
+
+            let secretString = String(decoding: outData, as: UTF8.self)
+            return try Self.extractSubscriberToken(from: secretString, subscriberName: subscriberName)
+        }.value
+    }
+}
+
 // MARK: - Remote Stream Manager (SSE + Snapshot + Opt-In Channels)
 
 @MainActor
@@ -473,6 +751,7 @@ public final class TickerRemoteStreamManager {
     public private(set) var connectionStates: [UUID: TickerStreamConnectionState] = [:]
     public private(set) var lastHeartbeatByStream: [UUID: Date] = [:]
     public private(set) var receivedCountByStream: [UUID: Int] = [:]
+    public var pendingInvite: TickerRemoteStreamInvite?
 
     private let store: TickerStore
     private let tokenStore: any TickerTokenStoring

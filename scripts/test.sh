@@ -4,6 +4,66 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+FILTER=""
+CHANGED_MODE=false
+DIFF_BASE=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --filter)
+      FILTER="${2:-}"
+      shift 2
+      ;;
+    --changed)
+      CHANGED_MODE=true
+      if [[ $# -ge 2 && "${2}" != --* ]]; then
+        DIFF_BASE="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    *)
+      echo "ERROR: Unknown option '$1' (supported: --filter <regex>, --changed [base-ref])" >&2
+      exit 1
+      ;;
+  esac
+done
+
+# Auto-derive targeted Swift Testing filter when --changed is requested (keeps inner loop ~3-8s)
+if [[ "$CHANGED_MODE" == "true" && -z "$FILTER" ]]; then
+  if [[ -z "$DIFF_BASE" ]]; then
+    if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+      DIFF_BASE="origin/main"
+    else
+      DIFF_BASE="HEAD"
+    fi
+  fi
+
+  CHANGED_FILES="$({
+    git diff --name-only "${DIFF_BASE}...HEAD" 2>/dev/null || true
+    git diff --name-only 2>/dev/null || true
+    git diff --cached --name-only 2>/dev/null || true
+    git ls-files --others --exclude-standard 2>/dev/null || true
+  } | sort -u)"
+
+  # Fall back to full test suite if shared core/catalog/app/manifest changed or nothing detected
+  if [[ -n "$CHANGED_FILES" ]] && ! echo "$CHANGED_FILES" | grep -qE '^(Sources/(MiniBoxCore|MiniBoxCatalog|MiniBoxApp)/|Package\.swift$)'; then
+    PATTERNS=()
+    echo "$CHANGED_FILES" | grep -qE '^(Sources/PrismTool/|Tests/MiniBoxTests/(Prism|UnifiedPrism|AudioBrief))' && PATTERNS+=("Prism|AudioBrief")
+    echo "$CHANGED_FILES" | grep -qE '^(Sources/TickerTool/|Tests/MiniBoxTests/Ticker)' && PATTERNS+=("Ticker")
+    echo "$CHANGED_FILES" | grep -qE '^(Sources/DigestTool/|Tests/MiniBoxTests/Digest)' && PATTERNS+=("Digest")
+    echo "$CHANGED_FILES" | grep -qE '^(Sources/SnapShotTool/|Tests/MiniBoxTests/(MiniBoxTests|SnapShot))' && PATTERNS+=("SnapShot|MiniBox")
+
+    if [[ ${#PATTERNS[@]} -gt 0 ]]; then
+      FILTER="$(IFS='|'; echo "${PATTERNS[*]}")"
+      echo "==> Diff-aware fast test filter: --filter '${FILTER}' (base: ${DIFF_BASE})"
+    fi
+  else
+    echo "==> Core/shared files changed — running full test suite."
+  fi
+fi
+
 EXTRA_FLAGS=()
 DEVELOPER_DIR_ACTIVE="$(xcode-select -p 2>/dev/null || true)"
 if [[ "$DEVELOPER_DIR_ACTIVE" == "/Library/Developer/CommandLineTools"* ]]; then
@@ -13,6 +73,10 @@ if [[ "$DEVELOPER_DIR_ACTIVE" == "/Library/Developer/CommandLineTools"* ]]; then
   if [[ -f "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib" ]]; then
     EXTRA_FLAGS+=(-Xswiftc -load-plugin-library -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib)
   fi
+fi
+
+if [[ -n "$FILTER" ]]; then
+  EXTRA_FLAGS+=(--filter "$FILTER")
 fi
 
 if [[ ${#EXTRA_FLAGS[@]} -gt 0 ]]; then

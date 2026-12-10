@@ -814,13 +814,25 @@ public struct TickerWarRoomView: View {
             warRoomWorkspace
         }
         .sheet(isPresented: $showAddStreamSheet) {
-            AddRemoteStreamSheet(streamManager: streamManager) {
+            AddRemoteStreamSheet(
+                streamManager: streamManager,
+                initialInvite: streamManager.pendingInvite
+            ) {
+                streamManager.pendingInvite = nil
                 showAddStreamSheet = false
             }
         }
         .onAppear {
             if selectedItemID == nil {
                 selectedItemID = warRoomItems.first?.id
+            }
+            if streamManager.pendingInvite != nil {
+                showAddStreamSheet = true
+            }
+        }
+        .onChange(of: streamManager.pendingInvite) { _, invite in
+            if invite != nil {
+                showAddStreamSheet = true
             }
         }
     }
@@ -1084,6 +1096,17 @@ public struct TickerWarRoomView: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: 2) {
+                        WarRoomIconButton(symbol: "person.badge.plus", help: "Copy token-free team invite link") {
+                            let uri = TickerRemoteStreamInvite.shareSetupURI(for: stream)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(uri, forType: .string)
+                            ToastHUD.shared.show(
+                                title: "Team Invite Link Copied",
+                                subtitle: "Safe to share in Slack — your personal token is excluded",
+                                symbolName: "person.badge.plus",
+                                accent: MiniBoxTheme.signalGreen
+                            )
+                        }
                         WarRoomIconButton(symbol: "arrow.clockwise", help: "Reconnect stream") {
                             streamManager.connect(streamID: stream.id)
                         }
@@ -1690,6 +1713,7 @@ public struct TickerWarRoomView: View {
 
 private struct AddRemoteStreamSheet: View {
     @Bindable var streamManager: TickerRemoteStreamManager
+    var initialInvite: TickerRemoteStreamInvite? = nil
     let onDismiss: () -> Void
 
     @State private var name = "SOC War Room"
@@ -1704,6 +1728,13 @@ private struct AddRemoteStreamSheet: View {
     @State private var statusMessage: String?
     @State private var errorMessage: String?
 
+    // Optional 1-click AWS Secrets Manager helper (uses local AWS CLI; nothing hardcoded)
+    @State private var showAWSImport = false
+    @State private var awsSecretID = ""
+    @State private var awsRegion = "us-east-1"
+    @State private var awsSubscriberName = NSUserName()
+    @State private var isFetchingAWSToken = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -1716,6 +1747,66 @@ private struct AddRemoteStreamSheet: View {
                 Button("Cancel") { onDismiss() }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+            }
+
+            // 1-Click Quick-Connect Bar for easy team onboarding
+            HStack(spacing: 8) {
+                Button {
+                    pasteInviteFromClipboard()
+                } label: {
+                    Label("Paste Invite / Link", systemImage: "doc.on.clipboard")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showAWSImport.toggle()
+                    }
+                } label: {
+                    Label("Fetch from AWS Secret", systemImage: "key.icloud")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+            }
+
+            if showAWSImport {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("AWS SECRETS MANAGER (USES YOUR LOCAL AWS CLI SESSION)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+
+                    TextField("Secret ID (e.g. prod/active-defense/minibox-feed-subscriber-tokens)", text: $awsSecretID)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+
+                    HStack(spacing: 8) {
+                        TextField("Region (us-east-1)", text: $awsRegion)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .frame(width: 120)
+
+                        TextField("Your subscriber name (e.g. tiago)", text: $awsSubscriberName)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+
+                        Button(isFetchingAWSToken ? "Fetching…" : "Fetch Token") {
+                            Task { await fetchTokenFromAWS() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(isFetchingAWSToken || awsSecretID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(MiniBoxTheme.subtleFill)
+                )
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -1740,9 +1831,21 @@ private struct AddRemoteStreamSheet: View {
                     Text("READ-ONLY SUBSCRIBER TOKEN (STORED IN MACOS KEYCHAIN)")
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.secondary)
-                    SecureField("Bearer token (read-only scope)", text: $subscriberToken)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
+                    HStack(spacing: 6) {
+                        SecureField("Bearer token (read-only scope)", text: $subscriberToken)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                        Button("Paste") {
+                            if let clip = NSPasteboard.general.string(forType: .string)?
+                                .trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                let clean = clip.hasPrefix("Bearer ")
+                                    ? String(clip.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+                                    : clip
+                                subscriberToken = clean
+                            }
+                        }
+                        .controlSize(.small)
+                    }
                 }
 
                 HStack {
@@ -1824,7 +1927,72 @@ private struct AddRemoteStreamSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 480)
+        .frame(width: 500)
+        .onAppear {
+            if let initialInvite {
+                applyInvite(initialInvite)
+            }
+        }
+    }
+
+    private func applyInvite(_ invite: TickerRemoteStreamInvite) {
+        if let n = invite.name, !n.isEmpty { name = n }
+        if let u = invite.baseURL, !u.isEmpty { baseURL = u }
+        if let t = invite.token, !t.isEmpty { subscriberToken = t }
+        if let p = invite.minPriority { minPriority = p }
+        if let chs = invite.channels, !chs.isEmpty {
+            subscribeAllChannels = false
+            selectedChannels = Set(chs)
+        }
+        if invite.allowInsecureLocalhost {
+            allowInsecureLocalhost = true
+        }
+        if let sec = invite.awsSecretID, !sec.isEmpty {
+            awsSecretID = sec
+            showAWSImport = true
+        }
+        if let reg = invite.awsRegion, !reg.isEmpty {
+            awsRegion = reg
+        }
+        if let sub = invite.subscriberName, !sub.isEmpty {
+            awsSubscriberName = sub
+        }
+        statusMessage = "Invite loaded — review settings and click Connect & Subscribe."
+        if baseURL.count > 10 && !subscriberToken.isEmpty {
+            Task { await probeChannels() }
+        }
+    }
+
+    private func pasteInviteFromClipboard() {
+        errorMessage = nil
+        guard let clip = NSPasteboard.general.string(forType: .string),
+              let invite = TickerRemoteStreamInvite.parse(clip) else {
+            errorMessage = "Clipboard does not contain a MiniBox invite link, JSON snippet, HTTPS URL, or Bearer token."
+            return
+        }
+        applyInvite(invite)
+    }
+
+    private func fetchTokenFromAWS() async {
+        isFetchingAWSToken = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isFetchingAWSToken = false }
+
+        do {
+            let tok = try await TickerRemoteStreamInvite.fetchTokenFromAWSSecretsManager(
+                secretID: awsSecretID,
+                region: awsRegion,
+                subscriberName: awsSubscriberName.isEmpty ? nil : awsSubscriberName
+            )
+            subscriberToken = tok
+            statusMessage = "Fetched read-only token from AWS Secrets Manager (kept in Keychain only)."
+            if baseURL.count > 10 {
+                await probeChannels()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func probeChannels() async {
