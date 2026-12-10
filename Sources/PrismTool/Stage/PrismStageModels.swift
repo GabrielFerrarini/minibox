@@ -399,7 +399,6 @@ public enum PrismStageGeometryCalculator {
         ])
 
         let connectors: [PrismStageConnectorSpec] = [
-            PrismStageConnectorSpec(from: .signal, to: .insights, style: .arc),
             PrismStageConnectorSpec(from: .dock, to: .insights),
             PrismStageConnectorSpec(from: .dock, to: .signal),
             PrismStageConnectorSpec(from: .insights, to: .context)
@@ -978,11 +977,11 @@ public enum PrismStagePromptBuilder {
         return """
         \(subject)
         You are composing the structured payload for Prism Spatial Stage — floating 3D glass cards around the user's live screen.
-        Respond in the SAME language as the input (Portuguese input → natural Brazilian Portuguese; English input → English).
+        Respond strictly in the SAME language as the input for EVERY string field (status_label, headline, core_takeaway, what_you_can_ignore, cards, quick_options, spoken_brief) — Portuguese input → natural Brazilian Portuguese; English input → English. Never mix languages.
         Return ONLY one raw JSON object — no prose before or after, no markdown fences — with exactly this schema:
         {
           "needs_you": true,
-          "status_label": "Precisa de você · 1 decisão",
+          "status_label": "Needs you · 1 decision",
           "headline": "Short crisp headline (max 12 words)",
           "core_takeaway": "1-2 ultra-clear sentences of what actually matters",
           "what_you_can_ignore": "What can safely be skipped guilt-free",
@@ -1185,7 +1184,15 @@ public enum PrismStageParser {
         )
         let needsYou = bool(json, "needs_you", "needsYou")
             ?? cards.contains(where: { $0.kind == .decision || $0.kind == .action })
-        let statusLabel = nonEmpty(string(json, "status_label", "statusLabel", "status"))
+        let rawStatusLabel = nonEmpty(string(json, "status_label", "statusLabel", "status"))
+        let sanitizedStatusLabel: String? = rawStatusLabel.flatMap { candidate in
+            let lower = candidate.lowercased()
+            if !isPortuguese && (lower.contains("precisa de você") || lower.contains("precisa de voce") || lower.contains("só ciência") || lower.contains("so ciencia")) {
+                return nil
+            }
+            return candidate
+        }
+        let statusLabel = sanitizedStatusLabel
             ?? defaultStatus(needsYou: needsYou, cards: cards, isPortuguese: isPortuguese)
         let ignore = nonEmpty(string(json, "what_you_can_ignore", "whatYouCanIgnore", "ignore"))
             ?? defaultIgnore(isPortuguese: isPortuguese)

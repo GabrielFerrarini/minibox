@@ -72,9 +72,16 @@ final class PrismStageHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// Plain non-flipped layer-backed view whose layer carries the 3D transform (anchor kept centered).
-final class PrismStageTiltView: NSView {
-    override var isFlipped: Bool { false }
+/// Observable per-panel 3D motion state driven cleanly through SwiftUI `.rotation3DEffect`
+/// (avoids AppKit `CALayer.anchorPoint` mutations that drift `NSView` frames off-window).
+@MainActor
+@Observable
+final class PrismStagePanelMotionState {
+    var yaw: Double = 0
+    var pitch: Double = 0
+    var scale: CGFloat = 1
+    var opacity: Double = 1
+    var offsetY: CGFloat = 0
 }
 
 // MARK: - 3D Card Container
@@ -83,10 +90,11 @@ final class PrismStageTiltView: NSView {
 final class PrismStageCardContainerView: NSView {
     var onHoverChanged: ((Bool) -> Void)?
 
-    private let blurView = NSVisualEffectView()
-    private let tiltView = PrismStageTiltView()
+    let motion = PrismStagePanelMotionState()
     private let hostingView: PrismStageHostingView<PrismStagePanelRootView>
     private var trackingArea: NSTrackingArea?
+    private var entranceTask: Task<Void, Never>?
+    private var exitTask: Task<Void, Never>?
 
     private(set) var restYaw: Double = 0
     private(set) var restPitch: Double = 0
@@ -95,28 +103,19 @@ final class PrismStageCardContainerView: NSView {
 
     private var pad: CGFloat { PrismStageMetrics.windowPadding }
 
-    init(frame: NSRect, rootView: PrismStagePanelRootView) {
-        hostingView = PrismStageHostingView(rootView: rootView)
+    init(frame: NSRect, role: PrismStagePanelRole, model: PrismStageModel) {
+        let motionState = motion
+        hostingView = PrismStageHostingView(
+            rootView: PrismStagePanelRootView(role: role, model: model, motion: motionState)
+        )
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
-        blurView.material = .hudWindow
-        blurView.blendingMode = .behindWindow
-        blurView.state = .active
-        blurView.wantsLayer = true
-        blurView.maskImage = Self.roundedMask(radius: PrismStageMetrics.cornerRadius - 2)
-        addSubview(blurView)
-
-        tiltView.wantsLayer = true
-        tiltView.layer?.allowsEdgeAntialiasing = true
-        tiltView.layer?.isDoubleSided = false
-        addSubview(tiltView)
-
         hostingView.sizingOptions = []
         hostingView.frame = NSRect(origin: .zero, size: frame.size)
         hostingView.autoresizingMask = [.width, .height]
-        tiltView.addSubview(hostingView)
+        addSubview(hostingView)
     }
 
     @available(*, unavailable)
@@ -128,9 +127,7 @@ final class PrismStageCardContainerView: NSView {
 
     override func layout() {
         super.layout()
-        tiltView.frame = bounds
-        recenterTiltAnchor()
-        blurView.frame = blurFrame(for: currentTargetTransform())
+        hostingView.frame = bounds
     }
 
     override func updateTrackingAreas() {
@@ -164,202 +161,112 @@ final class PrismStageCardContainerView: NSView {
         reduceMotion ? CATransform3DIdentity : PrismStageTransform.make(yawDegrees: restYaw, pitchDegrees: restPitch)
     }
 
-    /// Hover flattens tilted side cards cleanly to identity (`0°`, `1.0×`) so controls & hit-testing are pixel-exact.
     var hoverTransform: CATransform3D {
         CATransform3DIdentity
-    }
-
-    private func currentTargetTransform() -> CATransform3D {
-        isHovered ? hoverTransform : restTransform
     }
 
     func setRestingTilt(yaw: Double, pitch: Double) {
         restYaw = yaw
         restPitch = pitch
-        applyTransformImmediately(currentTargetTransform())
+        motion.yaw = (reduceMotion || isHovered) ? 0 : yaw
+        motion.pitch = (reduceMotion || isHovered) ? 0 : pitch
     }
 
     // MARK: Animations
 
-    /// Choreographed entrance: recessed 3D depth → spring overshoot (~320ms settle).
+    /// Choreographed entrance: recessed 3D depth → crisp spring settle (~340ms).
     func animateEntrance(entranceYaw: Double, entrancePitch: Double, delay: CFTimeInterval) {
-        guard let layer = tiltView.layer else { return }
-        recenterTiltAnchor()
-        let rest = currentTargetTransform()
-        applyTransformImmediately(rest)
-        let begin = CACurrentMediaTime() + delay
+        entranceTask?.cancel()
+        exitTask?.cancel()
 
-        if !reduceMotion {
-            let from = PrismStageTransform.make(
-                yawDegrees: entranceYaw,
-                pitchDegrees: entrancePitch,
-                scale: PrismStageMetrics.entranceScale,
-                translateZ: -80
-            )
-            let spring = CASpringAnimation(keyPath: "transform")
-            spring.fromValue = NSValue(caTransform3D: from)
-            spring.toValue = NSValue(caTransform3D: rest)
-            spring.mass = 1
-            spring.stiffness = 260
-            spring.damping = 24
-            spring.initialVelocity = 0
-            spring.duration = spring.settlingDuration
-            spring.beginTime = begin
-            spring.fillMode = .backwards
-            layer.add(spring, forKey: "stage.entrance")
+        let targetYaw = (reduceMotion || isHovered) ? 0 : restYaw
+        let targetPitch = (reduceMotion || isHovered) ? 0 : restPitch
+
+        if reduceMotion {
+            motion.yaw = 0
+            motion.pitch = 0
+            motion.scale = 1
+            motion.offsetY = 0
+            motion.opacity = 0
+        } else {
+            motion.yaw = entranceYaw
+            motion.pitch = entrancePitch
+            motion.scale = CGFloat(PrismStageMetrics.entranceScale)
+            motion.offsetY = 14
+            motion.opacity = 0
         }
 
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        fade.duration = reduceMotion ? 0.16 : 0.18
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        fade.beginTime = begin
-        fade.fillMode = .backwards
-        layer.add(fade, forKey: "stage.entrance.fade")
-
-        if let blurLayer = blurView.layer {
-            let blurFade = CABasicAnimation(keyPath: "opacity")
-            blurFade.fromValue = 0
-            blurFade.toValue = 1
-            blurFade.duration = reduceMotion ? 0.16 : 0.22
-            blurFade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            blurFade.beginTime = begin + (reduceMotion ? 0.0 : 0.10)
-            blurFade.fillMode = .backwards
-            blurLayer.add(blurFade, forKey: "stage.entrance.blur")
+        let delayMs = Int((delay * 1000).rounded())
+        entranceTask = Task { @MainActor [weak self] in
+            if delayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            }
+            guard !Task.isCancelled, let self else { return }
+            let anim: Animation = self.reduceMotion
+                ? .easeOut(duration: 0.18)
+                : .spring(response: 0.36, dampingFraction: 0.80)
+            withAnimation(anim) {
+                self.motion.yaw = targetYaw
+                self.motion.pitch = targetPitch
+                self.motion.scale = 1
+                self.motion.offsetY = 0
+                self.motion.opacity = 1
+            }
         }
     }
 
-    /// Smoothly morphs the resting tilt (mode switch) or flattens on hover.
+    /// Smoothly morphs the resting tilt (mode switch).
     func animateRestingTilt(yaw: Double, pitch: Double, duration: CFTimeInterval) {
         restYaw = yaw
         restPitch = pitch
-        animate(to: currentTargetTransform(), duration: reduceMotion ? 0 : duration, timing: CAMediaTimingFunction(name: .easeInEaseOut))
+        let targetYaw = (reduceMotion || isHovered) ? 0 : yaw
+        let targetPitch = (reduceMotion || isHovered) ? 0 : pitch
+        if reduceMotion || duration <= 0 {
+            motion.yaw = targetYaw
+            motion.pitch = targetPitch
+        } else {
+            withAnimation(.easeInOut(duration: duration)) {
+                motion.yaw = targetYaw
+                motion.pitch = targetPitch
+            }
+        }
     }
 
     func setHoverFlattened(_ hovering: Bool) {
         if isHovered != hovering { isHovered = hovering }
-        animate(to: currentTargetTransform(), duration: reduceMotion ? 0 : 0.16, timing: CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1))
+        let targetYaw = (reduceMotion || hovering) ? 0 : restYaw
+        let targetPitch = (reduceMotion || hovering) ? 0 : restPitch
+        if reduceMotion {
+            motion.yaw = 0
+            motion.pitch = 0
+        } else {
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                motion.yaw = targetYaw
+                motion.pitch = targetPitch
+            }
+        }
     }
 
     /// Smooth 3D exit: recede + fade (opacity-only under Reduce Motion).
     func animateExit(delay: CFTimeInterval) {
-        guard let layer = tiltView.layer else { return }
-        let begin = CACurrentMediaTime() + delay
-
-        if !reduceMotion {
-            let current = layer.presentation()?.transform ?? layer.transform
-            let target = PrismStageTransform.make(
-                yawDegrees: restYaw * 1.8,
-                pitchDegrees: restPitch * 1.8 - 3,
-                scale: 0.92,
-                translateZ: -60
-            )
-            let move = CABasicAnimation(keyPath: "transform")
-            move.fromValue = NSValue(caTransform3D: current)
-            move.toValue = NSValue(caTransform3D: target)
-            move.duration = 0.2
-            move.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            move.beginTime = begin
-            move.fillMode = .both
-            move.isRemovedOnCompletion = false
-            layer.add(move, forKey: "stage.exit")
-        }
-
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        fade.duration = 0.18
-        fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
-        fade.beginTime = begin
-        fade.fillMode = .both
-        fade.isRemovedOnCompletion = false
-        layer.add(fade, forKey: "stage.exit.fade")
-
-        if let blurLayer = blurView.layer {
-            let blurFade = CABasicAnimation(keyPath: "opacity")
-            blurFade.fromValue = 1
-            blurFade.toValue = 0
-            blurFade.duration = 0.12
-            blurFade.beginTime = begin
-            blurFade.fillMode = .both
-            blurFade.isRemovedOnCompletion = false
-            blurLayer.add(blurFade, forKey: "stage.exit.blur")
-        }
-    }
-
-    // MARK: Internals
-
-    private func animate(to target: CATransform3D, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
-        guard let layer = tiltView.layer else { return }
-        let current = layer.presentation()?.transform ?? layer.transform
-        layer.removeAnimation(forKey: "stage.tilt")
-        applyTransformImmediately(target)
-        if duration > 0 {
-            let anim = CABasicAnimation(keyPath: "transform")
-            anim.fromValue = NSValue(caTransform3D: current)
-            anim.toValue = NSValue(caTransform3D: target)
-            anim.duration = duration
-            anim.timingFunction = timing
-            layer.add(anim, forKey: "stage.tilt")
-        }
-
-        let newBlurFrame = blurFrame(for: target)
-        if duration > 0 {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = duration
-                ctx.timingFunction = timing
-                blurView.animator().frame = newBlurFrame
+        entranceTask?.cancel()
+        exitTask?.cancel()
+        let delayMs = Int((delay * 1000).rounded())
+        exitTask = Task { @MainActor [weak self] in
+            if delayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMs))
             }
-        } else {
-            blurView.frame = newBlurFrame
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(.easeIn(duration: 0.18)) {
+                if !self.reduceMotion {
+                    self.motion.yaw = self.restYaw * 1.4
+                    self.motion.pitch = self.restPitch - 4
+                    self.motion.scale = 0.93
+                    self.motion.offsetY = 10
+                }
+                self.motion.opacity = 0
+            }
         }
-    }
-
-    private func applyTransformImmediately(_ transform: CATransform3D) {
-        guard let layer = tiltView.layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.transform = transform
-        CATransaction.commit()
-    }
-
-    /// AppKit backs views with a bottom-left anchor; re-center it without shifting the visual frame
-    /// so 3D rotations pivot around the card's true center.
-    private func recenterTiltAnchor() {
-        guard let layer = tiltView.layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        layer.position = CGPoint(x: tiltView.frame.midX, y: tiltView.frame.midY)
-        CATransaction.commit()
-    }
-
-    private func blurFrame(for transform: CATransform3D) -> NSRect {
-        let card = bounds.insetBy(dx: pad, dy: pad)
-        guard card.width > 4, card.height > 4 else { return card }
-        // The card is centered in the tilt layer, so project its corners around the shared center.
-        let insets = PrismStageTransform.coveredInsets(size: card.size, transform: transform)
-        let hairline: CGFloat = 1.5
-        let rect = NSRect(
-            x: card.minX + insets.left + hairline,
-            y: card.minY + insets.bottom + hairline,
-            width: card.width - insets.left - insets.right - hairline * 2,
-            height: card.height - insets.top - insets.bottom - hairline * 2
-        )
-        return rect.width > 0 && rect.height > 0 ? rect : card
-    }
-
-    private static func roundedMask(radius: CGFloat) -> NSImage {
-        let edge = radius * 2 + 1
-        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
     }
 }
 
@@ -641,7 +548,8 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
 
         let container = PrismStageCardContainerView(
             frame: NSRect(origin: .zero, size: frame.size),
-            rootView: PrismStagePanelRootView(role: placement.role, model: model)
+            role: placement.role,
+            model: model
         )
         container.reduceMotion = reduceMotion
         container.autoresizingMask = [.width, .height]

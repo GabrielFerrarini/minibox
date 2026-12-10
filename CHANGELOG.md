@@ -3,6 +3,13 @@
 All notable user-facing improvements, polish passes, and fixes to MiniBox are recorded here.
 Format follows a clean, anti-bloat release log (newest first).
 
+## [2.2.1] — 2026-12-10
+
+### Fixed
+- **Prism Spatial Stage Rendering & Hit-Testing (`⌥⇧E`)**: Replaced AppKit `CALayer.anchorPoint` mutation (which shifted 75% of every Stage panel's content off-window, broke drag handles, and clipped the Dock's Close button) with native SwiftUI `.rotation3DEffect` + `.scaleEffect` motion state and clipped glass blur inside `PrismStageGlassCard`.
+- **Stage Connector Layering & Clarity**: Lowered the connector overlay strictly below `.floating` panels (`NSWindow.Level.floating - 1`), refined tethers to subtle `0.9pt` optical filaments, and removed the center-crossing `Signal → Insights` arc in `Orbit` so the center workspace stays completely clear.
+- **Card Ergonomics & Language Consistency**: Added smooth bottom-edge scroll fades with native scroll indicators, subtle drag-grip icons in panel headers, clean markdown stripping in `Context` excerpts, visible Speak/Copy controls at rest, and same-language status label enforcement so English briefs never receive Portuguese status pills.
+
 ## [2.2.0] — 2026-12-10
 
 ### Added

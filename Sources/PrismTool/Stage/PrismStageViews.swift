@@ -202,8 +202,26 @@ final class PrismStageModel {
 
     var sourceExcerpt: String {
         let raw = session.ingested.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard raw.count > 1600 else { return raw }
-        return String(raw.prefix(1600)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        guard !raw.isEmpty else { return "" }
+        let cleaned = raw
+            .components(separatedBy: .newlines)
+            .compactMap { line -> String? in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("```") { return nil }
+                var stripped = trimmed
+                while stripped.hasPrefix("#") {
+                    stripped.removeFirst()
+                }
+                stripped = stripped
+                    .replacingOccurrences(of: "**", with: "")
+                    .replacingOccurrences(of: "__", with: "")
+                    .replacingOccurrences(of: "`", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                return stripped.isEmpty ? nil : stripped
+            }
+            .joined(separator: "\n")
+        guard cleaned.count > 1600 else { return cleaned }
+        return String(cleaned.prefix(1600)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 
     // MARK: Transient feedback
@@ -236,6 +254,7 @@ final class PrismStageModel {
 struct PrismStagePanelRootView: View {
     let role: PrismStagePanelRole
     let model: PrismStageModel
+    let motion: PrismStagePanelMotionState
 
     var body: some View {
         PrismStageGlassCard(role: role, model: model) {
@@ -250,6 +269,11 @@ struct PrismStagePanelRootView: View {
                 PrismStageDockView(model: model)
             }
         }
+        .rotation3DEffect(.degrees(motion.yaw), axis: (x: 0, y: 1, z: 0), perspective: 0.42)
+        .rotation3DEffect(.degrees(-motion.pitch), axis: (x: 1, y: 0, z: 0), perspective: 0.42)
+        .scaleEffect(motion.scale)
+        .offset(y: motion.offsetY)
+        .opacity(motion.opacity)
         .padding(PrismStageMetrics.windowPadding)
         .environment(\.colorScheme, .dark)
     }
@@ -275,29 +299,31 @@ struct PrismStageGlassCard<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: PrismStageMetrics.cornerRadius, style: .continuous)
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .clipShape(shape)
             .background(
                 ZStack {
-                    shape.fill(PrismStageStyle.obsidian.opacity(0.62))
-                    shape.fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.075), Color.white.opacity(0.0), PrismStageStyle.accent.opacity(0.06)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                    VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+                    PrismStageStyle.obsidian.opacity(0.78)
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.08),
+                            Color.white.opacity(0.01),
+                            PrismStageStyle.accent.opacity(0.07)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
                     )
                 }
-                .shadow(color: .black.opacity(0.44), radius: 18, x: 0, y: 10)
-                .shadow(color: .black.opacity(0.22), radius: 3, x: 0, y: 1)
+                .clipShape(shape)
             )
+            .clipShape(shape)
             .overlay(
                 shape
-                    .strokeBorder(borderGradient, lineWidth: isHovered ? 1.0 : 0.75)
+                    .strokeBorder(borderGradient, lineWidth: isHovered ? 1.15 : 0.8)
                     .allowsHitTesting(false)
             )
             .overlay(alignment: .top) {
                 LinearGradient(
-                    colors: [Color.white.opacity(0), Color.white.opacity(isHovered ? 0.28 : 0.16), Color.white.opacity(0)],
+                    colors: [Color.white.opacity(0), Color.white.opacity(isHovered ? 0.34 : 0.18), Color.white.opacity(0)],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -313,6 +339,8 @@ struct PrismStageGlassCard<Content: View>: View {
                         .transition(.opacity)
                 }
             }
+            .shadow(color: .black.opacity(0.48), radius: 20, x: 0, y: 12)
+            .shadow(color: .black.opacity(0.24), radius: 4, x: 0, y: 2)
             .animation(.easeOut(duration: 0.18), value: isHovered)
             .animation(.easeInOut(duration: 0.25), value: isNarrated)
     }
@@ -377,6 +405,10 @@ struct PrismStageCardHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 7) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(.white.opacity(0.24))
+                .help("Drag panel")
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(tint)
@@ -391,6 +423,22 @@ struct PrismStageCardHeader<Trailing: View>: View {
         .frame(height: 24)
         .contentShape(Rectangle())
         .background(PrismStageDragHandle())
+    }
+}
+
+private extension View {
+    func prismStageBottomScrollFade() -> some View {
+        mask(
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(
+                    colors: [.black, .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 18)
+            }
+        )
     }
 }
 
@@ -634,7 +682,7 @@ struct PrismStageSignalView: View {
     }
 
     private func stackedBody(_ plan: PrismStagePlan) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 13) {
                 headline(plan, size: 20)
                 takeaway(plan)
@@ -643,8 +691,9 @@ struct PrismStageSignalView: View {
                     PrismStageReplyBox(model: model, reply: reply)
                 }
             }
-            .padding(.bottom, 4)
+            .padding(.bottom, 18)
         }
+        .prismStageBottomScrollFade()
     }
 
     private func bannerBody(_ plan: PrismStagePlan) -> some View {
@@ -813,14 +862,15 @@ struct PrismStageInsightsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
-                    ScrollView(.vertical, showsIndicators: false) {
+                    ScrollView(.vertical, showsIndicators: true) {
                         LazyVStack(spacing: 8) {
                             ForEach(cards) { card in
                                 PrismStageInsightRow(card: card, model: model, role: .insights)
                             }
                         }
-                        .padding(.bottom, 4)
+                        .padding(.bottom, 18)
                     }
+                    .prismStageBottomScrollFade()
                 }
             }
         }
@@ -870,16 +920,16 @@ struct PrismStageInsightRow: View {
                         .background(Capsule().fill(Color.white.opacity(0.09)))
                 }
                 Spacer(minLength: 4)
-                if hovering || narrating {
+                HStack(spacing: 2) {
                     PrismStageSpeakToggle(model: model, target: .card(card.id), help: "Speak this card") {
                         model.actions?.speakCard(card, role: role)
                     }
-                    .transition(.opacity)
                     PrismStageIconButton(symbol: "doc.on.doc", size: 22, help: "Copy card") {
                         model.actions?.copyToClipboard("\(card.title)\n\(card.body)", label: "Card copied")
                     }
-                    .transition(.opacity)
                 }
+                .opacity((hovering || narrating) ? 1.0 : 0.42)
+                .animation(.easeOut(duration: 0.14), value: hovering)
             }
             .frame(height: 22)
 
@@ -1025,7 +1075,7 @@ struct PrismStageContextView: View {
         VStack(alignment: .leading, spacing: 10) {
             PrismStageCardHeader(symbol: "doc.text.magnifyingglass", title: "Context & Evidence", tint: model.sourceTint) { EmptyView() }
             sourceRow
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 12) {
                     if let thumb = model.sourceThumbnail {
                         Image(nsImage: thumb)
@@ -1054,8 +1104,9 @@ struct PrismStageContextView: View {
                         PrismStageComposingView(model: model, lines: 2)
                     }
                 }
-                .padding(.bottom, 4)
+                .padding(.bottom, 18)
             }
+            .prismStageBottomScrollFade()
         }
         .padding(14)
     }

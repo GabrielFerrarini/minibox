@@ -136,9 +136,9 @@ struct PrismStageConnectorOverlayView: View {
             )
             let emphasis: Double
             if let focus {
-                emphasis = spec.involves(focus) ? 1.0 : 0.38
+                emphasis = spec.involves(focus) ? 0.85 : 0.18
             } else {
-                emphasis = 0.66
+                emphasis = 0.30
             }
             return PrismConnectorRenderItem(curve: curve, emphasis: emphasis, phaseOffset: Double(index) * 0.23)
         }
@@ -152,29 +152,29 @@ struct PrismStageConnectorOverlayView: View {
             path.addCurve(to: c.end, control1: c.control1, control2: c.control2)
             let e = item.emphasis
 
-            // Soft luminous halo → inner glow → crisp specular filament.
-            context.stroke(path, with: .color(accent.opacity(0.06 * e)), style: StrokeStyle(lineWidth: 10, lineCap: .round))
-            context.stroke(path, with: .color(accent.opacity(0.15 * e)), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+            // Whisper-fine architectural optical filament: subtle at rest, luminous on focus/morph.
+            context.stroke(path, with: .color(accent.opacity(0.05 * e)), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+            context.stroke(path, with: .color(accent.opacity(0.14 * e)), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
             context.stroke(
                 path,
                 with: .linearGradient(
                     Gradient(colors: [
-                        accentWarm.opacity(0.78 * e),
-                        Color.white.opacity(0.62 * e),
-                        accentCool.opacity(0.78 * e)
+                        accentWarm.opacity(0.72 * e),
+                        Color.white.opacity(0.54 * e),
+                        accentCool.opacity(0.72 * e)
                     ]),
                     startPoint: c.start,
                     endPoint: c.end
                 ),
-                style: StrokeStyle(lineWidth: 1.15, lineCap: .round)
+                style: StrokeStyle(lineWidth: 0.9, lineCap: .round)
             )
 
-            // Anchor nodes where tethers meet the glass.
+            // Crisp anchor pins where tethers meet the glass edge.
             for point in [c.start, c.end] {
-                let halo = CGRect(x: point.x - 6, y: point.y - 6, width: 12, height: 12)
-                context.stroke(Path(ellipseIn: halo), with: .color(accent.opacity(0.42 * e)), lineWidth: 1)
-                let core = CGRect(x: point.x - 2.6, y: point.y - 2.6, width: 5.2, height: 5.2)
-                context.fill(Path(ellipseIn: core), with: .color(Color.white.opacity(0.86 * e)))
+                let halo = CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9)
+                context.stroke(Path(ellipseIn: halo), with: .color(accent.opacity(0.40 * e)), lineWidth: 0.85)
+                let core = CGRect(x: point.x - 2.0, y: point.y - 2.0, width: 4.0, height: 4.0)
+                context.fill(Path(ellipseIn: core), with: .color(Color.white.opacity(0.84 * e)))
             }
 
             // Traveling light pulses flowing from source → target.
@@ -230,7 +230,8 @@ final class PrismStageConnectorOverlayController {
             overlay.hidesOnDeactivate = false
             overlay.isReleasedWhenClosed = false
             overlay.isFloatingPanel = false
-            overlay.level = .floating
+            // Strictly one WindowServer layer below `.floating` so connectors can NEVER paint over Stage cards.
+            overlay.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue - 1)
             overlay.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
             overlay.animationBehavior = .none
             let host = NSHostingView(rootView: PrismStageConnectorOverlayView(model: model))
