@@ -60,6 +60,9 @@ public struct MiniBoxEntity: Identifiable, Equatable, Sendable {
     public let pixelHeight: Int?
     public let sourceAppID: String
     public let sourceName: String
+    public let channel: String?
+    public let priority: String?
+    public let ttlMinutes: Int?
     public let createdAt: Date
 
     public init(
@@ -75,6 +78,9 @@ public struct MiniBoxEntity: Identifiable, Equatable, Sendable {
         pixelHeight: Int? = nil,
         sourceAppID: String,
         sourceName: String,
+        channel: String? = nil,
+        priority: String? = nil,
+        ttlMinutes: Int? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -89,6 +95,9 @@ public struct MiniBoxEntity: Identifiable, Equatable, Sendable {
         self.pixelHeight = pixelHeight
         self.sourceAppID = sourceAppID
         self.sourceName = sourceName
+        self.channel = channel
+        self.priority = priority
+        self.ttlMinutes = ttlMinutes
         self.createdAt = createdAt
     }
 
@@ -98,7 +107,10 @@ public struct MiniBoxEntity: Identifiable, Equatable, Sendable {
         details: String? = nil,
         urlString: String? = nil,
         sourceAppID: String,
-        sourceName: String
+        sourceName: String,
+        channel: String? = nil,
+        priority: String? = nil,
+        ttlMinutes: Int? = nil
     ) -> MiniBoxEntity {
         MiniBoxEntity(
             kind: .text,
@@ -107,7 +119,10 @@ public struct MiniBoxEntity: Identifiable, Equatable, Sendable {
             details: details,
             urlString: urlString,
             sourceAppID: sourceAppID,
-            sourceName: sourceName
+            sourceName: sourceName,
+            channel: channel,
+            priority: priority,
+            ttlMinutes: ttlMinutes
         )
     }
 

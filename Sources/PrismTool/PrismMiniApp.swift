@@ -6,9 +6,12 @@ import SwiftUI
 @MainActor
 public final class PrismMiniApp: MiniApp {
     public static let clipboardActionID = "prism.clipboard"
+    public static let sendToTickerActionID = "prism.send-to-ticker"
     public static let audioBriefActionID = "prism.audiobrief"
     public static let audioToggleActionID = "prism.audiobrief.toggle"
     public static let reopenHistoryActionID = "prism.history"
+    public static let tickerTTLDefaultsKey = "minibox.prism.tickerStreamTTLMinutes"
+    public static let defaultTickerTTLMinutes = 45
 
     public let id = "prism"
     public let name = "Prism"
@@ -277,6 +280,17 @@ public final class PrismMiniApp: MiniApp {
                 self?.analyzeClipboard()
             },
             MiniAppShortcutAction(
+                id: Self.sendToTickerActionID,
+                title: "Distill Selection → Ticker Stream",
+                symbolName: "dot.radiowaves.left.and.right",
+                defaultHotkey: HotkeyDescriptor(
+                    keyCode: UInt32(kVK_ANSI_T),
+                    carbonModifiers: UInt32(controlKey | shiftKey)
+                )
+            ) { [weak self] in
+                self?.distillSelectionToTickerStream()
+            },
+            MiniAppShortcutAction(
                 id: Self.audioBriefActionID,
                 title: "Audio Brief Selected Text",
                 symbolName: "waveform",
@@ -315,6 +329,14 @@ public final class PrismMiniApp: MiniApp {
                 shortcutHint: "⌘⇧E"
             ) { [weak self] in
                 self?.analyzeSelectedText()
+            },
+            MiniAppMenuAction(
+                id: Self.sendToTickerActionID,
+                title: "Distill Selection → Ticker Stream",
+                symbolName: "dot.radiowaves.left.and.right",
+                shortcutHint: "⌃⇧T"
+            ) { [weak self] in
+                self?.distillSelectionToTickerStream()
             },
             MiniAppMenuAction(
                 id: Self.audioBriefActionID,
@@ -397,6 +419,105 @@ public final class PrismMiniApp: MiniApp {
             return
         }
         presentSmartIngested(clip)
+    }
+
+    /// Captures selected text (or clipboard / YouTube URL), distills it silently via Prism L1 AI
+    /// into a crisp headline + bullet details, and streams it to the live Ticker HUD with a temporary TTL.
+    public func distillSelectionToTickerStream() {
+        guard MiniBoxHandoff.shared.canBroadcastToTicker else {
+            ToastHUD.shared.show(
+                title: "Ticker Is Not Enabled",
+                subtitle: "Enable Ticker in MiniBox Settings to stream distilled headlines",
+                symbolName: "dot.radiowaves.left.and.right",
+                accent: MiniBoxTheme.signalAmber
+            )
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let captured: IngestedText?
+            if let selected = await SelectedTextIngestor.captureSelectedText() {
+                captured = selected
+            } else {
+                captured = self.captureClipboardTextOrFile()
+            }
+
+            guard var ingested = captured, !ingested.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                ToastHUD.shared.show(
+                    title: "Nothing to Stream",
+                    subtitle: "Select text or copy a link/note, then press ⌃⇧T",
+                    symbolName: "text.cursor",
+                    accent: MiniBoxTheme.signalAmber
+                )
+                return
+            }
+
+            let ttl = Self.configuredTickerTTLMinutes()
+            ToastHUD.shared.show(
+                title: "Distilling for Ticker…",
+                subtitle: "Will stream for \(Self.formatTTL(ttl)) without opening a window",
+                symbolName: "dot.radiowaves.left.and.right",
+                accent: self.accentColor,
+                duration: 2.2
+            )
+
+            // Resolve YouTube URLs automatically if copied/selected
+            var sourceURLString: String?
+            if let videoID = PrismYouTubeTranscriptFetcher.extractVideoID(from: ingested.text) {
+                sourceURLString = "https://www.youtube.com/watch?v=\(videoID)"
+                if let transcript = try? await PrismYouTubeTranscriptFetcher.fetchTranscript(for: videoID) {
+                    ingested = IngestedText(
+                        text: transcript.formattedForPrism,
+                        sourceAppName: transcript.author.map { "YouTube · \($0)" } ?? "YouTube",
+                        method: "YouTube Transcript"
+                    )
+                }
+            }
+
+            let profile = PrismConfigStore.shared.routing.summary
+            let distilled = await PrismTickerDistiller.distill(
+                text: ingested.text,
+                sourceAppName: ingested.sourceAppName,
+                profile: profile
+            )
+
+            let entity = MiniBoxEntity.text(
+                distilled.details,
+                title: distilled.headline,
+                details: distilled.details,
+                urlString: sourceURLString,
+                sourceAppID: "prism",
+                sourceName: "Prism · \(ingested.sourceAppName)",
+                channel: distilled.channel,
+                priority: distilled.priority,
+                ttlMinutes: ttl
+            )
+
+            let delivered = MiniBoxHandoff.shared.broadcastToTicker(entity)
+            if delivered {
+                ToastHUD.shared.show(
+                    title: "Live on Ticker (\(Self.formatTTL(ttl)))",
+                    subtitle: distilled.headline,
+                    symbolName: "dot.radiowaves.left.and.right",
+                    accent: MiniBoxTheme.signalGreen,
+                    duration: 3.5
+                )
+            }
+        }
+    }
+
+    public static func configuredTickerTTLMinutes(defaults: UserDefaults = .standard) -> Int {
+        let saved = defaults.integer(forKey: tickerTTLDefaultsKey)
+        return saved > 0 ? saved : defaultTickerTTLMinutes
+    }
+
+    public static func formatTTL(_ minutes: Int) -> String {
+        if minutes >= 60 && minutes % 60 == 0 {
+            let h = minutes / 60
+            return "\(h)h"
+        }
+        return "\(minutes)m"
     }
 
     public func presentCard(for text: String, source: String = "MiniBox") {

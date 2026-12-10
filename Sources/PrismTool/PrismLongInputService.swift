@@ -845,3 +845,130 @@ public enum PrismLongTextChunker {
         }
     }
 }
+
+// MARK: - Prism → Ticker Stream Distiller (⌃⇧T)
+
+public struct PrismTickerDistillation: Equatable, Sendable {
+    public let headline: String
+    public let details: String
+    public let priority: String
+    public let channel: String
+
+    public init(headline: String, details: String, priority: String = "normal", channel: String = "prism-radar") {
+        self.headline = headline
+        self.details = details
+        self.priority = priority
+        self.channel = channel
+    }
+}
+
+public enum PrismTickerDistiller {
+    public static func distill(
+        text: String,
+        sourceAppName: String,
+        profile: PrismProfile
+    ) async -> PrismTickerDistillation {
+        let budgeted = PrismContextBudget.windowedText(
+            text,
+            maxCharacters: profile.backend.isLocal ? 24_000 : 80_000
+        ).text
+
+        let system = """
+        Distill the user's selected text into a crisp desktop Ticker HUD item in the SAME language as the input.
+        Return ONLY valid JSON (no markdown fences, no commentary):
+        {
+          "headline": "Single razor-sharp 1-line headline <= 115 characters capturing the core fact/action",
+          "details": "2 to 4 concise bullet points (starting with '- ') with concrete numbers, decisions, or context",
+          "priority": "normal | urgent | breaking",
+          "channel": "short-kebab-topic (e.g. prism-radar, incident, deploy, decision, podcast)"
+        }
+        Use "breaking" only for active outages/security incidents/critical blockers; "urgent" for time-sensitive actions; otherwise "normal".
+        """
+
+        let user = "SOURCE APP: \(sourceAppName)\n\nCONTENT:\n\"\"\"\n\(budgeted)\n\"\"\""
+        if let result = try? await MiniBoxAIRunner.shared.complete(
+            profile: profile,
+            systemPrompt: system,
+            userPrompt: user,
+            temperature: 0.2,
+            disableThinking: true,
+            allowFallback: true
+        ), let parsed = parse(raw: result.text, fallbackSource: text) {
+            return parsed
+        }
+        return fallback(from: text)
+    }
+
+    public static func parse(raw: String, fallbackSource: String) -> PrismTickerDistillation? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip <think> blocks if present
+        if let start = cleaned.range(of: "<think>"),
+           let end = cleaned.range(of: "</think>", range: start.upperBound..<cleaned.endIndex) {
+            cleaned.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        guard let firstBrace = cleaned.firstIndex(of: "{"),
+              let lastBrace = cleaned.lastIndex(of: "}"),
+              firstBrace < lastBrace else {
+            return nil
+        }
+
+        struct Wire: Decodable {
+            let headline: String?
+            let details: String?
+            let priority: String?
+            let channel: String?
+        }
+
+        let jsonSlice = String(cleaned[firstBrace...lastBrace])
+        guard let data = jsonSlice.data(using: .utf8),
+              let wire = try? JSONDecoder().decode(Wire.self, from: data) else {
+            return nil
+        }
+
+        let rawHeadline = (wire.headline ?? "")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawHeadline.isEmpty else { return nil }
+        let headline = rawHeadline.count > 130 ? String(rawHeadline.prefix(127)) + "…" : rawHeadline
+
+        let rawDetails = (wire.details ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let details = rawDetails.isEmpty ? String(fallbackSource.prefix(500)).trimmingCharacters(in: .whitespacesAndNewlines) : rawDetails
+
+        let normPriority: String = {
+            switch (wire.priority ?? "normal").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "breaking", "critical": return "breaking"
+            case "urgent", "high": return "urgent"
+            default: return "normal"
+            }
+        }()
+
+        let rawChannel = (wire.channel ?? "prism-radar")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "-")
+        let channel = rawChannel.isEmpty ? "prism-radar" : rawChannel
+
+        return PrismTickerDistillation(
+            headline: headline,
+            details: details,
+            priority: normPriority,
+            channel: channel
+        )
+    }
+
+    public static func fallback(from text: String) -> PrismTickerDistillation {
+        let lines = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let first = lines.first ?? text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let headline = first.count > 120 ? String(first.prefix(117)) + "…" : first
+        let details = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+        return PrismTickerDistillation(
+            headline: headline,
+            details: details,
+            priority: "normal",
+            channel: "prism-radar"
+        )
+    }
+}

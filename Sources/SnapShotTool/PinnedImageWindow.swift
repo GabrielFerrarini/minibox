@@ -30,6 +30,8 @@ public final class PinnedImageManager {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.minSize = NSSize(width: 80, height: 60)

@@ -140,6 +140,8 @@ private struct DistilledMemoryPayload: Decodable {
 public final class PrismCardSession {
     public static let glassModeDefaultsKey = "minibox.prism.glassMode"
     public static let autoScrollDefaultsKey = "minibox.prism.autoScrollOnFinish"
+    public static let windowPinDefaultsKey = "minibox.prism.cardPinned"
+    public static let windowFrameDefaultsKey = "minibox.prism.cardFrame"
 
     public let sessionID: UUID
     public let createdAt: Date
@@ -150,7 +152,11 @@ public final class PrismCardSession {
     public var turns: [PrismConversationTurn] = []
     public var activeVisualArtifact: PrismVisualArtifact?
     public var showVisualTab: Bool = false
-    public var isPinned: Bool = false
+    public var isPinned: Bool {
+        didSet {
+            UserDefaults.standard.set(isPinned, forKey: Self.windowPinDefaultsKey)
+        }
+    }
     public var isSessionPinned: Bool = false
     public var showSourcePreview: Bool = false
     public var memory: PrismItemMemory
@@ -212,6 +218,11 @@ public final class PrismCardSession {
         self.audioFilePath = nil
         self.isSessionPinned = false
         self.showSourcePreview = ingested.hasImage
+        if UserDefaults.standard.object(forKey: Self.windowPinDefaultsKey) == nil {
+            self.isPinned = true
+        } else {
+            self.isPinned = UserDefaults.standard.bool(forKey: Self.windowPinDefaultsKey)
+        }
         if UserDefaults.standard.object(forKey: Self.glassModeDefaultsKey) == nil {
             self.isTranslucent = true
         } else {
@@ -254,6 +265,11 @@ public final class PrismCardSession {
             self.isTranslucent = true
         } else {
             self.isTranslucent = UserDefaults.standard.bool(forKey: Self.glassModeDefaultsKey)
+        }
+        if UserDefaults.standard.object(forKey: Self.windowPinDefaultsKey) == nil {
+            self.isPinned = true
+        } else {
+            self.isPinned = UserDefaults.standard.bool(forKey: Self.windowPinDefaultsKey)
         }
     }
 
@@ -757,16 +773,84 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
 
     public func dismiss() {
         hostState?.activeSession.cancel()
-        panel?.orderOut(nil)
-        panel?.close()
+        guard let currentPanel = panel else {
+            hostState = nil
+            return
+        }
+        savePanelFrame(currentPanel)
+        self.panel = nil
+        self.hostState = nil
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.12
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            currentPanel.animator().alphaValue = 0
+        }, completionHandler: {
+            Task { @MainActor in
+                currentPanel.orderOut(nil)
+                currentPanel.close()
+            }
+        })
+    }
+
+    public func windowDidMove(_ notification: Notification) {
+        if let moved = notification.object as? NSWindow {
+            savePanelFrame(moved)
+        }
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        if let resized = notification.object as? NSWindow {
+            savePanelFrame(resized)
+        }
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        if let closing = notification.object as? NSWindow {
+            savePanelFrame(closing)
+        }
+        hostState?.activeSession.cancel()
         panel = nil
         hostState = nil
     }
 
-    public func windowWillClose(_ notification: Notification) {
-        hostState?.activeSession.cancel()
-        panel = nil
-        hostState = nil
+    private func savePanelFrame(_ window: NSWindow) {
+        let frame = window.frame
+        guard frame.width >= 700, frame.height >= 440 else { return }
+        UserDefaults.standard.set(NSStringFromRect(frame), forKey: PrismCardSession.windowFrameDefaultsKey)
+    }
+
+    private func resolvedInitialFrame(showSidebar: Bool) -> NSRect {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        if let savedRaw = UserDefaults.standard.string(forKey: PrismCardSession.windowFrameDefaultsKey) {
+            let saved = NSRectFromString(savedRaw)
+            if saved.width >= 740, saved.height >= 480 {
+                // Clamp cleanly onto the screen containing the saved frame (or active screen if disconnected)
+                let targetScreen = NSScreen.screens.first(where: { $0.visibleFrame.intersects(saved) })?.visibleFrame ?? visible
+                let w = min(saved.width, max(740, targetScreen.width - 32))
+                let h = min(saved.height, max(480, targetScreen.height - 32))
+                let x = max(targetScreen.minX + 16, min(targetScreen.maxX - w - 16, saved.origin.x))
+                let y = max(targetScreen.minY + 16, min(targetScreen.maxY - h - 16, saved.origin.y))
+                return NSRect(x: x, y: y, width: w, height: h)
+            }
+        }
+
+        let desiredWidth: CGFloat = showSidebar ? 1080 : 900
+        let width: CGFloat = min(desiredWidth, max(740, visible.width - 48))
+        let height: CGFloat = min(650, max(500, visible.height - 64))
+        let x = visible.midX - width / 2
+        let y = visible.midY - height / 2
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    private func applyPinLevel(to window: NSWindow?, pinned: Bool) {
+        guard let window else { return }
+        // Keep pinned Prism smoothly above regular windows without covering system status menus,
+        // and unpinned Prism at normal layer so it behaves like a standard macOS window (never vanishing!).
+        window.level = pinned ? .floating : .normal
     }
 
     // MARK: - In-Place Navigation & Session Management
@@ -850,6 +934,8 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
     ) {
         if let existingPanel = panel, let host = hostState {
             host.pushSession(newSession)
+            applyPinLevel(to: existingPanel, pinned: host.activeSession.isPinned)
+            existingPanel.alphaValue = 1
             NSApp?.activate(ignoringOtherApps: true)
             existingPanel.makeKeyAndOrderFront(nil)
             if shouldAutoRun {
@@ -861,22 +947,10 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         let host = PrismCardHostState(initialSession: newSession)
         self.hostState = host
 
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let desiredWidth: CGFloat = host.showHistorySidebar ? 1080 : 900
-        let width: CGFloat = min(desiredWidth, max(740, visible.width - 48))
-        let height: CGFloat = min(650, max(500, visible.height - 64))
-
-        var x = mouse.x - width / 2
-        var y = mouse.y - height - 24
-        if y < visible.minY + 32 {
-            y = min(visible.maxY - height - 32, visible.midY - height / 2)
-        }
-        x = max(visible.minX + 24, min(visible.maxX - width - 24, x))
+        let initialFrame = resolvedInitialFrame(showSidebar: host.showHistorySidebar)
 
         let cardPanel = PrismCardPanel(
-            contentRect: NSRect(x: x, y: y, width: width, height: height),
+            contentRect: initialFrame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -887,7 +961,12 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         cardPanel.isOpaque = false
         cardPanel.backgroundColor = .clear
         cardPanel.hasShadow = true
-        cardPanel.level = .floating
+        // CRITICAL: NSPanel defaults hidesOnDeactivate = true, which hid Prism whenever
+        // you clicked ANY other app — even when pinned! Keep false so Prism stays smoothly on screen.
+        cardPanel.hidesOnDeactivate = false
+        cardPanel.isReleasedWhenClosed = false
+        cardPanel.isFloatingPanel = false
+        applyPinLevel(to: cardPanel, pinned: newSession.isPinned)
         // CRITICAL: Keep false so dragging over text ALWAYS selects text cleanly!
         // Window dragging is handled explicitly by WindowDragHandleView in the top titlebar.
         cardPanel.isMovableByWindowBackground = false
@@ -895,13 +974,15 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         cardPanel.minSize = NSSize(width: 740, height: 480)
         cardPanel.delegate = self
         cardPanel.onEscape = { [weak self] in
-            self?.dismiss()
+            // Never accidentally dismiss a pinned Prism window on Esc; only close when unpinned.
+            guard let self, self.hostState?.activeSession.isPinned == false else { return }
+            self.dismiss()
         }
 
         let rootView = PrismFloatingCardView(
             hostState: host,
-            onTogglePin: { [weak cardPanel] pinned in
-                cardPanel?.level = pinned ? .statusBar : .floating
+            onTogglePin: { [weak self, weak cardPanel] pinned in
+                self?.applyPinLevel(to: cardPanel, pinned: pinned)
             },
             onToggleZoom: { [weak cardPanel] in
                 cardPanel?.zoom(nil)
@@ -956,8 +1037,14 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
         cardPanel.contentView = NSHostingView(rootView: rootView)
         self.panel = cardPanel
 
+        cardPanel.alphaValue = 0
         NSApp?.activate(ignoringOtherApps: true)
         cardPanel.makeKeyAndOrderFront(nil)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            cardPanel.animator().alphaValue = 1
+        }
 
         if shouldAutoRun {
             newSession.run(tier: .quickSummary, instruction: autoRunInstruction)
@@ -1647,9 +1734,10 @@ private struct PrismFloatingCardView: View {
                 headerIconButton(
                     id: "header.pin",
                     symbol: session.isPinned ? "pin.fill" : "pin",
-                    tint: session.isPinned ? prismAccent : .white.opacity(0.80),
-                    label: session.isPinned ? "Unpin Window" : "Pin on Top",
-                    detail: session.isPinned ? "Allow other windows in front" : "Keep floating above all apps"
+                    tint: session.isPinned ? .white : .white.opacity(0.80),
+                    label: session.isPinned ? "Pinned on Top" : "Pin on Top",
+                    detail: session.isPinned ? "Floating above apps & Esc-safe · click to unpin" : "Keep floating above all apps",
+                    isActive: session.isPinned
                 ) {
                     session.isPinned.toggle()
                     onTogglePin(session.isPinned)
@@ -1686,22 +1774,25 @@ private struct PrismFloatingCardView: View {
         label: String,
         detail: String,
         accent: Color = prismAccent,
+        isActive: Bool = false,
         disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         let isHovered = hoveredControlID == id && !disabled
+        let fillOpacity: Double = isHovered ? 0.34 : (isActive ? 0.24 : 0.0)
+        let borderOpacity: Double = isHovered ? 0.62 : (isActive ? 0.48 : 0.0)
         return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(disabled ? .white.opacity(0.24) : (isHovered ? .white : tint))
+                .foregroundStyle(disabled ? .white.opacity(0.24) : (isHovered || isActive ? .white : tint))
                 .frame(width: 27, height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHovered ? accent.opacity(0.30) : Color.clear)
+                        .fill(fillOpacity > 0 ? accent.opacity(fillOpacity) : Color.clear)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isHovered ? accent.opacity(0.58) : Color.clear, lineWidth: 0.75)
+                        .strokeBorder(borderOpacity > 0 ? accent.opacity(borderOpacity) : Color.clear, lineWidth: 0.75)
                 )
         }
         .buttonStyle(.plain)

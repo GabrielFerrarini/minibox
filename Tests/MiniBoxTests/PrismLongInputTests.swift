@@ -91,4 +91,27 @@ struct PrismLongInputTests {
         #expect(retrieved.text.contains("autovacuum_naptime"))
         #expect(retrieved.text.contains("62%"))
     }
+
+    @Test("PrismTickerDistiller parses structured JSON, normalizes priority/channel, and falls back cleanly")
+    func tickerDistillerParsingAndFallback() {
+        let raw = """
+        <think>summarizing</think>
+        {
+          "headline": "Deploy blocked on Redis migration timeout",
+          "details": "- Timeout hit after 90s on staging\\n- Rollback ready",
+          "priority": "urgent",
+          "channel": "Deploy Alerts"
+        }
+        """
+        let parsed = PrismTickerDistiller.parse(raw: raw, fallbackSource: "source")
+        #expect(parsed?.headline == "Deploy blocked on Redis migration timeout")
+        #expect(parsed?.priority == "urgent")
+        #expect(parsed?.channel == "deploy-alerts")
+        #expect(parsed?.details.contains("Rollback ready") == true)
+
+        let fb = PrismTickerDistiller.fallback(from: "Line one headline\nMore details below")
+        #expect(fb.headline == "Line one headline")
+        #expect(fb.channel == "prism-radar")
+        #expect(fb.priority == "normal")
+    }
 }

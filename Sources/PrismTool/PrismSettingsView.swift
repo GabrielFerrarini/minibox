@@ -143,6 +143,20 @@ public struct PrismSettingsView: View {
                         }
                     )
                 )
+
+                Picker(
+                    "Ticker Stream Duration (⌃⇧T)",
+                    selection: Binding(
+                        get: { PrismMiniApp.configuredTickerTTLMinutes() },
+                        set: { UserDefaults.standard.set($0, forKey: PrismMiniApp.tickerTTLDefaultsKey) }
+                    )
+                ) {
+                    Text("15 min").tag(15)
+                    Text("30 min").tag(30)
+                    Text("45 min").tag(45)
+                    Text("1 hour").tag(60)
+                    Text("2 hours").tag(120)
+                }
             }
 
             Section("Audio Brief Quick Summary") {

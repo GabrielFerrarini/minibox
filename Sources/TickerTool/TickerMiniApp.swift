@@ -287,13 +287,16 @@ public final class TickerMiniApp: MiniApp {
         guard !headline.isEmpty else { return }
         let cappedHeadline = headline.count > 180 ? String(headline.prefix(177)) + "…" : headline
         let details = entity.details ?? (headline.count > 180 ? entity.text : nil)
+        let targetChannel = entity.channel ?? entity.sourceAppID
+        let targetPriority = TickerPriority.normalized(from: entity.priority)
         store.post(
             text: cappedHeadline,
             details: details,
             source: entity.sourceName,
-            channel: entity.sourceAppID,
-            priority: .normal,
-            urlString: entity.urlString
+            channel: targetChannel,
+            priority: targetPriority,
+            urlString: entity.urlString,
+            ttlMinutes: entity.ttlMinutes
         )
         if config.autoShowOnIncoming && NSApp != nil {
             hudController.showHUD()
