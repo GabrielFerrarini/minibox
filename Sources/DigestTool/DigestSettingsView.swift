@@ -33,34 +33,26 @@ public struct DigestSettingsView: View {
                     }
                 }
                 .onChange(of: config.aiProfile.backend) { _, newBackend in
-                    config.aiProfile.model = newBackend.defaultModel
                     config.aiProfile.endpointURL = newBackend.defaultEndpointURL
                     config.aiProfile.apiKeyEnvVar = newBackend.defaultAPIKeyEnvVar
+                    config.aiProfile.model = MiniBoxModelCatalog.shared.preferredDefaultModel(
+                        for: newBackend,
+                        endpointURL: config.aiProfile.endpointURL,
+                        apiKey: config.aiProfile.apiKey,
+                        apiKeyEnvVar: config.aiProfile.apiKeyEnvVar
+                    )
                     Task { await runProbe() }
                 }
 
                 LabeledContent("Model") {
-                    HStack(spacing: 6) {
-                        TextField("Model ID", text: $config.aiProfile.model)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                            .frame(maxWidth: 260)
-
-                        if !profile.backend.suggestedModels.isEmpty {
-                            Menu {
-                                ForEach(profile.backend.suggestedModels, id: \.self) { preset in
-                                    Button(preset) {
-                                        config.aiProfile.model = preset
-                                    }
-                                }
-                            } label: {
-                                Text("Presets")
-                                    .font(.system(size: 11.5))
-                            }
-                            .menuStyle(.borderedButton)
-                            .fixedSize()
-                        }
-                    }
+                    MiniBoxModelPicker(
+                        backend: profile.backend,
+                        model: $config.aiProfile.model,
+                        endpointURL: profile.endpointURL,
+                        apiKey: profile.apiKey,
+                        apiKeyEnvVar: profile.apiKeyEnvVar
+                    )
+                    .frame(maxWidth: 320)
                 }
 
                 Picker("Reasoning Effort", selection: $config.aiProfile.effort) {

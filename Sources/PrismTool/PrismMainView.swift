@@ -1276,7 +1276,7 @@ public struct PrismMainView: View {
                 }
             }
 
-            HStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("PROVIDER / HARNESS")
                         .font(.system(size: 9.5, weight: .semibold))
@@ -1288,9 +1288,14 @@ public struct PrismMainView: View {
                     }
                     .labelsHidden()
                     .onChange(of: profile.wrappedValue.backend) { _, newBackend in
-                        profile.wrappedValue.model = newBackend.defaultModel
                         profile.wrappedValue.endpointURL = newBackend.defaultEndpointURL
                         profile.wrappedValue.apiKeyEnvVar = newBackend.defaultAPIKeyEnvVar
+                        profile.wrappedValue.model = MiniBoxModelCatalog.shared.preferredDefaultModel(
+                            for: newBackend,
+                            endpointURL: profile.wrappedValue.endpointURL,
+                            apiKey: profile.wrappedValue.apiKey,
+                            apiKeyEnvVar: profile.wrappedValue.apiKeyEnvVar
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -1299,9 +1304,13 @@ public struct PrismMainView: View {
                     Text("MODEL")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    TextField("Model ID", text: profile.model)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
+                    MiniBoxModelPicker(
+                        backend: profile.wrappedValue.backend,
+                        model: profile.model,
+                        endpointURL: profile.wrappedValue.endpointURL,
+                        apiKey: profile.wrappedValue.apiKey,
+                        apiKeyEnvVar: profile.wrappedValue.apiKeyEnvVar
+                    )
                 }
                 .frame(maxWidth: .infinity)
 
@@ -1317,26 +1326,6 @@ public struct PrismMainView: View {
                     .labelsHidden()
                 }
                 .frame(width: 105)
-            }
-
-            // Quick model preset chips for the chosen backend
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Text("Presets:")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                    ForEach(currentBackend.suggestedModels, id: \.self) { suggestion in
-                        Button(suggestion) {
-                            profile.wrappedValue.model = suggestion
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(MiniBoxTheme.subtleFill))
-                        .overlay(Capsule().strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.7))
-                    }
-                }
             }
 
             if currentBackend.usesHTTP {

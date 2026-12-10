@@ -63,10 +63,10 @@ public enum MiniBoxAIBackend: String, CaseIterable, Identifiable, Codable, Senda
 
     public var defaultModel: String {
         switch self {
-        case .openAI: return "gpt-4.1-mini"
-        case .anthropic: return "claude-sonnet-4-5"
+        case .openAI: return "gpt-5.2-mini"
+        case .anthropic: return "claude-sonnet-4-6"
         case .gemini: return "gemini-2.5-flash"
-        case .openRouter: return "anthropic/claude-sonnet-4.5"
+        case .openRouter: return "anthropic/claude-sonnet-4.6"
         case .splashLocal: return "auto"
         case .ollama: return "qwen3:8b"
         case .lmStudio: return "auto"
@@ -134,32 +134,7 @@ public enum MiniBoxAIBackend: String, CaseIterable, Identifiable, Codable, Senda
     }
 
     public var suggestedModels: [String] {
-        switch self {
-        case .openAI:
-            return ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "o4-mini"]
-        case .anthropic:
-            return ["claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-1"]
-        case .gemini:
-            return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
-        case .openRouter:
-            return ["anthropic/claude-sonnet-4.5", "openai/gpt-4.1-mini", "google/gemini-2.5-flash"]
-        case .splashLocal:
-            return ["auto", "OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M"]
-        case .ollama:
-            return ["qwen3:8b", "llama3.2", "gemma3:12b", "auto"]
-        case .lmStudio:
-            return ["auto"]
-        case .codexCLI:
-            return ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]
-        case .claudeCLI:
-            return ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
-        case .piCLI:
-            return ["default", "splash/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M"]
-        case .openAICompatible:
-            return ["auto", "gpt-4.1-mini"]
-        case .customCLI:
-            return ["default"]
-        }
+        MiniBoxModelCatalog.curatedModels(for: self).map(\.id)
     }
 }
 

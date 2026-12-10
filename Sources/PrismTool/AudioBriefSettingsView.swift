@@ -422,7 +422,7 @@ public struct AudioBriefSettingsView: View {
 
             MiniAppSurface(cornerRadius: MiniBoxTheme.radiusMD, padding: 14, elevated: true) {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("PROVIDER / HARNESS")
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -435,9 +435,14 @@ public struct AudioBriefSettingsView: View {
                             }
                             .labelsHidden()
                             .onChange(of: prismConfig.routing.audioBrief.backend) { _, newBackend in
-                                prismConfig.routing.audioBrief.model = newBackend.defaultModel
                                 prismConfig.routing.audioBrief.endpointURL = newBackend.defaultEndpointURL
                                 prismConfig.routing.audioBrief.apiKeyEnvVar = newBackend.defaultAPIKeyEnvVar
+                                prismConfig.routing.audioBrief.model = MiniBoxModelCatalog.shared.preferredDefaultModel(
+                                    for: newBackend,
+                                    endpointURL: prismConfig.routing.audioBrief.endpointURL,
+                                    apiKey: prismConfig.routing.audioBrief.apiKey,
+                                    apiKeyEnvVar: prismConfig.routing.audioBrief.apiKeyEnvVar
+                                )
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -447,9 +452,13 @@ public struct AudioBriefSettingsView: View {
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .tracking(0.6)
                                 .foregroundStyle(.secondary)
-                            TextField("Model ID", text: $prismConfig.routing.audioBrief.model)
-                                .textFieldStyle(.roundedBorder)
-                                .font(MiniBoxTheme.fontMonoMeta)
+                            MiniBoxModelPicker(
+                                backend: prismConfig.routing.audioBrief.backend,
+                                model: $prismConfig.routing.audioBrief.model,
+                                endpointURL: prismConfig.routing.audioBrief.endpointURL,
+                                apiKey: prismConfig.routing.audioBrief.apiKey,
+                                apiKeyEnvVar: prismConfig.routing.audioBrief.apiKeyEnvVar
+                            )
                         }
                         .frame(maxWidth: .infinity)
                     }

@@ -191,9 +191,14 @@ struct SettingsView: View {
             set: { newBackend in
                 var updated = fallbackStore.fallbackProfile
                 updated.backend = newBackend
-                updated.model = newBackend.defaultModel
                 updated.endpointURL = newBackend.defaultEndpointURL
                 updated.apiKeyEnvVar = newBackend.defaultAPIKeyEnvVar
+                updated.model = MiniBoxModelCatalog.shared.preferredDefaultModel(
+                    for: newBackend,
+                    endpointURL: updated.endpointURL,
+                    apiKey: updated.apiKey,
+                    apiKeyEnvVar: updated.apiKeyEnvVar
+                )
                 fallbackStore.fallbackProfile = updated
             }
         )
@@ -300,42 +305,13 @@ struct SettingsView: View {
                             )
                         }
 
-                        TextField(profile.backend.defaultModel, text: modelBinding)
-                            .textFieldStyle(.roundedBorder)
-                            .font(MiniBoxTheme.fontMonoMeta)
-
-                        if !profile.backend.suggestedModels.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(profile.backend.suggestedModels, id: \.self) { suggested in
-                                        let isCurrent = profile.model == suggested
-                                        Button {
-                                            var updated = fallbackStore.fallbackProfile
-                                            updated.model = suggested
-                                            fallbackStore.fallbackProfile = updated
-                                        } label: {
-                                            Text(suggested)
-                                                .font(.system(size: 10, weight: isCurrent ? .semibold : .medium, design: .monospaced))
-                                                .foregroundStyle(isCurrent ? Color.white : Color.primary.opacity(0.76))
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 3.5)
-                                                .background(
-                                                    Capsule(style: .continuous)
-                                                        .fill(isCurrent ? Color(red: 0.36, green: 0.44, blue: 0.96) : MiniBoxTheme.subtleFill)
-                                                )
-                                                .overlay(
-                                                    Capsule(style: .continuous)
-                                                        .strokeBorder(
-                                                            isCurrent ? Color.clear : MiniBoxTheme.hairline,
-                                                            lineWidth: 0.75
-                                                        )
-                                                )
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
+                        MiniBoxModelPicker(
+                            backend: profile.backend,
+                            model: modelBinding,
+                            endpointURL: profile.endpointURL,
+                            apiKey: profile.apiKey,
+                            apiKeyEnvVar: profile.apiKeyEnvVar
+                        )
                     }
                 }
             }
