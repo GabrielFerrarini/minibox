@@ -629,6 +629,7 @@ public final class PrismCardSession {
     }
 
     public func cancel() {
+        let hadPartialContent = turns.contains { $0.isRunning && !$0.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         activeTask?.cancel()
         activeTask = nil
         distillTask?.cancel()
@@ -637,6 +638,9 @@ public final class PrismCardSession {
         for i in turns.indices where turns[i].isRunning {
             turns[i].isRunning = false
             turns[i].status = ""
+        }
+        if hadPartialContent {
+            persistToStore()
         }
     }
 
@@ -1111,6 +1115,7 @@ private struct PrismFloatingCardView: View {
     @AppStorage(PrismCardSession.autoScrollDefaultsKey) private var autoScrollOnFinish: Bool = true
     @AppStorage(PrismReadingMode.defaultsKey) private var readingModeRaw: String = PrismReadingMode.relief.rawValue
     @State private var historyQuery: String = ""
+    @State private var historyFilter: PrismSessionFilter = .all
     @State private var isDropTargeted: Bool = false
 
     private var readingMode: PrismReadingMode {
@@ -1229,12 +1234,13 @@ private struct PrismFloatingCardView: View {
                         activeSessionID: session.sessionID,
                         isTranslucent: session.isTranslucent,
                         query: $historyQuery,
+                        filter: $historyFilter,
                         onOpenSession: onOpenSession,
                         onNewSession: onNewScratchSession,
                         onTogglePin: onToggleHistoryPin,
                         onDeleteSession: onDeleteSession
                     )
-                    .frame(width: 218)
+                    .frame(width: 232)
                     .transition(.move(edge: .leading).combined(with: .opacity))
 
                     Rectangle().fill(Color.white.opacity(0.10)).frame(width: 1)
@@ -2417,10 +2423,14 @@ private struct PrismFloatingCardView: View {
                             Button {
                                 let trimmed = scratchInputText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !trimmed.isEmpty else { return }
-                                session.updateIngestedSource(
-                                    IngestedText(text: trimmed, sourceAppName: "Scratchpad", method: "Manual Input")
-                                )
-                                session.run(tier: .quickSummary)
+                                if PrismYouTubeTranscriptFetcher.extractVideoID(from: trimmed) != nil {
+                                    loadDroppedTextOrYouTube(trimmed)
+                                } else {
+                                    session.updateIngestedSource(
+                                        IngestedText(text: trimmed, sourceAppName: "Scratchpad", method: "Manual Input")
+                                    )
+                                    session.run(tier: .quickSummary)
+                                }
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: "sparkles")
@@ -2833,6 +2843,7 @@ private struct PrismHistoryRailView: View {
     let activeSessionID: UUID
     let isTranslucent: Bool
     @Binding var query: String
+    @Binding var filter: PrismSessionFilter
     let onOpenSession: (UUID) -> Void
     let onNewSession: () -> Void
     let onTogglePin: (UUID) -> Void
@@ -2841,7 +2852,7 @@ private struct PrismHistoryRailView: View {
     private var store: PrismSessionStore { PrismSessionStore.shared }
 
     private var filteredItems: [PrismSessionSummary] {
-        store.filteredIndex(query: query)
+        store.filteredIndex(query: query, filter: filter)
     }
 
     var body: some View {
@@ -2853,7 +2864,7 @@ private struct PrismHistoryRailView: View {
                     .tracking(0.8)
                     .foregroundStyle(.white.opacity(0.55))
 
-                Text("\(store.index.count)")
+                Text("\(filteredItems.count)")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.65))
                     .padding(.horizontal, 5.5)
@@ -2880,7 +2891,7 @@ private struct PrismHistoryRailView: View {
             }
             .padding(.horizontal, 10)
             .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.bottom, 7)
 
             // Instant Search Input
             HStack(spacing: 6) {
@@ -2907,6 +2918,44 @@ private struct PrismHistoryRailView: View {
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.06)))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.09), lineWidth: 0.6))
             .padding(.horizontal, 10)
+            .padding(.bottom, 7)
+
+            // 1-Click Compact Type Filter Pills (All · YT · Transc. · Snap)
+            HStack(spacing: 4) {
+                ForEach(PrismSessionFilter.allCases) { option in
+                    let isSelected = filter == option
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.12)) {
+                            filter = (isSelected && option != .all) ? .all : option
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            if option != .all {
+                                Image(systemName: option.symbolName)
+                                    .font(.system(size: 8.5, weight: .semibold))
+                            }
+                            Text(option.compactLabel)
+                                .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.62))
+                        .padding(.horizontal, option == .all ? 6.5 : 6)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            Capsule().fill(isSelected ? option.tintColor.opacity(0.34) : Color.white.opacity(0.05))
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isSelected ? option.tintColor.opacity(0.68) : Color.white.opacity(0.08),
+                                lineWidth: 0.65
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(option == .all ? "Show all sessions" : "Filter \(option.title) (click again to clear)")
+                }
+            }
+            .padding(.horizontal, 10)
             .padding(.bottom, 8)
 
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
@@ -2915,12 +2964,21 @@ private struct PrismHistoryRailView: View {
             if filteredItems.isEmpty {
                 VStack(spacing: 6) {
                     Spacer()
-                    Image(systemName: query.isEmpty ? "clock.arrow.circlepath" : "magnifyingglass")
+                    Image(systemName: filter == .all ? (query.isEmpty ? "clock.arrow.circlepath" : "magnifyingglass") : filter.symbolName)
                         .font(.system(size: 18))
                         .foregroundStyle(.white.opacity(0.28))
-                    Text(query.isEmpty ? "No saved sessions yet" : "No matches")
+                    Text(filter == .all ? (query.isEmpty ? "No saved sessions yet" : "No matches") : "No \(filter.title) items")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.45))
+                    if filter != .all || !query.isEmpty {
+                        Button("Show All") {
+                            filter = .all
+                            query = ""
+                        }
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(prismAccent)
+                        .buttonStyle(.plain)
+                    }
                     Spacer()
                 }
                 .frame(maxWidth: .infinity)
@@ -3002,10 +3060,18 @@ private struct PrismHistoryRowView: View {
                     Spacer(minLength: 4)
 
                     HStack(spacing: 4) {
-                        if item.hasImage {
-                            Image(systemName: "photo")
+                        if item.isYouTube {
+                            Image(systemName: "play.rectangle.fill")
                                 .font(.system(size: 8.5))
-                                .foregroundStyle(.white.opacity(0.55))
+                                .foregroundStyle(PrismSessionFilter.youtube.tintColor)
+                        } else if item.isScreenshot {
+                            Image(systemName: "photo.fill")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(PrismSessionFilter.screenshot.tintColor)
+                        } else if item.isTranscript {
+                            Image(systemName: "doc.text.fill")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(PrismSessionFilter.transcript.tintColor)
                         }
                         if item.audioFilePath != nil {
                             Image(systemName: "waveform")

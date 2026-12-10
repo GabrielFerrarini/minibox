@@ -28,6 +28,7 @@ public struct PrismMainView: View {
 
     @State private var activeTab: PrismHubTab = .sessions
     @State private var sessionQuery: String = ""
+    @State private var sessionFilter: PrismSessionFilter = .all
     @State private var scratchInput: String = PrismBenchmarkCase.builtInCases[0].sampleText
     @State private var splashModelDetected: String?
     @State private var ptMacVoices: [VoiceOption] = []
@@ -150,64 +151,106 @@ public struct PrismMainView: View {
     // MARK: - Tab 1: Sessions (Scalable History & Per-Item Memory)
 
     private var sessionsTab: some View {
-        let filtered = sessionStore.filteredIndex(query: sessionQuery)
+        let filtered = sessionStore.filteredIndex(query: sessionQuery, filter: sessionFilter)
         let hasUnpinned = sessionStore.index.contains(where: { !$0.isPinned })
 
         return VStack(spacing: 0) {
-            // Search & toolbar strip
-            HStack(spacing: 10) {
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+            // Search & toolbar strip + 1-click quick filter pills
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
 
-                    TextField("Search sessions, memory, or apps…", text: $sessionQuery)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
+                        TextField("Search sessions, memory, or apps…", text: $sessionQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
 
-                    if !sessionQuery.isEmpty {
-                        Button {
-                            sessionQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                        if !sessionQuery.isEmpty {
+                            Button {
+                                sessionQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .fill(MiniBoxTheme.subtleFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
+                            .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
+                    )
+
+                    MiniAppActionButton(
+                        "Audio Folder",
+                        symbolName: "folder",
+                        variant: .secondary,
+                        size: .compact
+                    ) {
+                        AudioBriefStorage.openAudioFolder()
+                    }
+
+                    MiniAppActionButton(
+                        "Clear Unpinned",
+                        symbolName: "trash",
+                        variant: .ghost,
+                        size: .compact,
+                        isDisabled: !hasUnpinned
+                    ) {
+                        sessionStore.clearUnpinned()
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6.5)
-                .background(
-                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
-                        .fill(MiniBoxTheme.subtleFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: MiniBoxTheme.radiusSM, style: .continuous)
-                        .strokeBorder(MiniBoxTheme.hairline, lineWidth: 0.8)
-                )
 
-                MiniAppActionButton(
-                    "Audio Folder",
-                    symbolName: "folder",
-                    variant: .secondary,
-                    size: .compact
-                ) {
-                    AudioBriefStorage.openAudioFolder()
-                }
-
-                MiniAppActionButton(
-                    "Clear Unpinned",
-                    symbolName: "trash",
-                    variant: .ghost,
-                    size: .compact,
-                    isDisabled: !hasUnpinned
-                ) {
-                    sessionStore.clearUnpinned()
+                // 1-Click Compact Category Filter Bar (All · YouTube · Transcript · Screenshot)
+                HStack(spacing: 6) {
+                    ForEach(PrismSessionFilter.allCases) { option in
+                        let isSelected = sessionFilter == option
+                        let count = sessionStore.count(for: option)
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.12)) {
+                                sessionFilter = (isSelected && option != .all) ? .all : option
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: option.symbolName)
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(option.title)
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                if count > 0 || option == .all {
+                                    Text("\(count)")
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .opacity(isSelected ? 0.92 : 0.60)
+                                }
+                            }
+                            .foregroundStyle(isSelected ? option.tintColor : .secondary)
+                            .padding(.horizontal, 9.5)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                Capsule().fill(isSelected ? option.tintColor.opacity(0.16) : MiniBoxTheme.subtleFill)
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    isSelected ? option.tintColor.opacity(0.48) : MiniBoxTheme.hairline,
+                                    lineWidth: 0.75
+                                )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(option == .all ? "Show all sessions" : "Filter \(option.title) (click again to clear)")
+                    }
+                    Spacer()
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
 
             Rectangle().fill(MiniBoxTheme.hairline).frame(height: 1)
 
@@ -261,8 +304,9 @@ public struct PrismMainView: View {
 
             HStack(spacing: 8) {
                 if isFiltered {
-                    MiniAppActionButton("Clear Search", variant: .secondary, size: .compact) {
+                    MiniAppActionButton("Show All Sessions", variant: .secondary, size: .compact) {
                         sessionQuery = ""
+                        sessionFilter = .all
                     }
                 } else {
                     MiniAppActionButton(
@@ -307,6 +351,20 @@ public struct PrismMainView: View {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Self.prismAccent)
+                    }
+
+                    if item.isYouTube {
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PrismSessionFilter.youtube.tintColor)
+                    } else if item.isScreenshot {
+                        Image(systemName: "photo.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PrismSessionFilter.screenshot.tintColor)
+                    } else if item.isTranscript {
+                        Image(systemName: "doc.text.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PrismSessionFilter.transcript.tintColor)
                     }
 
                     Text(item.title)

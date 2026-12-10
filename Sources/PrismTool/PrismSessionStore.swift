@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 // MARK: - Lightweight Per-Item Memory & Reusable System Contexts
 
@@ -178,11 +179,59 @@ public struct PrismStoredTurn: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// 1-click quick filter categories for Prism session history (Rail & Hub).
+public enum PrismSessionFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case youtube
+    case transcript
+    case screenshot
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "All"
+        case .youtube: return "YouTube"
+        case .transcript: return "Transcript"
+        case .screenshot: return "Screenshot"
+        }
+    }
+
+    public var compactLabel: String {
+        switch self {
+        case .all: return "All"
+        case .youtube: return "YT"
+        case .transcript: return "Transc."
+        case .screenshot: return "Snap"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .all: return "square.grid.2x2"
+        case .youtube: return "play.rectangle.fill"
+        case .transcript: return "doc.text.fill"
+        case .screenshot: return "photo.fill"
+        }
+    }
+
+    public var tintColor: Color {
+        switch self {
+        case .all: return Color(red: 0.36, green: 0.44, blue: 0.96)
+        case .youtube: return Color(red: 0.92, green: 0.24, blue: 0.22)
+        case .transcript: return Color(red: 0.96, green: 0.62, blue: 0.12)
+        case .screenshot: return Color(red: 0.22, green: 0.68, blue: 0.96)
+        }
+    }
+}
+
 /// Tiny index entry kept in `index.json` so listing/searching hundreds of sessions stays < 2ms.
 public struct PrismSessionSummary: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public var title: String
     public var sourceAppName: String
+    public var captureMethod: String
+    public var wordCount: Int
     public var preview: String
     public let createdAt: Date
     public var updatedAt: Date
@@ -199,6 +248,8 @@ public struct PrismSessionSummary: Identifiable, Codable, Equatable, Sendable {
         id: UUID,
         title: String,
         sourceAppName: String,
+        captureMethod: String = "",
+        wordCount: Int = 0,
         preview: String,
         createdAt: Date,
         updatedAt: Date,
@@ -214,6 +265,8 @@ public struct PrismSessionSummary: Identifiable, Codable, Equatable, Sendable {
         self.id = id
         self.title = title
         self.sourceAppName = sourceAppName
+        self.captureMethod = captureMethod
+        self.wordCount = wordCount
         self.preview = preview
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -225,6 +278,72 @@ public struct PrismSessionSummary: Identifiable, Codable, Equatable, Sendable {
         self.memoryNoteCount = memoryNoteCount
         self.systemContextName = systemContextName
         self.isPinned = isPinned
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, sourceAppName, captureMethod, wordCount, preview
+        case createdAt, updatedAt, turnCount, hasImage, hasVisual
+        case audioFilePath, memorySummary, memoryNoteCount, systemContextName, isPinned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        sourceAppName = try c.decode(String.self, forKey: .sourceAppName)
+        captureMethod = try c.decodeIfPresent(String.self, forKey: .captureMethod) ?? ""
+        wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount) ?? 0
+        preview = try c.decode(String.self, forKey: .preview)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        turnCount = try c.decode(Int.self, forKey: .turnCount)
+        hasImage = try c.decode(Bool.self, forKey: .hasImage)
+        hasVisual = try c.decode(Bool.self, forKey: .hasVisual)
+        audioFilePath = try c.decodeIfPresent(String.self, forKey: .audioFilePath)
+        memorySummary = try c.decodeIfPresent(String.self, forKey: .memorySummary) ?? ""
+        memoryNoteCount = try c.decodeIfPresent(Int.self, forKey: .memoryNoteCount) ?? 0
+        systemContextName = try c.decodeIfPresent(String.self, forKey: .systemContextName)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+    }
+
+    public var isYouTube: Bool {
+        let method = captureMethod.lowercased()
+        let src = sourceAppName.lowercased()
+        let prev = preview.lowercased()
+        return method.contains("youtube")
+            || src.hasPrefix("youtube")
+            || src.contains("youtube ·")
+            || prev.contains("youtube.com/watch")
+            || prev.contains("youtu.be/")
+    }
+
+    public var isScreenshot: Bool {
+        if hasImage { return true }
+        let method = captureMethod.lowercased()
+        let src = sourceAppName.lowercased()
+        return method.contains("vision") || method.contains("screenshot") || src == "snapshot"
+    }
+
+    public var isTranscript: Bool {
+        if isYouTube { return true }
+        let method = captureMethod.lowercased()
+        let src = sourceAppName.lowercased()
+        if method.contains("transcript") || method.contains("subtitle") || method.contains("srt") || method.contains("vtt") || method.contains("file") {
+            return true
+        }
+        if src.hasSuffix(".srt") || src.hasSuffix(".vtt") || src.hasSuffix(".txt") || src.hasSuffix(".md") {
+            return true
+        }
+        return wordCount >= 600
+    }
+
+    public func matches(_ filter: PrismSessionFilter) -> Bool {
+        switch filter {
+        case .all: return true
+        case .youtube: return isYouTube
+        case .transcript: return isTranscript
+        case .screenshot: return isScreenshot
+        }
     }
 
     public var audioFileURL: URL? {
@@ -309,10 +428,14 @@ public struct PrismSessionRecord: Identifiable, Codable, Equatable, Sendable {
             .replacingOccurrences(of: "**", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let computedWordCount = sourceText.split(whereSeparator: \.isWhitespace).count
+
         return PrismSessionSummary(
             id: id,
             title: title,
             sourceAppName: sourceAppName,
+            captureMethod: captureMethod,
+            wordCount: computedWordCount,
             preview: String(compactPreview.prefix(150)),
             createdAt: createdAt,
             updatedAt: updatedAt,
@@ -327,12 +450,37 @@ public struct PrismSessionRecord: Identifiable, Codable, Equatable, Sendable {
         )
     }
 
+    /// Extracts the real video title when `sourceText` was formatted by `PrismYouTubeTranscriptFetcher`
+    /// (`# <Video Title>\nChannel: ...`). Keeps saved YouTube videos recognizable in history.
+    public static func extractYouTubeTitle(from sourceText: String) -> String? {
+        let lines = sourceText.components(separatedBy: .newlines).prefix(6)
+        guard let first = lines.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+              first.hasPrefix("# ") else {
+            return nil
+        }
+        let hasYouTubeMeta = lines.contains { line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.hasPrefix("URL: https://www.youtube.com/watch") || trimmed.hasPrefix("Channel:")
+        }
+        guard hasYouTubeMeta else { return nil }
+        let cleaned = String(first.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count >= 3 else { return nil }
+        if cleaned.count > 68 {
+            return String(cleaned.prefix(66)).trimmingCharacters(in: .whitespaces) + "…"
+        }
+        return cleaned
+    }
+
     public static func deriveTitle(
         sourceText: String,
         firstMarkdown: String = "",
         sourceAppName: String,
         hasImage: Bool
     ) -> String {
+        // Always prefer the real YouTube video title when present in the transcript header
+        if let ytTitle = extractYouTubeTitle(from: sourceText) {
+            return ytTitle
+        }
         // Try first clean TL;DR or non-empty line
         let candidate = !firstMarkdown.isEmpty ? firstMarkdown : sourceText
         let lines = candidate.components(separatedBy: .newlines)
@@ -374,6 +522,19 @@ public final class PrismSessionStore {
     private let defaults: UserDefaults
 
     public static var defaultRootDirectory: URL {
+        // Never allow unit test runs (`swift test` / `xctest`) to pollute the user's real Prism history!
+        let env = ProcessInfo.processInfo.environment
+        let procName = ProcessInfo.processInfo.processName.lowercased()
+        let isRunningTests = env["XCTestConfigurationFilePath"] != nil
+            || env["XCTestBundlePath"] != nil
+            || procName.contains("xctest")
+            || procName.contains("testing-helper")
+            || procName.hasSuffix("packagetests")
+        if isRunningTests {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("minibox-prism-tests-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        }
+
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         return appSupport
@@ -402,16 +563,29 @@ public final class PrismSessionStore {
         }
     }
 
-    public func filteredIndex(query: String) -> [PrismSessionSummary] {
+    public func filteredIndex(
+        query: String,
+        filter: PrismSessionFilter = .all
+    ) -> [PrismSessionSummary] {
+        let categoryMatches = filter == .all
+            ? sortedIndex
+            : sortedIndex.filter { $0.matches(filter) }
+
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return sortedIndex }
-        return sortedIndex.filter { item in
+        guard !q.isEmpty else { return categoryMatches }
+        return categoryMatches.filter { item in
             item.title.lowercased().contains(q)
                 || item.preview.lowercased().contains(q)
                 || item.sourceAppName.lowercased().contains(q)
+                || item.captureMethod.lowercased().contains(q)
                 || item.memorySummary.lowercased().contains(q)
                 || (item.systemContextName?.lowercased().contains(q) ?? false)
         }
+    }
+
+    public func count(for filter: PrismSessionFilter) -> Int {
+        if filter == .all { return index.count }
+        return index.reduce(0) { $0 + ($1.matches(filter) ? 1 : 0) }
     }
 
     /// Saves a session document lazily to `sessions/<id>.json` (and PNG image to `images/<id>.png`)
@@ -560,6 +734,48 @@ public final class PrismSessionStore {
         return record
     }
 
+    /// Records a silent Ticker Stream distillation (`⌃⇧T`) into Prism history so videos,
+    /// transcripts, and notes streamed to the Ticker HUD are never lost and can be reopened in Prism.
+    @discardableResult
+    public func recordTickerStreamSession(
+        originalText: String,
+        sourceAppName: String,
+        captureMethod: String,
+        headline: String,
+        details: String,
+        channel: String,
+        ttlMinutes: Int
+    ) -> PrismSessionRecord {
+        let derivedTitle = PrismSessionRecord.extractYouTubeTitle(from: originalText)
+            ?? (headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? PrismSessionRecord.deriveTitle(sourceText: originalText, sourceAppName: sourceAppName, hasImage: false)
+                : headline)
+        let formattedMarkdown = """
+        **\(headline)**
+
+        \(details)
+        """
+        let turn = PrismStoredTurn(
+            prompt: "Distill for Ticker Stream (#\(channel) · \(ttlMinutes)m)",
+            displayPrompt: "Ticker Stream · #\(channel)",
+            markdown: formattedMarkdown,
+            metrics: "Ticker Stream · \(ttlMinutes)m",
+            tier: .quickSummary
+        )
+        let memory = PrismItemMemory(summary: headline, notes: [])
+        let record = PrismSessionRecord(
+            title: derivedTitle,
+            sourceAppName: sourceAppName,
+            captureMethod: captureMethod,
+            sourceText: originalText,
+            turns: [turn],
+            memory: memory,
+            selectedTier: .quickSummary
+        )
+        saveSession(record)
+        return record
+    }
+
     public func attachAudioFile(_ url: URL, toSessionID id: UUID) {
         if let loaded = loadSession(id: id) {
             var updated = loaded.record
@@ -592,8 +808,25 @@ public final class PrismSessionStore {
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        if let decoded = try? decoder.decode([PrismSessionSummary].self, from: data) {
+        if var decoded = try? decoder.decode([PrismSessionSummary].self, from: data) {
+            // One-time lightweight metadata backfill for older index entries missing captureMethod / wordCount
+            var didBackfill = false
+            for i in decoded.indices where decoded[i].captureMethod.isEmpty {
+                let sessionURL = sessionsDirectory.appendingPathComponent("\(decoded[i].id.uuidString).json", isDirectory: false)
+                if let sessionData = try? Data(contentsOf: sessionURL),
+                   let record = try? decoder.decode(PrismSessionRecord.self, from: sessionData) {
+                    decoded[i].captureMethod = record.captureMethod
+                    decoded[i].wordCount = record.sourceText.split(whereSeparator: \.isWhitespace).count
+                    if let ytTitle = PrismSessionRecord.extractYouTubeTitle(from: record.sourceText) {
+                        decoded[i].title = ytTitle
+                    }
+                    didBackfill = true
+                }
+            }
             index = decoded
+            if didBackfill {
+                persistIndex()
+            }
         } else {
             index = []
         }

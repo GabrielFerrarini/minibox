@@ -495,10 +495,22 @@ public final class PrismMiniApp: MiniApp {
             )
 
             let delivered = MiniBoxHandoff.shared.broadcastToTicker(entity)
+
+            // Always persist the distilled video/transcript/note into Prism history so nothing is lost
+            PrismSessionStore.shared.recordTickerStreamSession(
+                originalText: ingested.text,
+                sourceAppName: ingested.sourceAppName,
+                captureMethod: ingested.method,
+                headline: distilled.headline,
+                details: distilled.details,
+                channel: distilled.channel,
+                ttlMinutes: ttl
+            )
+
             if delivered {
                 ToastHUD.shared.show(
                     title: "Live on Ticker (\(Self.formatTTL(ttl)))",
-                    subtitle: distilled.headline,
+                    subtitle: "\(distilled.headline) · saved to Prism",
                     symbolName: "dot.radiowaves.left.and.right",
                     accent: MiniBoxTheme.signalGreen,
                     duration: 3.5

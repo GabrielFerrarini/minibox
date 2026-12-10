@@ -114,4 +114,78 @@ struct PrismLongInputTests {
         #expect(fb.channel == "prism-radar")
         #expect(fb.priority == "normal")
     }
+
+    @Test("PrismSessionStore preserves YouTube titles, records Ticker Stream videos, and supports 1-click category filtering")
+    @MainActor
+    func sessionFilterAndYouTubePersistence() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prism-filter-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let defaults = UserDefaults(suiteName: "prism-filter-test-\(UUID().uuidString)") ?? .standard
+        let store = PrismSessionStore(rootDirectory: tempDir, defaults: defaults)
+
+        let ytTranscript = """
+        # Deep Dive into Local LLMs on Apple Silicon
+        Channel: Systems Lab
+        URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+
+        [00:00] Today we benchmark quantized KV caches across M4 Max machines.
+        """
+
+        // 1. Real YouTube video title is preserved even when AI answer starts with meta phrasing
+        let derived = PrismSessionRecord.deriveTitle(
+            sourceText: ytTranscript,
+            firstMarkdown: "Nothing needed from you · just awareness: Benchmarks improved.",
+            sourceAppName: "YouTube · Systems Lab",
+            hasImage: false
+        )
+        #expect(derived == "Deep Dive into Local LLMs on Apple Silicon")
+
+        // 2. Ticker Stream (`⌃⇧T`) persists YouTube video into Prism history
+        let ytSaved = store.recordTickerStreamSession(
+            originalText: ytTranscript,
+            sourceAppName: "YouTube · Systems Lab",
+            captureMethod: "YouTube Transcript",
+            headline: "M4 Max KV cache cuts TTFT by 40%",
+            details: "- 4-bit KV cache keeps accuracy intact",
+            channel: "ai-infra",
+            ttlMinutes: 45
+        )
+        #expect(ytSaved.title == "Deep Dive into Local LLMs on Apple Silicon")
+
+        // 3. Add a subtitle transcript file and a screenshot session
+        let srtRecord = PrismSessionRecord(
+            title: "Podcast Episode 42",
+            sourceAppName: "episode42.srt",
+            captureMethod: "Subtitle File (.srt)",
+            sourceText: "[00:01] Hello listeners and welcome back."
+        )
+        store.saveSession(srtRecord)
+
+        let snapRecord = PrismSessionRecord(
+            title: "Architecture Diagram",
+            sourceAppName: "SnapShot",
+            captureMethod: "SnapShot Vision",
+            sourceText: "",
+            imageFileName: "snap.png"
+        )
+        store.saveSession(snapRecord, imagePNGData: Data([0x89, 0x50, 0x4E, 0x47]))
+
+        let noteRecord = PrismSessionRecord(
+            title: "Short Slack Note",
+            sourceAppName: "Slack",
+            captureMethod: "Selection",
+            sourceText: "Ship v2.1.7 tonight."
+        )
+        store.saveSession(noteRecord)
+
+        #expect(store.count(for: .all) == 4)
+        #expect(store.count(for: .youtube) == 1)
+        #expect(store.count(for: .transcript) == 2)
+        #expect(store.count(for: .screenshot) == 1)
+
+        #expect(store.filteredIndex(query: "", filter: .youtube).map(\.id) == [ytSaved.id])
+        #expect(Set(store.filteredIndex(query: "", filter: .transcript).map(\.id)) == Set([ytSaved.id, srtRecord.id]))
+        #expect(store.filteredIndex(query: "", filter: .screenshot).map(\.id) == [snapRecord.id])
+    }
 }
