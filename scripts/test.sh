@@ -67,8 +67,11 @@ fi
 EXTRA_FLAGS=()
 DEVELOPER_DIR_ACTIVE="$(xcode-select -p 2>/dev/null || true)"
 if [[ "$DEVELOPER_DIR_ACTIVE" == "/Library/Developer/CommandLineTools"* ]]; then
-  if [[ -z "${SDKROOT:-}" && -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" ]]; then
-    export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
+  # Git hooks and xcrun may export SDKROOT=MacOSX27.0.sdk / MacOSX.sdk which lacks SwiftUIMacros under CLT.
+  if [[ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" ]]; then
+    if [[ -z "${SDKROOT:-}" || "${SDKROOT}" == *"MacOSX27."* || "${SDKROOT}" == *"MacOSX.sdk" ]]; then
+      export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
+    fi
   fi
   if [[ -f "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib" ]]; then
     EXTRA_FLAGS+=(-Xswiftc -load-plugin-library -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib)

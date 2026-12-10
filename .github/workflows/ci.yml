@@ -12,17 +12,27 @@ concurrency:
 
 jobs:
   structure:
-    name: Structure Validation
+    name: Structure & Deterministic Hazard Audit (L0)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Validate MiniBox structure & scripts
         run: ./scripts/validate-structure.sh
 
+      - name: Run deterministic AppKit, Swift 6 & security auditor
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            python3 ./scripts/deterministic-audit.py --github-annotations --diff "origin/${GITHUB_BASE_REF}"
+          else
+            python3 ./scripts/deterministic-audit.py --github-annotations
+          fi
+
   macos-build-and-test:
-    name: macOS Build, Test & Package
+    name: macOS Build, Test, Package & Live Smoke Check (L1-L3)
     runs-on: macos-15
     needs: structure
     steps:
@@ -30,10 +40,22 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Show toolchain info
+        id: toolchain
         run: |
           sw_vers
           xcode-select -p
           swift --version
+          SWIFT_VER="$(swift --version | head -n 1 | shasum -a 256 | cut -c1-12)"
+          echo "swift_hash=${SWIFT_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: minibox-macos15-${{ steps.toolchain.outputs.swift_hash }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          restore-keys: |
+            minibox-macos15-${{ steps.toolchain.outputs.swift_hash }}-${{ hashFiles('Package.swift') }}-
+            minibox-macos15-${{ steps.toolchain.outputs.swift_hash }}-
 
       - name: Run unit & mini-app contract tests
         run: ./scripts/test.sh
@@ -41,12 +63,8 @@ jobs:
       - name: Build & package MiniBox.app (release)
         run: ./scripts/build-app.sh
 
-      - name: Verify app bundle integrity
-        run: |
-          test -x dist/MiniBox.app/Contents/MacOS/MiniBox
-          test -f dist/MiniBox.app/Contents/Resources/AppIcon.icns
-          plutil -lint dist/MiniBox.app/Contents/Info.plist
-          codesign --verify --deep --strict --verbose=2 dist/MiniBox.app
+      - name: Verify app bundle, codesign & live binary --smoke-check
+        run: ./scripts/verify-release-artifact.sh
 
       - name: Archive MiniBox.app artifact
         run: ditto -c -k --sequesterRsrc --keepParent dist/MiniBox.app dist/MiniBox-macos-arm64.zip

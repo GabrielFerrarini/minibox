@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import Observation
@@ -1001,10 +1002,16 @@ public actor MiniBoxAIRunner {
 
             do {
                 try process.run()
+                let writer = stdinPipe.fileHandleForWriting
+                _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
                 if let data = stdinText.data(using: .utf8) {
-                    stdinPipe.fileHandleForWriting.write(data)
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        try? writer.write(contentsOf: data)
+                        try? writer.close()
+                    }
+                } else {
+                    try? writer.close()
                 }
-                try? stdinPipe.fileHandleForWriting.close()
             } catch {
                 continuation.resume(throwing: error)
             }

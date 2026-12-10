@@ -5,18 +5,33 @@ on:
     types: [opened, edited, reopened, synchronize, labeled, unlabeled]
 
 permissions:
-  pull-requests: read
+  pull-requests: write
   contents: read
 
 jobs:
   pr-requirements:
-    name: PR Requirements Check
+    name: PR Requirements & Deterministic Review Bot
     runs-on: ubuntu-latest
     steps:
-      - name: Validate PR description, screenshots, and mini-app structure
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run deterministic diff audit & generate review scorecard
+        id: audit
+        continue-on-error: true
+        run: |
+          python3 ./scripts/deterministic-audit.py \
+            --diff "origin/${GITHUB_BASE_REF}" \
+            --github-annotations \
+            --markdown-out /tmp/minibox-review-scorecard.md
+
+      - name: Validate PR description, screenshots, mini-app structure & post sticky review
         uses: actions/github-script@v7
         with:
           script: |
+            const fs = require("fs");
             const pr = context.payload.pull_request;
             const title = (pr.title || "").trim();
             const rawBody = pr.body || "";
@@ -73,7 +88,10 @@ jobs:
                 ".github/workflows/",
                 "scripts/validate-structure.sh",
                 "scripts/ai-verify.sh",
-                "Sources/MiniBoxCore/MiniAppContractValidator.swift"
+                "scripts/deterministic-audit.py",
+                "scripts/verify-release-artifact.sh",
+                "Sources/MiniBoxCore/MiniAppContractValidator.swift",
+                "Sources/MiniBoxCore/MiniBoxUpdater.swift"
               ];
               const touchedProtected = filenames.filter(f => protectedPrefixes.some(p => f.startsWith(p)));
               if (touchedProtected.length > 0) {
@@ -101,9 +119,51 @@ jobs:
               );
             }
 
+            // 5. Post or update one sticky, idempotent Deterministic Review Scorecard comment
+            const marker = "<!-- minibox-deterministic-review -->";
+            let commentBody = fs.existsSync("/tmp/minibox-review-scorecard.md")
+              ? fs.readFileSync("/tmp/minibox-review-scorecard.md", "utf8")
+              : `${marker}\n## MiniBox Deterministic Review Scorecard\n`;
+
+            if (failures.length > 0) {
+              commentBody += "\n### PR Hygiene Requirements\n" + failures.map(x => `- ❌ ${x}`).join("\n") + "\n";
+            }
+
+            try {
+              const existingComments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                per_page: 100
+              });
+              const sticky = existingComments.find(c => (c.body || "").includes(marker));
+              if (sticky) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: sticky.id,
+                  body: commentBody
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  body: commentBody
+                });
+              }
+            } catch (err) {
+              core.info(`Skipping PR scorecard comment (likely read-only fork token): ${err.message}`);
+            }
+
+            const auditFailed = "${{ steps.audit.outcome }}" !== "success";
+            if (auditFailed) {
+              failures.push("Deterministic static/AppKit audit reported blocking errors (see inline annotations and scorecard).");
+            }
+
             if (failures.length > 0) {
               core.error("PR requirements check failed:\n" + failures.map(x => `- ${x}`).join("\n"));
               core.setFailed(`${failures.length} PR requirement(s) not met.`);
             } else {
-              core.info("✅ All PR requirements satisfied!");
+              core.info("✅ All PR requirements & deterministic review gates satisfied!");
             }

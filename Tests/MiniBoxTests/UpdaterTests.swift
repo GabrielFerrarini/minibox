@@ -123,6 +123,7 @@ struct UpdaterTests {
 
     @Test("Install destination resolver & swap script guard rollback and relaunch")
     func installDestinationAndSwapScript() {
+        // minibox-audit:ignore TEST-001 -- synthetic non-existent path fixture for resolver unit test
         let devBinary = URL(fileURLWithPath: "/Users/example/minibox/.build/debug/MiniBox")
         let resolvedFromDev = MiniBoxUpdater.resolveInstallDestination(bundleURL: devBinary)
         #expect(resolvedFromDev.lastPathComponent == "MiniBox.app")

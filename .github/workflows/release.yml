@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   release-macos:
-    name: Build & Publish MiniBox macOS Release
+    name: Build, Verify & Publish MiniBox macOS Release
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -89,24 +89,48 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Publishing MiniBox ${TAG} (commit ${GITHUB_SHA})"
 
-      - name: Validate structure & run unit tests
+      - name: Compute Swift toolchain fingerprint
+        id: toolchain
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          SWIFT_VER="$(swift --version | head -n 1 | shasum -a 256 | cut -c1-12)"
+          echo "swift_hash=${SWIFT_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM build artifacts
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: minibox-macos15-${{ steps.toolchain.outputs.swift_hash }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          restore-keys: |
+            minibox-macos15-${{ steps.toolchain.outputs.swift_hash }}-${{ hashFiles('Package.swift') }}-
+            minibox-macos15-${{ steps.toolchain.outputs.swift_hash }}-
+
+      - name: Validate structure, deterministic hazards & unit tests (L0-L1)
         if: steps.meta.outputs.should_release == 'true'
         run: |
           ./scripts/validate-structure.sh
+          FILE_VER="$(tr -d '[:space:]' < VERSION | sed 's/^v//')"
+          if [[ "$FILE_VER" == "${{ steps.meta.outputs.version }}" ]]; then
+            python3 ./scripts/deterministic-audit.py --release-check --github-annotations
+          else
+            python3 ./scripts/deterministic-audit.py --github-annotations
+          fi
           ./scripts/test.sh
 
-      - name: Build, sign & archive MiniBox.app
+      - name: Build, sign & archive MiniBox.app (L2)
         if: steps.meta.outputs.should_release == 'true'
         run: |
           ./scripts/build-app.sh --version "${{ steps.meta.outputs.version }}" --release-zip
 
-      - name: Verify app bundle & release zip
+      - name: Pre-Deploy Release Gate — SHA-256, ditto unzip, codesign & live --smoke-check (L3)
         if: steps.meta.outputs.should_release == 'true'
         run: |
-          test -x dist/MiniBox.app/Contents/MacOS/MiniBox
-          test -f dist/MiniBox.app/Contents/Resources/AppIcon.icns
-          plutil -lint dist/MiniBox.app/Contents/Info.plist
-          codesign --verify --deep --strict --verbose=2 dist/MiniBox.app
+          VERSION="${{ steps.meta.outputs.version }}"
+          ZIP_FILE="$(ls dist/MiniBox-v${VERSION}-macos-*.zip | head -n 1)"
+          ./scripts/verify-release-artifact.sh \
+            --expected-version "${VERSION}" \
+            --zip "${ZIP_FILE}"
           ls -lh dist/MiniBox-v*.zip dist/MiniBox-v*.zip.sha256
 
       - name: Publish GitHub Release
@@ -118,6 +142,8 @@ jobs:
           VERSION="${{ steps.meta.outputs.version }}"
           ZIP_FILE="$(ls dist/MiniBox-v${VERSION}-macos-*.zip | head -n 1)"
           SHA_FILE="${ZIP_FILE}.sha256"
+          SHA_VAL="$(awk '{print $1}' "$SHA_FILE")"
+          BIN_MB="$(awk "BEGIN { printf \"%.1f\", $(stat -f%z dist/MiniBox.app/Contents/MacOS/MiniBox) / (1024 * 1024) }")"
 
           # Build rich changelog notes (works for both PR merges and direct commits)
           PREV_TAG="$(git tag -l 'v*' --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
@@ -134,6 +160,17 @@ jobs:
               git log -n 20 --no-merges --pretty=format:"- %s (%h)"
               echo ""
             fi
+            echo ""
+            echo "## Deterministic Deploy Verification"
+            echo ""
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| Bundle ID (Auto-Update Contract) | \`com.tiago.minibox\` ✅ |"
+            echo "| Static & AppKit Hazard Audit (L0) | Passed ✅ |"
+            echo "| Unit & MiniApp Contract Suite (L1) | Passed ✅ |"
+            echo "| Live Signed Binary \`--smoke-check\` (L2/L3) | Passed (post-unzip) ✅ |"
+            echo "| Binary Size (arm64) | \`${BIN_MB} MB\` |"
+            echo "| Archive SHA-256 | \`${SHA_VAL}\` |"
           } > "$NOTES_FILE"
 
           if gh release view "$TAG" >/dev/null 2>&1; then

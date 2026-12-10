@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "project": "MiniBox",
   "repository": "tyagow/minibox",
   "bundle_identifier": "com.tiago.minibox",
@@ -7,6 +7,15 @@
   "swift_language_mode": "6.0",
   "min_macos_version": "14.0",
   "verification_command": "./scripts/ai-verify.sh",
+  "verification_modes": {
+    "quick": "./scripts/ai-verify.sh --quick",
+    "fast": "./scripts/ai-verify.sh --fast",
+    "full": "./scripts/ai-verify.sh",
+    "release_check": "./scripts/ai-verify.sh --release-check"
+  },
+  "deterministic_auditor_command": "python3 ./scripts/deterministic-audit.py",
+  "binary_smoke_check_flag": "--smoke-check",
+  "hooks_install_command": "./scripts/install-hooks.sh",
   "scaffolder_command": "./scripts/new-miniapp.sh <PascalCaseName> --category <cat> --symbol <sf-symbol> --tagline \"<one-liner>\"",
   "release_command": "./scripts/release.sh <major.minor.patch> --push",
   "categories": [
@@ -53,6 +62,8 @@
     "scripts/build-app.sh",
     "scripts/validate-structure.sh",
     "scripts/ai-verify.sh",
+    "scripts/deterministic-audit.py",
+    "scripts/verify-release-artifact.sh",
     "Sources/MiniBoxCore/MiniAppContractValidator.swift",
     "Sources/MiniBoxCore/MiniBoxUpdater.swift"
   ],

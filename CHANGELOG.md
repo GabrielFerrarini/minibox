@@ -3,6 +3,18 @@
 All notable user-facing improvements, polish passes, and fixes to MiniBox are recorded here.
 Format follows a clean, anti-bloat release log (newest first).
 
+## [2.2.3] — 2026-12-10
+
+### Added
+- **4-Layer Deterministic CI, PR Review & Pre-Deploy Gate**:
+  - **L0 Static & AppKit Hazard Auditor (`scripts/deterministic-audit.py`, `< 200ms`)**: Zero-dependency Python 3 scanner catching AppKit `CALayer.anchorPoint` frame drift, `NSPanel` missing `hidesOnDeactivate = false`, `NSApp.orderedWindows` with `NSPanel`, `Process` stdin `SIGPIPE` hazards, unscoped Rule R06 `UserDefaults` keys, `WKWebView` sandbox leaks, secrets/local paths, crash hazards, test-directory pollution, and `VERSION` ↔ `CHANGELOG.md` drift.
+  - **L1 Tiered Speed & Diff-Aware Tests**: `./scripts/ai-verify.sh --quick` (`~0.4s`), `--fast` (`~3–8s`, diff-aware `swift test --filter` + optional `pre-push` hook via `./scripts/install-hooks.sh`), and `.build` caching in GitHub Actions (`ci.yml` + `release.yml`).
+  - **L2 Headless Live Binary `--smoke-check`**: Built directly into `MiniBox` (`dist/MiniBox.app/Contents/MacOS/MiniBox --smoke-check`) to verify Mach-O boot, `com.tiago.minibox` bundle ID, SemVer, `MiniAppContractValidator`, zero hotkey collisions (including system shortcuts), MCP tool JSON schemas, and SF Symbols in `< 300ms` before deploy.
+  - **L3 Pre-Deploy Release Verifier & Sticky PR Review Bot**: `scripts/verify-release-artifact.sh` simulates the real `MiniBoxUpdater` install flow (`shasum -a 256 -c` + `ditto -xk` unzip + post-unzip strict `codesign` + live `--smoke-check`), and `pr-checks.yml` posts one idempotent Deterministic Review Scorecard comment with Deploy Risk Tier (`LOW` / `MEDIUM` / `HIGH`).
+
+### Fixed
+- **Core SIGPIPE & ToastHUD Stability** (caught immediately by the new L0 auditor): Guarded `MiniBoxAI.runProcess` stdin pipes with `F_SETNOSIGPIPE` + async writes so early-exiting CLI subprocesses never abort MiniBox, and set `hidesOnDeactivate = false` on `ToastHUD`'s `NSPanel` so global-hotkey toasts stay reliably visible when MiniBox is in the background.
+
 ## [2.2.2] — 2026-12-10
 
 ### Improved

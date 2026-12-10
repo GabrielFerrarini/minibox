@@ -47,6 +47,7 @@ public final class ToastHUD {
         hudPanel.isOpaque = false
         hudPanel.backgroundColor = .clear
         hudPanel.hasShadow = true
+        hudPanel.hidesOnDeactivate = false
         hudPanel.level = .statusBar
         hudPanel.ignoresMouseEvents = true
         hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
