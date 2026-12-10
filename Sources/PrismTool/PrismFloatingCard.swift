@@ -947,6 +947,9 @@ public final class PrismFloatingCardController: NSObject, NSWindowDelegate {
             },
             canTriggerAudioBrief: { [weak self] in
                 self?.onTriggerAudioBrief != nil
+            },
+            onLoadNewIngested: { [weak self] ingested in
+                self?.present(ingested: ingested)
             }
         )
 
@@ -1016,10 +1019,12 @@ private struct PrismFloatingCardView: View {
     let onToggleHistoryPin: (UUID) -> Void
     let onTriggerAudioBrief: (_ text: String, _ source: String, _ sessionID: UUID?) -> Void
     let canTriggerAudioBrief: () -> Bool
+    let onLoadNewIngested: (IngestedText) -> Void
 
     @AppStorage(PrismCardSession.autoScrollDefaultsKey) private var autoScrollOnFinish: Bool = true
     @AppStorage(PrismReadingMode.defaultsKey) private var readingModeRaw: String = PrismReadingMode.relief.rawValue
     @State private var historyQuery: String = ""
+    @State private var isDropTargeted: Bool = false
 
     private var readingMode: PrismReadingMode {
         PrismReadingMode(rawValue: readingModeRaw) ?? .relief
@@ -1184,9 +1189,32 @@ private struct PrismFloatingCardView: View {
         }
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(session.isTranslucent ? 0.16 : 0.12), lineWidth: 0.75)
+                .strokeBorder(
+                    isDropTargeted ? prismAccent : Color.white.opacity(session.isTranslucent ? 0.16 : 0.12),
+                    lineWidth: isDropTargeted ? 2 : 0.75
+                )
                 .allowsHitTesting(false)
         )
+        .overlay {
+            if isDropTargeted {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.86))
+                    VStack(spacing: 8) {
+                        Image(systemName: "doc.text.fill")
+                            .font(.system(size: 26, weight: .semibold))
+                            .foregroundStyle(prismAccent)
+                        Text("Drop Transcript (.srt / .vtt / .md / .txt) or YouTube URL")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $isDropTargeted) { providers in
+            handleDroppedProviders(providers)
+        }
         .animation(.easeOut(duration: 0.12), value: hoverHint)
         .preferredColorScheme(.dark)
     }
@@ -1514,8 +1542,18 @@ private struct PrismFloatingCardView: View {
                 PrismItemMemoryPopover(session: session)
             }
 
-            // Entity Actions Group: Capture, Audio Brief, Digest, Ticker Broadcast
+            // Entity Actions Group: Open File, Capture, Audio Brief, Digest, Ticker Broadcast
             HStack(spacing: 3) {
+                headerIconButton(
+                    id: "header.openfile",
+                    symbol: "folder.badge.plus",
+                    label: "Open File / Transcript",
+                    detail: "Load .srt, .vtt, .txt, .md or drag-drop onto card",
+                    accent: prismAccent
+                ) {
+                    openDocumentFromCard()
+                }
+
                 if MiniBoxHandoff.shared.canCaptureScreen {
                     headerIconButton(
                         id: "header.capture",
@@ -1755,6 +1793,129 @@ private struct PrismFloatingCardView: View {
             return "\(base) + \(completedTurns) \(completedTurns == 1 ? "turn" : "turns")"
         }
         return base
+    }
+
+    private func openDocumentFromCard() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Transcript or Document in Prism"
+        panel.prompt = "Analyze"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = PrismDocumentLoader.allowedContentTypes
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        loadDroppedFileURL(url)
+    }
+
+    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first else { return false }
+
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let resolvedURL: URL?
+                if let data = item as? Data {
+                    resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let url = item as? URL {
+                    resolvedURL = url
+                } else {
+                    resolvedURL = nil
+                }
+                guard let fileURL = resolvedURL, fileURL.isFileURL else { return }
+                Task { @MainActor in
+                    loadDroppedFileURL(fileURL)
+                }
+            }
+            return true
+        }
+
+        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
+                let resolvedString: String?
+                if let url = item as? URL {
+                    resolvedString = url.absoluteString
+                } else if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    resolvedString = url.absoluteString
+                } else {
+                    resolvedString = nil
+                }
+                guard let raw = resolvedString else { return }
+                Task { @MainActor in
+                    loadDroppedTextOrYouTube(raw)
+                }
+            }
+            return true
+        }
+
+        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+                let raw: String?
+                if let str = item as? String {
+                    raw = str
+                } else if let data = item as? Data {
+                    raw = String(data: data, encoding: .utf8)
+                } else {
+                    raw = nil
+                }
+                guard let text = raw else { return }
+                Task { @MainActor in
+                    loadDroppedTextOrYouTube(text)
+                }
+            }
+            return true
+        }
+
+        return false
+    }
+
+    private func loadDroppedFileURL(_ url: URL) {
+        do {
+            let ingested = try PrismDocumentLoader.loadIngestedText(from: url)
+            guard !ingested.text.isEmpty else { return }
+            onLoadNewIngested(ingested)
+        } catch {
+            ToastHUD.shared.show(
+                title: "Could Not Read File",
+                subtitle: error.localizedDescription,
+                symbolName: "exclamationmark.triangle.fill",
+                accent: MiniBoxTheme.signalAmber
+            )
+        }
+    }
+
+    private func loadDroppedTextOrYouTube(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let videoID = PrismYouTubeTranscriptFetcher.extractVideoID(from: trimmed) {
+            ToastHUD.shared.show(
+                title: "Fetching YouTube Transcript…",
+                subtitle: "Video ID: \(videoID)",
+                symbolName: "play.rectangle.fill",
+                accent: Color(red: 0.92, green: 0.24, blue: 0.22)
+            )
+            Task { @MainActor in
+                do {
+                    let transcript = try await PrismYouTubeTranscriptFetcher.fetchTranscript(for: videoID)
+                    let sourceLabel = transcript.author.map { "YouTube · \($0)" } ?? "YouTube"
+                    onLoadNewIngested(
+                        IngestedText(
+                            text: transcript.formattedForPrism,
+                            sourceAppName: sourceLabel,
+                            method: "YouTube Transcript"
+                        )
+                    )
+                } catch {
+                    ToastHUD.shared.show(
+                        title: "Transcript Unavailable",
+                        subtitle: error.localizedDescription,
+                        symbolName: "exclamationmark.triangle.fill",
+                        accent: MiniBoxTheme.signalAmber
+                    )
+                }
+            }
+        } else {
+            onLoadNewIngested(IngestedText(text: trimmed, sourceAppName: "Dropped Text", method: "Drag & Drop"))
+        }
     }
 
     private func triggerAudioBrief(text: String) {

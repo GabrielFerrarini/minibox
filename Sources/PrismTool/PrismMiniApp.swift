@@ -340,6 +340,13 @@ public final class PrismMiniApp: MiniApp {
                 _ = self?.reopenLastSession()
             },
             MiniAppMenuAction(
+                id: "prism.open-file",
+                title: "Open Transcript or File…",
+                symbolName: "doc.text.magnifyingglass"
+            ) { [weak self] in
+                self?.openTranscriptOrFile()
+            },
+            MiniAppMenuAction(
                 id: Self.audioToggleActionID,
                 title: "Play / Pause Audio Brief",
                 symbolName: "playpause.fill"
@@ -359,19 +366,19 @@ public final class PrismMiniApp: MiniApp {
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let selected = await SelectedTextIngestor.captureSelectedText() {
-                self.cardController.present(ingested: selected)
-            } else if let clip = SelectedTextIngestor.captureClipboardText() {
+                self.presentSmartIngested(selected)
+            } else if let clip = self.captureClipboardTextOrFile() {
                 ToastHUD.shared.show(
-                    title: "Using Clipboard Text",
+                    title: "Using Clipboard",
                     subtitle: "No text selection detected — grant Accessibility for direct selection",
                     symbolName: "diamond.fill",
                     accent: MiniBoxTheme.vermilion
                 )
-                self.cardController.present(ingested: clip)
+                self.presentSmartIngested(clip)
             } else {
                 ToastHUD.shared.show(
                     title: "No Text Selected",
-                    subtitle: "Highlight text anywhere and press ⌘⇧E",
+                    subtitle: "Highlight text or copy a YouTube URL / transcript, then press ⌘⇧E",
                     symbolName: "text.cursor",
                     accent: MiniBoxTheme.signalAmber
                 )
@@ -380,22 +387,105 @@ public final class PrismMiniApp: MiniApp {
     }
 
     public func analyzeClipboard() {
-        guard let clip = SelectedTextIngestor.captureClipboardText() else {
+        guard let clip = captureClipboardTextOrFile() else {
             ToastHUD.shared.show(
-                title: "Clipboard Has No Text",
-                subtitle: "Copy text first, then press ⌃⇧E",
+                title: "Clipboard Has No Text or File",
+                subtitle: "Copy text, a YouTube link, or a .srt/.vtt/.txt file, then press ⌃⇧E",
                 symbolName: "doc.on.clipboard",
                 accent: MiniBoxTheme.signalAmber
             )
             return
         }
-        cardController.present(ingested: clip)
+        presentSmartIngested(clip)
     }
 
     public func presentCard(for text: String, source: String = "MiniBox") {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        cardController.present(ingested: IngestedText(text: trimmed, sourceAppName: source, method: "Direct"))
+        presentSmartIngested(IngestedText(text: trimmed, sourceAppName: source, method: "Direct"))
+    }
+
+    public func openTranscriptOrFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Transcript or Document in Prism"
+        panel.prompt = "Analyze in Prism"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = PrismDocumentLoader.allowedContentTypes
+
+        NSApp?.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openDocumentURL(url)
+    }
+
+    public func openDocumentURL(_ url: URL) {
+        do {
+            let ingested = try PrismDocumentLoader.loadIngestedText(from: url)
+            guard !ingested.text.isEmpty else {
+                ToastHUD.shared.show(
+                    title: "Empty File",
+                    subtitle: url.lastPathComponent,
+                    symbolName: "doc",
+                    accent: MiniBoxTheme.signalAmber
+                )
+                return
+            }
+            cardController.present(ingested: ingested)
+        } catch {
+            ToastHUD.shared.show(
+                title: "Could Not Read File",
+                subtitle: error.localizedDescription,
+                symbolName: "exclamationmark.triangle.fill",
+                accent: MiniBoxTheme.signalAmber
+            )
+        }
+    }
+
+    private func captureClipboardTextOrFile() -> IngestedText? {
+        if let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self]) as? [URL],
+           let fileURL = urls.first(where: { $0.isFileURL && PrismDocumentLoader.supportedExtensions.contains($0.pathExtension.lowercased()) }),
+           let loaded = try? PrismDocumentLoader.loadIngestedText(from: fileURL),
+           !loaded.text.isEmpty {
+            return loaded
+        }
+        return SelectedTextIngestor.captureClipboardText()
+    }
+
+    private func presentSmartIngested(_ ingested: IngestedText, initialInstruction: String? = nil) {
+        if let videoID = PrismYouTubeTranscriptFetcher.extractVideoID(from: ingested.text) {
+            ToastHUD.shared.show(
+                title: "Fetching YouTube Transcript…",
+                subtitle: "Video ID: \(videoID)",
+                symbolName: "play.rectangle.fill",
+                accent: Color(red: 0.92, green: 0.24, blue: 0.22),
+                duration: 3.0
+            )
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let transcript = try await PrismYouTubeTranscriptFetcher.fetchTranscript(for: videoID)
+                    let sourceLabel = transcript.author.map { "YouTube · \($0)" } ?? "YouTube"
+                    let resolved = IngestedText(
+                        text: transcript.formattedForPrism,
+                        sourceAppName: sourceLabel,
+                        method: "YouTube Transcript"
+                    )
+                    self.cardController.present(ingested: resolved, initialInstruction: initialInstruction)
+                } catch {
+                    ToastHUD.shared.show(
+                        title: "Transcript Unavailable",
+                        subtitle: error.localizedDescription,
+                        symbolName: "exclamationmark.triangle.fill",
+                        accent: MiniBoxTheme.signalAmber,
+                        duration: 4.5
+                    )
+                    self.cardController.present(ingested: ingested, initialInstruction: initialInstruction)
+                }
+            }
+            return
+        }
+        cardController.present(ingested: ingested, initialInstruction: initialInstruction)
     }
 
     public func openSavedSession(id: UUID) {

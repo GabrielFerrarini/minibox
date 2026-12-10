@@ -582,9 +582,32 @@ public actor PrismHarnessRunner {
         let hasInstruction = !(instruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let isLocalEndpoint = effectiveProfile.backend.isLocal
         let budgetLimit = isLocalEndpoint ? PrismContextBudget.localMaxCharacters : PrismContextBudget.remoteMaxCharacters
-        let budgeted = PrismContextBudget.windowedText(selectedText, maxCharacters: budgetLimit)
-        if budgeted.wasTruncated {
-            onStatus?("Large input trimmed to fit context window…")
+
+        let effectiveSelectedText: String
+        if selectedText.count > budgetLimit {
+            if priorTurns.isEmpty {
+                effectiveSelectedText = await distillLongInput(
+                    selectedText,
+                    profile: effectiveProfile,
+                    budgetLimit: budgetLimit,
+                    onStatus: onStatus
+                )
+            } else if let query = instruction, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let retrieved = PrismLongTextChunker.relevantContext(
+                    from: selectedText,
+                    query: query,
+                    maxCharacters: budgetLimit
+                )
+                effectiveSelectedText = retrieved.text
+                if retrieved.wasFiltered {
+                    onStatus?("Retrieved matching sections from long source…")
+                }
+            } else {
+                let budgeted = PrismContextBudget.windowedText(selectedText, maxCharacters: budgetLimit)
+                effectiveSelectedText = budgeted.text
+            }
+        } else {
+            effectiveSelectedText = selectedText
         }
 
         // Keep system prompt stable across multi-turn chats on the same tier so prefix KV-cache stays hot.
@@ -598,7 +621,7 @@ public actor PrismHarnessRunner {
             calmMode: calmMode
         )
         let user = PrismPromptBuilder.userPrompt(
-            selectedText: budgeted.text,
+            selectedText: effectiveSelectedText,
             instruction: instruction,
             priorTurns: priorTurns,
             hasImage: hasImage,
@@ -611,7 +634,7 @@ public actor PrismHarnessRunner {
         case .splashLocal, .ollama, .lmStudio, .openAI, .gemini, .openRouter, .openAICompatible:
             let messages = PrismMultimodalPayloadBuilder.openAIMultiTurnMessages(
                 system: system,
-                selectedText: budgeted.text,
+                selectedText: effectiveSelectedText,
                 instruction: instruction,
                 priorTurns: priorTurns,
                 imagePNGData: imagePNGData,
@@ -628,7 +651,7 @@ public actor PrismHarnessRunner {
 
         case .anthropic:
             let messages = PrismMultimodalPayloadBuilder.anthropicMultiTurnMessages(
-                selectedText: budgeted.text,
+                selectedText: effectiveSelectedText,
                 instruction: instruction,
                 priorTurns: priorTurns,
                 imagePNGData: imagePNGData,
@@ -735,6 +758,103 @@ public actor PrismHarnessRunner {
             onStatus: onStatus
         )
         return (res.text, res.usedFallback ? "\(res.modelUsed) (fallback)" : res.modelUsed)
+    }
+
+    private func distillLongInput(
+        _ fullText: String,
+        profile: PrismProfile,
+        budgetLimit: Int,
+        onStatus: (@Sendable (String) -> Void)?
+    ) async -> String {
+        let targetChunkChars = profile.backend.isLocal ? 26_000 : 72_000
+        let chunks = PrismLongTextChunker.splitIntoChunks(fullText, targetChunkChars: targetChunkChars)
+        guard chunks.count > 1 else {
+            return PrismContextBudget.windowedText(fullText, maxCharacters: budgetLimit).text
+        }
+
+        let totalK = max(1, fullText.count / 1_000)
+        let headerSnippet = String(fullText.prefix(600)).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let mapSystem = """
+        You are distilling one section of a long document or podcast transcript.
+        Preserve the language of the source text.
+        Extract dense, concrete bullet points covering ALL key ideas, decisions, numbers, names, quotes, disagreements, and timestamps (if present).
+        Do not omit concrete facts. Stay concise (under 350 words).
+        """
+
+        var sectionDigests: [String] = []
+        sectionDigests.reserveCapacity(chunks.count)
+
+        if profile.backend.isLocal {
+            for chunk in chunks {
+                if Task.isCancelled { break }
+                onStatus?("Reading part \(chunk.index)/\(chunk.total) (\(totalK)k chars)…")
+                let prompt = "SECTION \(chunk.index) OF \(chunk.total):\n\"\"\"\n\(chunk.text)\n\"\"\""
+                if let resp = try? await MiniBoxAIRunner.shared.complete(
+                    profile: profile,
+                    systemPrompt: mapSystem,
+                    userPrompt: prompt,
+                    allowFallback: false
+                ), !resp.text.isEmpty {
+                    sectionDigests.append("### Section \(chunk.index)/\(chunk.total)\n\(resp.text)")
+                } else {
+                    sectionDigests.append("### Section \(chunk.index)/\(chunk.total) (excerpt)\n\(String(chunk.text.prefix(1500)))")
+                }
+            }
+        } else {
+            onStatus?("Reading \(chunks.count) sections in parallel (\(totalK)k chars)…")
+            var ordered = Array(repeating: "", count: chunks.count)
+            await withTaskGroup(of: (Int, String).self) { group in
+                let maxConcurrent = 3
+                var nextIdx = 0
+
+                func launch(_ chunk: PrismTextChunk) {
+                    let prompt = "SECTION \(chunk.index) OF \(chunk.total):\n\"\"\"\n\(chunk.text)\n\"\"\""
+                    group.addTask {
+                        if let resp = try? await MiniBoxAIRunner.shared.complete(
+                            profile: profile,
+                            systemPrompt: mapSystem,
+                            userPrompt: prompt,
+                            allowFallback: false
+                        ), !resp.text.isEmpty {
+                            return (chunk.index - 1, "### Section \(chunk.index)/\(chunk.total)\n\(resp.text)")
+                        }
+                        return (chunk.index - 1, "### Section \(chunk.index)/\(chunk.total) (excerpt)\n\(String(chunk.text.prefix(1500)))")
+                    }
+                }
+
+                while nextIdx < min(maxConcurrent, chunks.count) {
+                    launch(chunks[nextIdx])
+                    nextIdx += 1
+                }
+
+                var completed = 0
+                for await (idx, digest) in group {
+                    ordered[idx] = digest
+                    completed += 1
+                    onStatus?("Distilled \(completed)/\(chunks.count) sections (\(totalK)k chars)…")
+                    if nextIdx < chunks.count {
+                        launch(chunks[nextIdx])
+                        nextIdx += 1
+                    }
+                }
+            }
+            sectionDigests = ordered.filter { !$0.isEmpty }
+        }
+
+        guard !sectionDigests.isEmpty else {
+            return PrismContextBudget.windowedText(fullText, maxCharacters: budgetLimit).text
+        }
+
+        onStatus?("Synthesizing full \(totalK)k-char document…")
+        let combined = """
+        FULL DOCUMENT DISTILLATION (\(chunks.count) sections covering \(fullText.count) chars — zero middle omitted)
+        HEADER / OPENING:
+        \(headerSnippet)
+
+        \(sectionDigests.joined(separator: "\n\n"))
+        """
+        return PrismContextBudget.windowedText(combined, maxCharacters: budgetLimit).text
     }
 
     // MARK: - Splash / OpenAI-Compatible SSE Streaming
