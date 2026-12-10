@@ -626,4 +626,110 @@ struct PrismStageTests {
         #expect(badLayout?.isError == true)
         #expect(badLayout?.text.contains("orbit") == true)
     }
+
+    @Test("Content-aware sizing adapts container heights cleanly without overlaps across all screens and modes")
+    func contentAwareContainerSizing() {
+        let shortPlan = PrismStagePlan(
+            needsYou: false,
+            statusLabel: "Só ciência",
+            headline: "Build green",
+            coreTakeaway: "All checks passed with zero regressions.",
+            whatYouCanIgnore: "Verbose build logs.",
+            ignoredPercent: 80,
+            suggestedReply: nil,
+            spokenBrief: "Build passou sem problemas.",
+            cards: [
+                PrismStageInsightCard(id: "c0", kind: .fact, title: "122 tests green", body: "Zero warnings.", badge: nil, followUpPrompt: "Details")
+            ],
+            quickOptions: [],
+            isPortuguese: true,
+            synthesizedFromMarkdown: false
+        )
+        let richCards = (0..<6).map { i in
+            PrismStageInsightCard(
+                id: "r\(i)",
+                kind: i == 0 ? .decision : .action,
+                title: "Action item \(i + 1) requiring attention",
+                body: "Detailed explanation of impact, timeline, and recommended next step for item \(i + 1).",
+                badge: "P\(i)",
+                followUpPrompt: "Explain item \(i + 1)"
+            )
+        }
+        let richPlan = PrismStagePlan(
+            needsYou: true,
+            statusLabel: "Precisa de você · 2 decisões",
+            headline: "Approve Q3 rollout plan and confirm partner budget allocation before Friday",
+            coreTakeaway: "Two decisions block launch: finalizing vendor tier and signing off on staging cutover window.",
+            whatYouCanIgnore: "Historical appendix tables and routine weekly status notes.",
+            ignoredPercent: 60,
+            suggestedReply: "Approved on Tier B — let's lock the Thursday 18:00 cutover window and share the checklist.",
+            spokenBrief: "Você precisa aprovar dois pontos até sexta.",
+            cards: richCards,
+            quickOptions: [],
+            isPortuguese: true,
+            synthesizedFromMarkdown: false
+        )
+
+        let shortHints = PrismStageContentHints.estimated(for: shortPlan)
+        let richHints = PrismStageContentHints.estimated(for: richPlan, hasImage: true, sourceTextLength: 1400)
+        #expect((shortHints.idealSignalHeight ?? 0) < (richHints.idealSignalHeight ?? 0))
+        #expect((shortHints.idealInsightsHeight ?? 0) < (richHints.idealInsightsHeight ?? 0))
+
+        let screen = Self.screens[3] // 1512x944 MacBook Pro
+        let shortOrbit = PrismStageGeometryCalculator.layout(mode: .orbit, visibleFrame: screen, hasContextSatellite: false, isAssistantExpanded: false, contentHints: shortHints)
+        let richOrbit = PrismStageGeometryCalculator.layout(mode: .orbit, visibleFrame: screen, hasContextSatellite: false, isAssistantExpanded: false, contentHints: richHints)
+        #expect((shortOrbit.frame(for: .signal)?.height ?? 0) < (richOrbit.frame(for: .signal)?.height ?? 0))
+        #expect((shortOrbit.frame(for: .insights)?.height ?? 0) < (richOrbit.frame(for: .insights)?.height ?? 0))
+
+        for s in Self.screens {
+            for mode in PrismStageLayoutMode.allCases {
+                for hints in [shortHints, richHints] {
+                    let layout = PrismStageGeometryCalculator.layout(
+                        mode: mode,
+                        visibleFrame: s,
+                        hasContextSatellite: true,
+                        isAssistantExpanded: false,
+                        contentHints: hints
+                    )
+                    for i in 0..<layout.placements.count {
+                        #expect(s.contains(layout.placements[i].frame))
+                        for j in (i + 1)..<layout.placements.count {
+                            #expect(Self.overlapArea(layout.placements[i].frame, layout.placements[j].frame) == 0)
+                        }
+                    }
+                }
+            }
+        }
+
+        for role in PrismStagePanelRole.allCases {
+            let minS = PrismStageMetrics.minCardSize(for: role)
+            let maxS = PrismStageMetrics.maxCardSize(for: role)
+            #expect(minS.width < maxS.width && minS.height < maxS.height)
+        }
+    }
+
+    @Test("Stage prompt builder and parser honor user's saved default language mode (PT-BR / EN / Auto)")
+    func stageLanguageModeDirectiveAndParsing() {
+        let ptPrompt = PrismStagePromptBuilder.instruction(hasImage: false, languageMode: .portugueseBR)
+        #expect(ptPrompt.contains("Brazilian Portuguese (PT-BR)"))
+        #expect(ptPrompt.contains("Precisa de você"))
+
+        let enPrompt = PrismStagePromptBuilder.instruction(hasImage: false, languageMode: .englishUS)
+        #expect(enPrompt.contains("natural English (EN-US)"))
+        #expect(enPrompt.contains("Needs you · 1 decision"))
+
+        let autoPrompt = PrismStagePromptBuilder.instruction(hasImage: false, languageMode: .auto)
+        #expect(autoPrompt.contains("SAME language as the input"))
+
+        let json = """
+        {"needs_you": false, "headline": "Release complete", "core_takeaway": "Everything deployed smoothly.", "what_you_can_ignore": "Logs", "cards": []}
+        """
+        let forcedPT = PrismStageParser.parse(from: json, fallbackSource: "Release complete", preferredLanguageMode: .portugueseBR)
+        #expect(forcedPT.isPortuguese == true)
+        #expect(forcedPT.statusLabel == "Só ciência")
+
+        let forcedEN = PrismStageParser.parse(from: json, fallbackSource: "Tudo pronto", preferredLanguageMode: .englishUS)
+        #expect(forcedEN.isPortuguese == false)
+        #expect(forcedEN.statusLabel == "FYI only")
+    }
 }

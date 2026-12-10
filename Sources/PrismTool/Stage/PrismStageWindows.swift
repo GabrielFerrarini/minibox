@@ -281,6 +281,8 @@ protocol PrismStageActions: AnyObject {
     func toggleConnectors()
     func toggleLock()
     func toggleAutoNarrate()
+    func selectLanguageMode(_ mode: AudioBriefLanguageMode)
+    func rebriefInCurrentLanguage()
     func realign()
     func broadcastToTicker()
     func expandToFullCard(showVisual: Bool, turnID: UUID?)
@@ -327,9 +329,12 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
     private var stageScreen: NSScreen?
     private var hasContextSatellite = false
     private var userMovedRoles: Set<PrismStagePanelRole> = []
+    private var userResizedRoles: Set<PrismStagePanelRole> = []
     private var isApplyingProgrammaticLayout = false
     private var planTask: Task<Void, Never>?
     private var turnWatchTask: Task<Void, Never>?
+    private var voicePreparationTask: Task<Void, Never>?
+    private var spokenTranslationCache: [String: String] = [:]
     private var keyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var planCache: [String: PrismStagePlan] = [:]
@@ -352,8 +357,10 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
             existingIdleHandler?(priorOwner)
             guard let self, let model = self.model else { return }
             if priorOwner == nil || priorOwner == model.speechOwnerID {
-                model.narration = nil
-                self.overlay.model.narratedRole = nil
+                if !model.isPreparingVoice {
+                    model.narration = nil
+                    self.overlay.model.narratedRole = nil
+                }
             }
         }
     }
@@ -393,7 +400,17 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
         let sysID = session.systemContext?.id ?? "none"
         let sysBodyHash = session.systemContext?.instructions.hashValue ?? 0
         let imgCount = session.ingested.imagePNGData?.count ?? 0
-        return "\(session.sessionID.uuidString)|\(textHash)|\(imgCount)|\(sysID)|\(sysBodyHash)"
+        let lang = audioConfig.languageMode.rawValue
+        return "\(session.sessionID.uuidString)|\(textHash)|\(imgCount)|\(sysID)|\(sysBodyHash)|\(lang)"
+    }
+
+    private func contentHints(for plan: PrismStagePlan?, session: PrismCardSession) -> PrismStageContentHints {
+        guard let plan else { return .none }
+        return PrismStageContentHints.estimated(
+            for: plan,
+            hasImage: session.ingested.hasImage,
+            sourceTextLength: session.ingested.text.count
+        )
     }
 
     private func storeCachedPlan(_ plan: PrismStagePlan, forKey key: String) {
@@ -423,6 +440,7 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
         presentationGeneration &+= 1
         stageScreen = screen
         userMovedRoles = []
+        userResizedRoles = []
         hasContextSatellite = PrismStageContextPolicy.hasContextSatellite(
             hasImage: session.ingested.hasImage,
             captureMethod: session.ingested.method,
@@ -435,6 +453,7 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
             session: session,
             speechEngine: speechEngine,
             layoutMode: mode,
+            languageMode: audioConfig.languageMode,
             soundEnabled: PrismStagePreferences.soundEnabled(defaults: defaults),
             showConnectors: PrismStagePreferences.showConnectors(defaults: defaults),
             autoNarrate: PrismStagePreferences.autoNarrate(defaults: defaults),
@@ -456,11 +475,14 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
             }
         }
 
+        let cacheKey = planCacheKey(for: session)
+        let cachedPlan = planCache[cacheKey]
         let layoutResult = PrismStageGeometryCalculator.layout(
             mode: mode,
             visibleFrame: screen.visibleFrame,
             hasContextSatellite: hasContextSatellite,
-            isAssistantExpanded: model.isAssistantExpanded
+            isAssistantExpanded: model.isAssistantExpanded,
+            contentHints: contentHints(for: cachedPlan, session: session)
         )
         currentLayout = layoutResult
         model.visibleRoles = Set(layoutResult.roles)
@@ -497,8 +519,7 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
         installKeyMonitor()
         observeScreenChanges()
 
-        let cacheKey = planCacheKey(for: session)
-        if let cached = planCache[cacheKey] {
+        if let cached = cachedPlan {
             model.plan = cached
             model.phase = .ready
             if model.autoNarrate { speak(text: cached.narrationScript, target: .brief) }
@@ -527,10 +548,15 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
         let frame = PrismStageMetrics.windowFrame(forCardFrame: placement.frame)
         let panel = PrismStagePanel(
             contentRect: frame,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .resizable],
             backing: .buffered,
             defer: false
         )
+        let pad2 = PrismStageMetrics.windowPadding * 2
+        let minCard = PrismStageMetrics.minCardSize(for: placement.role)
+        let maxCard = PrismStageMetrics.maxCardSize(for: placement.role)
+        panel.minSize = NSSize(width: minCard.width + pad2, height: minCard.height + pad2)
+        panel.maxSize = NSSize(width: maxCard.width + pad2, height: maxCard.height + pad2)
         panel.role = placement.role
         panel.title = "Prism Spatial Stage · \(placement.role.title)"
         panel.isOpaque = false
@@ -583,7 +609,8 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
             mode: model.layoutMode,
             visibleFrame: screen.visibleFrame,
             hasContextSatellite: hasContextSatellite,
-            isAssistantExpanded: model.isAssistantExpanded
+            isAssistantExpanded: model.isAssistantExpanded,
+            contentHints: contentHints(for: model.plan, session: model.session)
         )
         currentLayout = layout
         stageScreen = screen
@@ -594,11 +621,15 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
 
         var targetFrames = layout.frames
         if respectUserMoves {
-            for role in userMovedRoles {
+            let customRoles = userMovedRoles.union(userResizedRoles)
+            for role in customRoles {
                 guard let panel = panels[role], let target = layout.frame(for: role) else { continue }
                 let current = PrismStageMetrics.cardFrame(forWindowFrame: panel.frame)
-                // Keep the user's spot only if the resized frame stays cleanly on screen without overlapping other cards.
-                var kept = CGRect(x: current.minX, y: current.minY, width: target.width, height: target.height)
+                let keepW = userResizedRoles.contains(role) ? current.width : target.width
+                let keepH = (userResizedRoles.contains(role) && role != .dock) ? current.height : target.height
+                let keepX = userMovedRoles.contains(role) ? current.minX : target.minX
+                let keepY = userMovedRoles.contains(role) ? current.minY : target.minY
+                var kept = CGRect(x: keepX, y: keepY, width: keepW, height: keepH)
                 let bounds = screen.visibleFrame
                 if kept.maxY > bounds.maxY { kept.origin.y = bounds.maxY - kept.height }
                 if kept.maxX > bounds.maxX { kept.origin.x = bounds.maxX - kept.width }
@@ -613,6 +644,7 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
             }
         } else {
             userMovedRoles.removeAll()
+            userResizedRoles.removeAll()
         }
 
         // Existing panels morph in place.
@@ -704,6 +736,8 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
         planTask = nil
         turnWatchTask?.cancel()
         turnWatchTask = nil
+        voicePreparationTask?.cancel()
+        voicePreparationTask = nil
         removeKeyMonitor()
         removeScreenObserver()
 
@@ -772,6 +806,15 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
             stageScreen = movedScreen
             overlay.syncScreen(movedScreen)
         }
+        overlay.model.setLiveFrame(PrismStageMetrics.cardFrame(forWindowFrame: panel.frame), for: role)
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        guard let panel = notification.object as? PrismStagePanel,
+              let role = panel.role,
+              panels[role] === panel else { return }
+        guard !isApplyingProgrammaticLayout else { return }
+        userResizedRoles.insert(role)
         overlay.model.setLiveFrame(PrismStageMetrics.cardFrame(forWindowFrame: panel.frame), for: role)
     }
 
@@ -894,7 +937,11 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
             model.phase = .failed("Nothing to brief yet — select text, copy a YouTube link, or capture a screenshot.")
             return
         }
-        let instruction = PrismStagePromptBuilder.instruction(hasImage: session.ingested.hasImage)
+        let preferredLanguageMode = audioConfig.languageMode
+        let instruction = PrismStagePromptBuilder.instruction(
+            hasImage: session.ingested.hasImage,
+            languageMode: preferredLanguageMode
+        )
         let memoryBlock = session.memory.promptBlock()
         let systemInstructions = session.systemContext?.instructions
         let profile = PrismConfigStore.shared.routing.summary
@@ -920,7 +967,11 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
                     }
                 )
                 guard !Task.isCancelled, let self, let model else { return }
-                let plan = PrismStageParser.parse(from: result.cleanedMarkdown, fallbackSource: sourceText)
+                let plan = PrismStageParser.parse(
+                    from: result.cleanedMarkdown,
+                    fallbackSource: sourceText,
+                    preferredLanguageMode: preferredLanguageMode
+                )
                 self.storeCachedPlan(plan, forKey: self.planCacheKey(for: model.session))
                 let fallbackPrefix = result.usedFallback ? "Fallback → " : ""
                 let metrics = "\(fallbackPrefix)\(result.profile.badgeLabel) · TTFT \(result.ttftMs)ms · \(result.totalMs)ms"
@@ -929,6 +980,8 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
                     model.phase = .ready
                 }
                 model.composeMetrics = metrics
+                // Smoothly size every container to fit the composed brief without touching manually moved/resized panels.
+                self.applyLayout(animated: true, respectUserMoves: true)
 
                 // Persist into Prism history with a stable brief slot (inserted first if follow-ups already ran).
                 let turn = PrismConversationTurn(
@@ -981,13 +1034,19 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
 
     func speak(text: String, target: PrismStageModel.NarrationTarget) {
         guard let model else { return }
+        voicePreparationTask?.cancel()
+        voicePreparationTask = nil
+
         let cleaned = AudioBriefSanitizer.cleanForSpeech(text).trimmingCharacters(in: .whitespacesAndNewlines)
         let spoken = cleaned.isEmpty ? text.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
         guard !spoken.isEmpty else { return }
-        let language = audioConfig.languageMode.resolveLanguageCode(for: spoken)
+
+        let mode = audioConfig.languageMode
+        let language = mode.resolveLanguageCode(for: spoken)
         let ownerID = model.speechOwnerID
         let sessionID = model.session.sessionID
         model.narration = target
+        model.narrationSourceText = spoken
         model.narrationText = spoken
         switch target {
         case .brief:
@@ -997,9 +1056,80 @@ public final class PrismStageController: NSObject, NSWindowDelegate {
         case .reply:
             overlay.model.narratedRole = .dock
         }
+
+        // Only adapt the spoken script when the user explicitly forced a different output language
+        // than the text itself — never touching or reloading any Stage cards.
+        let needsVoiceTranslation: Bool
+        switch mode {
+        case .auto:
+            needsVoiceTranslation = false
+        case .portugueseBR:
+            needsVoiceTranslation = !PrismStageLanguageHeuristic.isPortuguese(spoken)
+        case .englishUS:
+            needsVoiceTranslation = PrismStageLanguageHeuristic.isPortuguese(spoken)
+        }
+
+        let cacheKey = "\(language)|\(spoken.hashValue)"
+        if !needsVoiceTranslation {
+            model.isPreparingVoice = false
+            startSpeechEngine(text: spoken, language: language, target: target, ownerID: ownerID, sessionID: sessionID, session: model.session)
+            return
+        }
+        if let cached = spokenTranslationCache[cacheKey] {
+            model.isPreparingVoice = false
+            model.narrationText = cached
+            startSpeechEngine(text: cached, language: language, target: target, ownerID: ownerID, sessionID: sessionID, session: model.session)
+            return
+        }
+
+        // Stop any prior audio cleanly while only preparing the translated spoken script.
+        if model.isStageSpeechActive {
+            speechEngine.stop()
+        }
+        model.isPreparingVoice = true
         let session = model.session
+        let targetLanguageName = language.hasPrefix("pt") ? "natural spoken Brazilian Portuguese (PT-BR)" : "natural spoken English (EN-US)"
+        let translatePrompt = "Translate ONLY the following short spoken briefing into \(targetLanguageName). Output ONLY the plain spoken sentences — no markdown, no bullets, no quotes, no commentary."
+        let profile = PrismConfigStore.shared.routing.summary
+
+        voicePreparationTask = Task { @MainActor [weak self, weak model] in
+            var finalText = spoken
+            do {
+                let result = try await PrismHarnessRunner.shared.run(
+                    tier: .quickSummary,
+                    profile: profile,
+                    selectedText: spoken,
+                    instruction: translatePrompt,
+                    priorTurns: [],
+                    calmMode: false
+                )
+                guard !Task.isCancelled else { return }
+                let translated = AudioBriefSanitizer.cleanForSpeech(result.cleanedMarkdown)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !translated.isEmpty {
+                    finalText = translated
+                    self?.spokenTranslationCache[cacheKey] = translated
+                }
+            } catch {
+                // Fall back gracefully to speaking the original text without disrupting any cards.
+            }
+            guard !Task.isCancelled, let self, let model, model.narration == target else { return }
+            model.isPreparingVoice = false
+            model.narrationText = finalText
+            self.startSpeechEngine(text: finalText, language: language, target: target, ownerID: ownerID, sessionID: sessionID, session: session)
+        }
+    }
+
+    private func startSpeechEngine(
+        text: String,
+        language: String,
+        target: PrismStageModel.NarrationTarget,
+        ownerID: String,
+        sessionID: UUID,
+        session: PrismCardSession
+    ) {
         speechEngine.speak(
-            text: spoken,
+            text: text,
             language: language,
             config: audioConfig,
             ownerID: ownerID,
@@ -1101,6 +1231,31 @@ extension PrismStageController: PrismStageActions {
         sound.play(.cardSelect)
     }
 
+    /// Updates the user's persisted default language (`Auto` / `PT-BR` / `EN`) WITHOUT reloading Stage cards.
+    /// If voice narration is currently active, smoothly reloads ONLY the voice in the chosen language.
+    func selectLanguageMode(_ mode: AudioBriefLanguageMode) {
+        guard let model else { return }
+        let changed = audioConfig.languageMode != mode || model.languageMode != mode
+        audioConfig.languageMode = mode
+        model.languageMode = mode
+        guard changed else { return }
+        sound.play(.cardSelect)
+        model.showCopied("Default · \(mode.shortLabel)")
+        if (model.isStageSpeechActive || model.isPreparingVoice),
+           let target = model.narration,
+           !model.narrationSourceText.isEmpty {
+            speak(text: model.narrationSourceText, target: target)
+        }
+    }
+
+    /// Explicit opt-in action from the language menu to regenerate the Stage cards in the active language.
+    func rebriefInCurrentLanguage() {
+        guard let model else { return }
+        planCache.removeValue(forKey: planCacheKey(for: model.session))
+        sound.play(.cardSelect)
+        generatePlan()
+    }
+
     func realign() {
         sound.play(.cardSelect)
         applyLayout(animated: true, spring: true, respectUserMoves: false)
@@ -1173,6 +1328,14 @@ extension PrismStageController: PrismStageActions {
 
     func speakBrief() {
         guard let model else { return }
+        if model.narration == .brief, model.isPreparingVoice {
+            voicePreparationTask?.cancel()
+            voicePreparationTask = nil
+            model.isPreparingVoice = false
+            model.narration = nil
+            overlay.model.narratedRole = nil
+            return
+        }
         if model.narration == .brief, model.isStageSpeechActive {
             speechEngine.togglePlayPause()
             return
@@ -1184,6 +1347,14 @@ extension PrismStageController: PrismStageActions {
 
     func toggleNarration() {
         guard let model else { return }
+        if model.isPreparingVoice {
+            voicePreparationTask?.cancel()
+            voicePreparationTask = nil
+            model.isPreparingVoice = false
+            model.narration = nil
+            overlay.model.narratedRole = nil
+            return
+        }
         if model.isStageSpeechActive {
             speechEngine.togglePlayPause()
             return
@@ -1199,6 +1370,14 @@ extension PrismStageController: PrismStageActions {
 
     func speakCard(_ card: PrismStageInsightCard, role: PrismStagePanelRole) {
         guard let model else { return }
+        if model.narration == .card(card.id), model.isPreparingVoice {
+            voicePreparationTask?.cancel()
+            voicePreparationTask = nil
+            model.isPreparingVoice = false
+            model.narration = nil
+            overlay.model.narratedRole = nil
+            return
+        }
         if model.narration == .card(card.id), model.isStageSpeechActive {
             speechEngine.togglePlayPause()
             return
@@ -1209,6 +1388,14 @@ extension PrismStageController: PrismStageActions {
 
     func speakReply(_ turn: PrismConversationTurn) {
         guard let model else { return }
+        if model.narration == .reply(turn.id), model.isPreparingVoice {
+            voicePreparationTask?.cancel()
+            voicePreparationTask = nil
+            model.isPreparingVoice = false
+            model.narration = nil
+            overlay.model.narratedRole = nil
+            return
+        }
         if model.narration == .reply(turn.id), model.isStageSpeechActive {
             speechEngine.togglePlayPause()
             return

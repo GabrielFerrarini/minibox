@@ -75,6 +75,7 @@ final class PrismStageModel {
     var plan: PrismStagePlan?
 
     var layoutMode: PrismStageLayoutMode
+    var languageMode: AudioBriefLanguageMode
     var soundEnabled: Bool
     var showConnectors: Bool
     var autoNarrate: Bool
@@ -92,7 +93,9 @@ final class PrismStageModel {
 
     var hoveredRole: PrismStagePanelRole?
     var narration: NarrationTarget?
+    var narrationSourceText: String = ""
     var narrationText: String = ""
+    var isPreparingVoice: Bool = false
 
     var copiedLabel: String?
     var lockHintVisible: Bool = false
@@ -105,6 +108,7 @@ final class PrismStageModel {
         session: PrismCardSession,
         speechEngine: SpeechEngine,
         layoutMode: PrismStageLayoutMode,
+        languageMode: AudioBriefLanguageMode = .auto,
         soundEnabled: Bool,
         showConnectors: Bool,
         autoNarrate: Bool,
@@ -114,6 +118,7 @@ final class PrismStageModel {
         self.session = session
         self.speechEngine = speechEngine
         self.layoutMode = layoutMode
+        self.languageMode = languageMode
         self.soundEnabled = soundEnabled
         self.showConnectors = showConnectors
         self.autoNarrate = autoNarrate
@@ -157,7 +162,12 @@ final class PrismStageModel {
     }
 
     func isNarrating(_ target: NarrationTarget) -> Bool {
-        narration == target && isStageSpeechActive
+        narration == target && (isStageSpeechActive || isPreparingVoice)
+    }
+
+    func isLoadingVoice(for target: NarrationTarget) -> Bool {
+        guard narration == target else { return false }
+        return isPreparingVoice || (isStageSpeechActive && speechEngine.state == .synthesizing)
     }
 
     var narratedRole: PrismStagePanelRole? {
@@ -293,7 +303,6 @@ struct PrismStageGlassCard<Content: View>: View {
     }
 
     private var isHovered: Bool { model.hoveredRole == role }
-    private var isNarrated: Bool { model.narratedRole == role }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PrismStageMetrics.cornerRadius, style: .continuous)
@@ -333,8 +342,14 @@ struct PrismStageGlassCard<Content: View>: View {
                 .allowsHitTesting(false)
             }
             .overlay {
-                if isNarrated {
-                    PrismStageNarrationPulse(cornerRadius: PrismStageMetrics.cornerRadius, animated: !model.reduceMotion)
+                // Isolated child view so voice playback state transitions NEVER re-evaluate or animate card items.
+                PrismStageNarrationBorderOverlay(role: role, model: model)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if isHovered {
+                    PrismStageCornerResizeHint()
+                        .padding(6)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
@@ -342,7 +357,6 @@ struct PrismStageGlassCard<Content: View>: View {
             .shadow(color: .black.opacity(0.48), radius: 20, x: 0, y: 12)
             .shadow(color: .black.opacity(0.24), radius: 4, x: 0, y: 2)
             .animation(.easeOut(duration: 0.18), value: isHovered)
-            .animation(.easeInOut(duration: 0.25), value: isNarrated)
     }
 
     private var borderGradient: LinearGradient {
@@ -358,6 +372,41 @@ struct PrismStageGlassCard<Content: View>: View {
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
+    }
+}
+
+/// Isolated narration-pulse border overlay so voice state changes never re-render card contents.
+struct PrismStageNarrationBorderOverlay: View {
+    let role: PrismStagePanelRole
+    let model: PrismStageModel
+
+    private var isNarrated: Bool {
+        model.narratedRole == role && model.speechEngine.state == .speaking
+    }
+
+    var body: some View {
+        Group {
+            if isNarrated {
+                PrismStageNarrationPulse(cornerRadius: PrismStageMetrics.cornerRadius, animated: !model.reduceMotion)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: isNarrated)
+    }
+}
+
+/// Subtle bottom-right diagonal lines signaling that every Stage panel can be resized from its edges/corners.
+struct PrismStageCornerResizeHint: View {
+    var body: some View {
+        Canvas { ctx, size in
+            var p = Path()
+            p.move(to: CGPoint(x: size.width - 7, y: size.height - 1))
+            p.addLine(to: CGPoint(x: size.width - 1, y: size.height - 7))
+            p.move(to: CGPoint(x: size.width - 3.5, y: size.height - 1))
+            p.addLine(to: CGPoint(x: size.width - 1, y: size.height - 3.5))
+            ctx.stroke(p, with: .color(.white.opacity(0.26)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+        }
+        .frame(width: 9, height: 9)
     }
 }
 
@@ -594,14 +643,33 @@ struct PrismStageSpeakToggle: View {
     let action: () -> Void
 
     var body: some View {
+        let loading = model.isLoadingVoice(for: target)
         let active = model.isNarrating(target)
-        PrismStageIconButton(
-            symbol: active ? (model.speechEngine.state == .paused ? "play.fill" : "pause.fill") : "speaker.wave.2",
-            isActive: active,
-            size: 22,
-            help: help,
-            action: action
-        )
+        if loading {
+            Button(action: action) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(PrismStageStyle.accent.opacity(0.24))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(PrismStageStyle.accent.opacity(0.45), lineWidth: 0.75)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Loading voice… click to cancel")
+        } else {
+            PrismStageIconButton(
+                symbol: active ? (model.speechEngine.state == .paused ? "play.fill" : "pause.fill") : "speaker.wave.2",
+                isActive: active,
+                size: 22,
+                help: help,
+                action: action
+            )
+        }
     }
 }
 
@@ -1208,9 +1276,9 @@ struct PrismStageDockView: View {
     @ViewBuilder
     private var toggleButtons: some View {
         PrismStageIconButton(
-            symbol: model.soundEnabled ? "speaker.wave.2.fill" : "speaker.slash",
+            symbol: model.soundEnabled ? "bell.fill" : "bell.slash",
             isActive: model.soundEnabled,
-            help: model.soundEnabled ? "Spatial sound on — click to mute" : "Spatial sound muted — click to enable"
+            help: model.soundEnabled ? "UI micro-sounds on — click to mute" : "UI micro-sounds muted — click to enable"
         ) { model.actions?.toggleSound() }
 
         PrismStageIconButton(
@@ -1296,8 +1364,9 @@ struct PrismStageDockView: View {
     }
 
     private var inputRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             PrismStageSpeakButton(model: model)
+            PrismStageLanguagePicker(model: model)
 
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
@@ -1470,12 +1539,13 @@ struct PrismStageSpeakButton: View {
 
     var body: some View {
         let active = model.isStageSpeechActive
+        let loading = model.isPreparingVoice || (active && model.speechEngine.state == .synthesizing)
         let state = model.speechEngine.state
         Button {
             model.actions?.toggleNarration()
         } label: {
             HStack(spacing: 5) {
-                if active && state == .synthesizing {
+                if loading {
                     ProgressView()
                         .controlSize(.mini)
                     Text("Voice")
@@ -1491,22 +1561,77 @@ struct PrismStageSpeakButton: View {
                 }
             }
             .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(active ? .white : .white.opacity(0.86))
+            .foregroundStyle((active || loading) ? .white : .white.opacity(0.86))
             .padding(.horizontal, 10)
             .frame(height: 34)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(active ? AnyShapeStyle(PrismStageStyle.accentGradient) : AnyShapeStyle(Color.white.opacity(0.07)))
+                    .fill((active || loading) ? AnyShapeStyle(PrismStageStyle.accentGradient) : AnyShapeStyle(Color.white.opacity(0.07)))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(active ? 0.25 : 0.10), lineWidth: 0.75)
+                    .strokeBorder(Color.white.opacity((active || loading) ? 0.25 : 0.10), lineWidth: 0.75)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(model.plan == nil && !readsReply)
-        .help(active ? "Pause / resume neural voice (Space)" : "Speak the brief in the neural voice (Space)")
+        .help(loading ? "Loading voice… click to cancel" : (active ? "Pause / resume neural voice (Space)" : "Speak in \(model.languageMode.displayName) (Space)"))
+    }
+}
+
+/// 1-click language selector pill right beside Voice — shows the user's saved default before speaking
+/// and updates only the voice language without reloading any Stage cards.
+struct PrismStageLanguagePicker: View {
+    let model: PrismStageModel
+
+    var body: some View {
+        Menu {
+            Section("Default Voice & Brief Language") {
+                ForEach(AudioBriefLanguageMode.allCases) { mode in
+                    Button {
+                        model.actions?.selectLanguageMode(mode)
+                    } label: {
+                        if model.languageMode == mode {
+                            Label(mode.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(mode.displayName)
+                        }
+                    }
+                }
+            }
+            if model.plan != nil {
+                Divider()
+                Button {
+                    model.actions?.rebriefInCurrentLanguage()
+                } label: {
+                    Label("Re-brief cards in \(model.languageMode.shortLabel)", systemImage: "arrow.clockwise")
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(model.languageMode.shortLabel)
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+            }
+            .foregroundStyle(.white.opacity(0.84))
+            .padding(.horizontal, 8)
+            .frame(height: 34)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.07))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+            )
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Select default language (\(model.languageMode.displayName)) — switches voice without reloading cards")
     }
 }
 

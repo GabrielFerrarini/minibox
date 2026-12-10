@@ -257,7 +257,27 @@ public enum PrismStageMetrics {
 
     /// Collapsed dock height — kept in lockstep with `PrismStageDockView`'s row layout.
     public static func dockCollapsedHeight(forWidth width: CGFloat) -> CGFloat {
-        isCompactDock(width: width) ? 196 : 158
+        isCompactDock(width: width) ? 190 : 148
+    }
+
+    /// Minimum visual card dimensions when the user manually resizes a Stage panel.
+    public static func minCardSize(for role: PrismStagePanelRole) -> CGSize {
+        switch role {
+        case .signal: return CGSize(width: 280, height: 220)
+        case .insights: return CGSize(width: 280, height: 220)
+        case .context: return CGSize(width: 240, height: 84)
+        case .dock: return CGSize(width: 420, height: 144)
+        }
+    }
+
+    /// Maximum visual card dimensions when the user manually resizes a Stage panel.
+    public static func maxCardSize(for role: PrismStagePanelRole) -> CGSize {
+        switch role {
+        case .signal: return CGSize(width: 820, height: 860)
+        case .insights: return CGSize(width: 780, height: 960)
+        case .context: return CGSize(width: 720, height: 820)
+        case .dock: return CGSize(width: 1020, height: 680)
+        }
     }
 
     /// Preferred dock height when the Live Assistant Drawer is expanded.
@@ -275,6 +295,79 @@ public enum PrismStageMetrics {
     }
 }
 
+// MARK: - Content-Aware Sizing Hints
+
+/// Lightweight content-weight hints so Stage containers fit their actual brief instead of
+/// leaving dead empty voids on short briefs or prematurely clipping rich 5–6 card briefs.
+public struct PrismStageContentHints: Equatable, Sendable {
+    public let idealSignalHeight: CGFloat?
+    public let idealInsightsHeight: CGFloat?
+    public let idealContextHeight: CGFloat?
+    public let hasSuggestedReply: Bool
+
+    public static let none = PrismStageContentHints()
+
+    public init(
+        idealSignalHeight: CGFloat? = nil,
+        idealInsightsHeight: CGFloat? = nil,
+        idealContextHeight: CGFloat? = nil,
+        hasSuggestedReply: Bool = false
+    ) {
+        self.idealSignalHeight = idealSignalHeight
+        self.idealInsightsHeight = idealInsightsHeight
+        self.idealContextHeight = idealContextHeight
+        self.hasSuggestedReply = hasSuggestedReply
+    }
+
+    /// Estimates natural card heights (in points) for a composed `PrismStagePlan`.
+    public static func estimated(
+        for plan: PrismStagePlan,
+        hasImage: Bool = false,
+        sourceTextLength: Int = 0
+    ) -> PrismStageContentHints {
+        let headlineLines = max(1, ceil(CGFloat(plan.headline.count) / 30.0))
+        let takeawayLines = max(2, ceil(CGFloat(plan.coreTakeaway.count) / 44.0))
+        let ignoreLines = max(1, ceil(CGFloat(plan.whatYouCanIgnore.count) / 40.0))
+        let replyHeight: CGFloat
+        if let reply = plan.suggestedReply, !reply.isEmpty {
+            let replyLines = max(1, ceil(CGFloat(reply.count) / 42.0))
+            replyHeight = 46 + replyLines * 17.5 + 12
+        } else {
+            replyHeight = 0
+        }
+        let signalRaw: CGFloat = 64
+            + headlineLines * 26
+            + takeawayLines * 20.5
+            + max(62, 34 + ignoreLines * 17)
+            + replyHeight
+            + 38
+        let idealSignal = min(max(signalRaw, 270), 660)
+
+        var insightsSum: CGFloat = 68
+        for card in plan.cards {
+            let titleLines = max(1, ceil(CGFloat(card.title.count) / 34.0))
+            let bodyLines = card.body.isEmpty ? 0 : max(1, ceil(CGFloat(card.body.count) / 42.0))
+            insightsSum += 68 + titleLines * 18.5 + bodyLines * 17.0 + 10
+        }
+        let idealInsights = min(max(insightsSum, 260), 780)
+
+        let quoteCount = CGFloat(plan.quoteCards.count)
+        let excerptLines = min(10, ceil(CGFloat(min(sourceTextLength, 1600)) / 46.0))
+        let contextRaw: CGFloat = 104
+            + (hasImage ? 190 : 0)
+            + quoteCount * 102
+            + excerptLines * 17.5
+        let idealContext = min(max(contextRaw, 165), 560)
+
+        return PrismStageContentHints(
+            idealSignalHeight: idealSignal,
+            idealInsightsHeight: idealInsights,
+            idealContextHeight: idealContext,
+            hasSuggestedReply: plan.suggestedReply != nil
+        )
+    }
+}
+
 // MARK: - Deterministic Geometry Calculator
 
 /// Pure, deterministic geometry for every Spatial Stage formation. Guarantees in-bounds,
@@ -287,7 +380,8 @@ public enum PrismStageGeometryCalculator {
         mode: PrismStageLayoutMode,
         visibleFrame: CGRect,
         hasContextSatellite: Bool,
-        isAssistantExpanded: Bool
+        isAssistantExpanded: Bool,
+        contentHints: PrismStageContentHints = .none
     ) -> PrismStageLayout {
         let vf = visibleFrame.standardized
         let margin = clamp(min(vf.width, vf.height) * 0.035, 16, 52)
@@ -308,13 +402,13 @@ public enum PrismStageGeometryCalculator {
         let raw: ([PrismStagePanelPlacement], [PrismStageConnectorSpec])
         switch mode {
         case .orbit:
-            raw = orbit(stage: stage, gap: gap, hasContext: hasContextSatellite, expanded: isAssistantExpanded)
+            raw = orbit(stage: stage, gap: gap, hasContext: hasContextSatellite, expanded: isAssistantExpanded, hints: contentHints)
         case .deck:
-            raw = deck(stage: stage, gap: gap, expanded: isAssistantExpanded)
+            raw = deck(stage: stage, gap: gap, expanded: isAssistantExpanded, hints: contentHints)
         case .rail:
-            raw = rail(stage: stage, inner: inner, gap: gap, hasContext: hasContextSatellite, expanded: isAssistantExpanded)
+            raw = rail(stage: stage, inner: inner, gap: gap, hasContext: hasContextSatellite, expanded: isAssistantExpanded, hints: contentHints)
         case .theater:
-            raw = theater(stage: stage, gap: gap, expanded: isAssistantExpanded)
+            raw = theater(stage: stage, gap: gap, expanded: isAssistantExpanded, hints: contentHints)
         }
 
         let snapped = raw.0.map { placement in
@@ -343,15 +437,16 @@ public enum PrismStageGeometryCalculator {
         stage s: CGRect,
         gap: CGFloat,
         hasContext: Bool,
-        expanded: Bool
+        expanded: Bool,
+        hints: PrismStageContentHints
     ) -> ([PrismStagePanelPlacement], [PrismStageConnectorSpec]) {
         let w = s.width
         let h = s.height
-        let wingW = max(160, min(clamp(w * 0.25, 300, 430), (w - 2 * gap) / 2 - gap))
+        let wingW = max(160, min(clamp(w * 0.265, 320, 440), (w - 2 * gap) / 2 - gap))
 
         let between = w - 2 * wingW - 2 * gap
-        let preferredDockW = min(clamp(w * 0.42, 560, 740), w)
-        let dockW = between >= 560 ? min(preferredDockW, between) : preferredDockW
+        let preferredDockW = min(clamp(w * 0.44, 580, 760), w)
+        let dockW = between >= 580 ? min(preferredDockW, between) : preferredDockW
         let collapsed = PrismStageMetrics.dockCollapsedHeight(forWidth: dockW)
         let dockFloorX = s.midX - dockW / 2
         let dockCollides = dockFloorX < s.minX + wingW + gap
@@ -364,15 +459,18 @@ public enum PrismStageGeometryCalculator {
         let bandMaxY = s.maxY
         let band = max(0, bandMaxY - bandMinY)
 
-        let signalH = min(clamp(h * 0.6, 320, 560), band)
+        let defaultSignalH = clamp(h * 0.56, 300, 540)
+        let desiredSignalH = hints.idealSignalHeight.map { clamp($0, 270, max(270, h * 0.78)) } ?? defaultSignalH
+        let signalH = min(desiredSignalH, band)
         let signalY = clamp(s.midY + h * 0.03 - signalH / 2, bandMinY, bandMaxY - signalH)
         let signal = CGRect(x: s.minX, y: signalY, width: wingW, height: signalH)
 
         var placements: [PrismStagePanelPlacement] = []
         var rightBandMax = bandMaxY
         if hasContext {
-            let ctxW = min(wingW, clamp(wingW * 0.9, 260, 380))
-            let ctxH = min(clamp(h * 0.22, 150, 200), band * 0.32)
+            let ctxW = min(wingW, clamp(wingW * 0.94, 270, 400))
+            let desiredCtxH = hints.idealContextHeight.map { clamp($0, 150, 230) } ?? clamp(h * 0.22, 150, 200)
+            let ctxH = min(desiredCtxH, band * 0.34)
             let ctx = CGRect(x: s.maxX - ctxW, y: bandMaxY - ctxH, width: ctxW, height: ctxH)
             rightBandMax = ctx.minY - gap
             placements.append(
@@ -388,7 +486,9 @@ public enum PrismStageGeometryCalculator {
         }
 
         let rightBand = max(0, rightBandMax - bandMinY)
-        let insightsH = min(clamp(h * 0.64, 340, 620), rightBand)
+        let defaultInsightsH = clamp(h * 0.68, 340, 680)
+        let desiredInsightsH = hints.idealInsightsHeight.map { clamp($0, 270, max(270, h * 0.86)) } ?? defaultInsightsH
+        let insightsH = min(desiredInsightsH, rightBand)
         let insightsY = clamp(s.midY - insightsH / 2, bandMinY, rightBandMax - insightsH)
         let insights = CGRect(x: s.maxX - wingW, y: insightsY, width: wingW, height: insightsH)
 
@@ -411,21 +511,22 @@ public enum PrismStageGeometryCalculator {
     private static func deck(
         stage s: CGRect,
         gap: CGFloat,
-        expanded: Bool
+        expanded: Bool,
+        hints: PrismStageContentHints
     ) -> ([PrismStagePanelPlacement], [PrismStageConnectorSpec]) {
         let w = s.width
         let h = s.height
-        let dockW = min(clamp(w * 0.46, 560, 760), w)
+        let dockW = min(clamp(w * 0.48, 580, 780), w)
         let collapsed = PrismStageMetrics.dockCollapsedHeight(forWidth: dockW)
         let dockH = dockHeight(collapsed: collapsed, expanded: expanded, stageHeight: h, cap: h * 0.5)
         let dock = CGRect(x: s.midX - dockW / 2, y: s.minY, width: dockW, height: dockH)
 
         let rowMinY = dock.maxY + gap
         let band = max(0, s.maxY - rowMinY)
-        let wideGap = gap * 1.8
+        let wideGap = gap * 1.6
 
-        var heroW = clamp(w * 0.28, 340, 480)
-        var wingW = clamp(w * 0.24, 300, 420)
+        var heroW = clamp(w * 0.29, 340, 480)
+        var wingW = clamp(w * 0.25, 310, 440)
         let total = heroW + 2 * wingW + 2 * wideGap
         if total > w {
             let scale = max(0.1, (w - 2 * wideGap) / (heroW + 2 * wingW))
@@ -433,13 +534,18 @@ public enum PrismStageGeometryCalculator {
             wingW *= scale
         }
 
-        let heroH = min(clamp(h * 0.56, 320, 600), band)
-        let wingH = min(heroH * 0.9, band)
-        let lift = max(0, min(clamp(h * 0.035, 12, 36), band - heroH))
+        let defaultHeroH = clamp(h * 0.60, 320, 620)
+        let desiredHeroH = hints.idealSignalHeight.map { clamp($0, 300, max(300, h * 0.72)) } ?? defaultHeroH
+        let heroH = min(desiredHeroH, band)
+        let desiredRightH = hints.idealInsightsHeight.map { clamp($0, 300, max(300, h * 0.76)) } ?? (heroH * 0.96)
+        let desiredLeftH = hints.idealContextHeight.map { clamp($0, 280, max(280, h * 0.72)) } ?? (heroH * 0.92)
+        let rightH = min(desiredRightH, band)
+        let leftH = min(desiredLeftH, band)
+        let lift = max(0, min(clamp(h * 0.03, 10, 32), band - heroH))
 
         let hero = CGRect(x: s.midX - heroW / 2, y: rowMinY + lift, width: heroW, height: heroH)
-        let left = CGRect(x: hero.minX - wideGap - wingW, y: rowMinY, width: wingW, height: wingH)
-        let right = CGRect(x: hero.maxX + wideGap, y: rowMinY, width: wingW, height: wingH)
+        let left = CGRect(x: hero.minX - wideGap - wingW, y: rowMinY, width: wingW, height: leftH)
+        let right = CGRect(x: hero.maxX + wideGap, y: rowMinY, width: wingW, height: rightH)
 
         let placements = [
             PrismStagePanelPlacement(role: .signal, frame: hero, yawDegrees: 0, pitchDegrees: 0, entranceYawDegrees: 0, entrancePitchDegrees: -12),
@@ -462,7 +568,8 @@ public enum PrismStageGeometryCalculator {
         inner: CGRect,
         gap: CGFloat,
         hasContext: Bool,
-        expanded: Bool
+        expanded: Bool,
+        hints: PrismStageContentHints
     ) -> ([PrismStagePanelPlacement], [PrismStageConnectorSpec]) {
         let h = s.height
         let railW = min(clamp(inner.width * 0.26, 320, 460), inner.width)
@@ -484,7 +591,13 @@ public enum PrismStageGeometryCalculator {
         }
 
         let remaining = max(0, cursorTop - (dock.maxY + gap) - gap)
-        let signalH = remaining * 0.44
+        let signalShare: CGFloat
+        if let idealSig = hints.idealSignalHeight, let idealIns = hints.idealInsightsHeight, (idealSig + idealIns) > 0 {
+            signalShare = clamp(idealSig / (idealSig + idealIns), 0.34, 0.56)
+        } else {
+            signalShare = 0.44
+        }
+        let signalH = remaining * signalShare
         let insightsH = remaining - signalH
         let signal = CGRect(x: x, y: cursorTop - signalH, width: railW, height: signalH)
         let insights = CGRect(x: x, y: signal.minY - gap - insightsH, width: railW, height: insightsH)
@@ -508,13 +621,17 @@ public enum PrismStageGeometryCalculator {
     private static func theater(
         stage s: CGRect,
         gap: CGFloat,
-        expanded: Bool
+        expanded: Bool,
+        hints: PrismStageContentHints
     ) -> ([PrismStagePanelPlacement], [PrismStageConnectorSpec]) {
         let w = s.width
         let h = s.height
-        let dockW = min(clamp(w * 0.5, 580, 820), w)
-        let bannerW = min(clamp(w * 0.52, 560, 920), w)
-        let bannerH = expanded ? clamp(h * 0.2, 150, 220) : clamp(h * 0.26, 180, 280)
+        let dockW = min(clamp(w * 0.52, 580, 820), w)
+        let bannerW = min(clamp(w * 0.56, 580, 940), w)
+        let defaultBannerH = expanded ? clamp(h * 0.21, 150, 220) : clamp(h * 0.27, 185, 290)
+        let bannerH = hints.hasSuggestedReply && !expanded
+            ? min(clamp(h * 0.31, 220, 320), h * 0.34)
+            : defaultBannerH
         let collapsed = PrismStageMetrics.dockCollapsedHeight(forWidth: dockW)
         let minRow: CGFloat = 200
         let dockCap = max(collapsed, h - bannerH - minRow - 2 * gap)
@@ -526,10 +643,14 @@ public enum PrismStageGeometryCalculator {
         let rowTop = banner.minY - gap
         let rowBottom = dock.maxY + gap
         let available = max(0, rowTop - rowBottom)
-        let rowH = min(clamp(h * 0.42, 240, 520), available)
-        let rowY = rowBottom + (available - rowH) * 0.6
+        let preferredRowH = max(
+            clamp(h * 0.48, 250, 560),
+            min(available, max(hints.idealInsightsHeight ?? 0, hints.idealContextHeight ?? 0))
+        )
+        let rowH = min(preferredRowH, available)
+        let rowY = rowBottom + (available - rowH) * 0.5
         let pairGap = gap * 1.5
-        let cardW = max(140, min(clamp(w * 0.27, 300, 460), (w - pairGap) / 2))
+        let cardW = max(140, min(clamp(w * 0.29, 320, 480), (w - pairGap) / 2))
 
         let context = CGRect(x: s.midX - pairGap / 2 - cardW, y: rowY, width: cardW, height: rowH)
         let insights = CGRect(x: s.midX + pairGap / 2, y: rowY, width: cardW, height: rowH)
@@ -970,18 +1091,34 @@ public enum PrismStageSymbolSanitizer {
 public enum PrismStagePromptBuilder {
     public static let displayPrompt = "Spatial Stage · 3D Brief"
 
-    public static func instruction(hasImage: Bool) -> String {
+    public static func instruction(
+        hasImage: Bool,
+        languageMode: AudioBriefLanguageMode = .auto
+    ) -> String {
         let subject = hasImage
             ? "The input is a screenshot. Read everything visible on it and brief the user on what actually matters."
             : "Brief the user on the selected content."
+        let languageDirective: String
+        let statusExample: String
+        switch languageMode {
+        case .portugueseBR:
+            languageDirective = "Write EVERY string field (status_label, headline, core_takeaway, what_you_can_ignore, cards, quick_options, spoken_brief) strictly in natural Brazilian Portuguese (PT-BR), translating from the source when needed. Never mix languages."
+            statusExample = "Precisa de você · 1 decisão"
+        case .englishUS:
+            languageDirective = "Write EVERY string field (status_label, headline, core_takeaway, what_you_can_ignore, cards, quick_options, spoken_brief) strictly in natural English (EN-US), translating from the source when needed. Never mix languages."
+            statusExample = "Needs you · 1 decision"
+        case .auto:
+            languageDirective = "Respond strictly in the SAME language as the input for EVERY string field (status_label, headline, core_takeaway, what_you_can_ignore, cards, quick_options, spoken_brief) — Portuguese input → natural Brazilian Portuguese; English input → English. Never mix languages."
+            statusExample = "Needs you · 1 decision"
+        }
         return """
         \(subject)
         You are composing the structured payload for Prism Spatial Stage — floating 3D glass cards around the user's live screen.
-        Respond strictly in the SAME language as the input for EVERY string field (status_label, headline, core_takeaway, what_you_can_ignore, cards, quick_options, spoken_brief) — Portuguese input → natural Brazilian Portuguese; English input → English. Never mix languages.
+        \(languageDirective)
         Return ONLY one raw JSON object — no prose before or after, no markdown fences — with exactly this schema:
         {
           "needs_you": true,
-          "status_label": "Needs you · 1 decision",
+          "status_label": "\(statusExample)",
           "headline": "Short crisp headline (max 12 words)",
           "core_takeaway": "1-2 ultra-clear sentences of what actually matters",
           "what_you_can_ignore": "What can safely be skipped guilt-free",
@@ -1016,10 +1153,22 @@ public enum PrismStageParser {
     /// Parses an LLM response into a `PrismStagePlan`. Never fails: when JSON is missing or broken
     /// it salvages fields from truncated JSON, or synthesizes a stunning plan from Markdown/bullets,
     /// or (last resort) from the original source text.
-    public static func parse(from rawMarkdown: String, fallbackSource: String) -> PrismStagePlan {
+    public static func parse(
+        from rawMarkdown: String,
+        fallbackSource: String,
+        preferredLanguageMode: AudioBriefLanguageMode = .auto
+    ) -> PrismStagePlan {
         let cleaned = stripCodeFences(stripThinkBlocks(rawMarkdown))
         let languageSample = cleaned.isEmpty ? fallbackSource : cleaned
-        let isPT = PrismStageLanguageHeuristic.isPortuguese(languageSample)
+        let isPT: Bool
+        switch preferredLanguageMode {
+        case .portugueseBR:
+            isPT = true
+        case .englishUS:
+            isPT = false
+        case .auto:
+            isPT = PrismStageLanguageHeuristic.isPortuguese(languageSample)
+        }
 
         if let object = extractJSONObject(from: cleaned),
            let plan = plan(fromJSON: object, isPortuguese: isPT, fallbackSource: fallbackSource) {

@@ -3,6 +3,15 @@
 All notable user-facing improvements, polish passes, and fixes to MiniBox are recorded here.
 Format follows a clean, anti-bloat release log (newest first).
 
+## [2.2.2] — 2026-12-10
+
+### Improved
+- **Smart Content-Aware Stage Containers & Free Resizing (`⌥⇧E`)**: Stage cards now automatically size to the real brief content (compact for concise Signal briefs without dead empty space, taller for rich 5–6 card Insights & Actions) across `Orbit`, `3D Deck`, `Focus Rail`, and `Theater`, and every Stage panel is now freely resizable from its edges/corners with live-tracking optical connectors and a subtle corner grip.
+- **Easy Language Selector & User Default Respect**: Spatial Stage now respects your saved default language (`PT-BR` / `EN` / `Auto`) from the moment it opens, and exposes a 1-click language pill (`PT-BR ▾` / `EN ▾` / `Auto ▾`) right next to the Voice button in the Dock so you can choose or persist your default before speaking.
+
+### Fixed
+- **Voice Never Reloads Cards**: Isolated narration border state and per-button loading spinners from Stage card containers, and made switching the Dock language reload **only** the voice script/audio (never wiping, flickering, or re-composing Signal/Insights cards; explicit card re-briefing remains opt-in inside the menu). Also replaced the Dock UI-sound toggle icon (`bell`) so it no longer conflicts visually with Voice controls.
+
 ## [2.2.1] — 2026-12-10
 
 ### Fixed
